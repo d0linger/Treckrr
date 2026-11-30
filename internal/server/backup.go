@@ -621,6 +621,24 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	if doRestore {
+		if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
+			s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")
+			redirect(w, r, "/admin/backup")
+			return
+		}
+		// Refuse a PostgreSQL client/server major mismatch before any side
+		// effect: before ValidateArchive stages a plaintext copy, and before
+		// maintenance mode, which a failed restore keeps on until an operator
+		// steps in, so a late refusal would turn a clear error into an outage.
+		if err := s.backup.CheckRestoreClient(ctx, s.cfg.DatabaseURL); err != nil {
+			slog.Error("restore refused before maintenance", "err", sanitizeLog(err.Error()))
+			s.audit(r, "backup_restore_failed", "backup", 0, sanitizeLog(err.Error()))
+			s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: "+sanitizeLog(err.Error()))
+			redirect(w, r, "/admin/backup")
+			return
+		}
+	}
 	objects, err := s.backup.ValidateArchive(ctx, raw)
 	if err != nil {
 		s.setFlash(w, r, "error", "Kein gültiges Backup-Archiv: "+sanitizeLog(err.Error()))
@@ -634,11 +652,6 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 			msg = fmt.Sprintf("Backup gültig ✓ — entschlüsselt, %d Objekte im Archiv. %s", objects, foreignKeyRestoreMsg)
 		}
 		s.setFlash(w, r, "success", msg)
-		redirect(w, r, "/admin/backup")
-		return
-	}
-	if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
-		s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")
 		redirect(w, r, "/admin/backup")
 		return
 	}

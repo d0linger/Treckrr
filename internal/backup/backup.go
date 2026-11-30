@@ -1145,6 +1145,11 @@ func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) 
 	if int64(len(raw)) > s.maxBytes() {
 		return errors.New("restore archive exceeds configured memory budget")
 	}
+	// Refuse a client/server major mismatch before anything is staged; the GUI
+	// checks earlier still, before it enters maintenance mode.
+	if err := s.CheckRestoreClient(ctx, targetURL); err != nil {
+		return err
+	}
 	ctx, release, err := s.AcquireWork(ctx)
 	if err != nil {
 		return err
@@ -1239,6 +1244,11 @@ func (s *Service) Restore(ctx context.Context, encFile, targetURL string) error 
 	}
 	raw, err := decrypt(enc, s.secret)
 	if err != nil {
+		return err
+	}
+	// Before ValidateArchive, which stages a plaintext copy for pg_restore
+	// --list; RestoreRaw keeps its own check for direct callers.
+	if err := s.CheckRestoreClient(ctx, targetURL); err != nil {
 		return err
 	}
 	if _, err := s.ValidateArchive(ctx, raw); err != nil {

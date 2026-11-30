@@ -12,7 +12,9 @@ inside it.
 1. Stop the app and all other writers. Use PostgreSQL 18 tools to dump each
    database in custom format and dump globals separately.
 2. Start an isolated PostgreSQL 18 database on a new volume such as `treckrr-pg18`
-   or a fresh host bind directory mounted at `/var/lib/postgresql`. Use the source
+   or a fresh host bind directory mounted at `/var/lib/postgresql`. The steps
+   below call this the target storage; their commands use the example name
+   `treckrr-pg18`, so substitute your volume name or host directory. Use the source
    bootstrap role name as `POSTGRES_USER` and `POSTGRES_DB=postgres` so the target
    starts without a pre-created `treckrr` database. Leave out the usual
    `deploy/postgres-init` mount. Keep the app stopped through verification.
@@ -31,7 +33,28 @@ inside it.
    separate maintenance database for that step. Clear the template flag before
    dropping `template1` and restore it when recreating the database. Match
    database-level settings, owner, and grants with the source.
-5. Verify the restored data, owners, permissions, and extensions. Update the
+5. Verify the restored data, owners, permissions, and extensions. Then stop
+   the isolated server (`docker stop -t 120 <container>`; the image's stop signal
+   is a fast shutdown). A stopped container is not proof of a clean shutdown,
+   because Docker kills the server when the timeout expires, and old log lines
+   can still report an earlier clean stop. With the server stopped, read the
+   target storage's control file, which records the current state:
+
+   ```sh
+   docker run --rm -v treckrr-pg18:/var/lib/postgresql postgres:18-alpine \
+     pg_controldata /var/lib/postgresql/18/docker
+   ```
+
+   Mount exactly the storage the isolated server used: replace `treckrr-pg18`
+   with your volume name, or for a bind mount, mount that host directory at
+   `/var/lib/postgresql`. Checking any other storage proves nothing about the
+   restored cluster. Continue only if it reports `Database cluster state: shut down`. Any other
+   state, such as `in production`, means the server did not finish shutting down:
+   start it again, wait for `pg_isready` so crash recovery completes, find out
+   why shutdown took longer than the timeout, stop it with a longer `-t`, and
+   check again. Two servers in separate containers cannot detect
+   each other through `postmaster.pid` or shared memory, so a second server
+   started on the same files can corrupt them. Update the
    production `db` mount
    to `treckrr-pg18:/var/lib/postgresql` for the example named volume and
    declare `treckrr-pg18` with `external: true` and `name: treckrr-pg18` in the
