@@ -621,6 +621,24 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	if doRestore {
+		if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
+			s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")
+			redirect(w, r, "/admin/backup")
+			return
+		}
+		// Refuse a PostgreSQL client/server major mismatch before any side
+		// effect: before ValidateArchive stages a plaintext copy, and before
+		// maintenance mode, which a failed restore keeps on until an operator
+		// steps in, so a late refusal would turn a clear error into an outage.
+		if err := s.backup.CheckRestoreClient(ctx, s.cfg.DatabaseURL); err != nil {
+			slog.Error("restore refused before maintenance", "err", sanitizeLog(err.Error()))
+			s.audit(r, "backup_restore_failed", "backup", 0, sanitizeLog(err.Error()))
+			s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: "+sanitizeLog(err.Error()))
+			redirect(w, r, "/admin/backup")
+			return
+		}
+	}
 	objects, err := s.backup.ValidateArchive(ctx, raw)
 	if err != nil {
 		s.setFlash(w, r, "error", "Kein gültiges Backup-Archiv: "+sanitizeLog(err.Error()))
@@ -637,26 +655,11 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
-		s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")
-		redirect(w, r, "/admin/backup")
-		return
-	}
 	// A restore is destructive (drop + recreate). Detach from the request context
 	// so a client disconnect can't cancel pg_restore mid-way and leave the DB
 	// half-restored; give it its own fresh deadline.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer rcancel()
-	// Refuse a PostgreSQL client/server major mismatch BEFORE maintenance mode:
-	// a failed restore keeps maintenance on until an operator steps in, so a
-	// late refusal would turn a clear error into an outage.
-	if err := s.backup.CheckRestoreClient(rctx, s.cfg.DatabaseURL); err != nil {
-		slog.Error("restore refused before maintenance", "err", sanitizeLog(err.Error()))
-		s.audit(r, "backup_restore_failed", "backup", 0, sanitizeLog(err.Error()))
-		s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: "+sanitizeLog(err.Error()))
-		redirect(w, r, "/admin/backup")
-		return
-	}
 	// [T-05] Enter maintenance mode for the whole restore + reconcile: other requests
 	// get a 503 so none can read/write a half-restored schema. This admin request
 	// already passed the gate. Reopen traffic only after verified reconciliation.

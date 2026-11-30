@@ -32,12 +32,23 @@ inside it.
    dropping `template1` and restore it when recreating the database. Match
    database-level settings, owner, and grants with the source.
 5. Verify the restored data, owners, permissions, and extensions. Then stop
-   the isolated server cleanly (`docker stop -t 120 <container>`, which gives the
-   image's fast shutdown time to finish its checkpoint). A stopped container is
-   not proof of a clean shutdown, because Docker kills it after the timeout:
-   confirm that its last log lines include `database system is shut down` before
-   anything else mounts its storage. If they do not, start it again and repeat
-   the stop. Two servers in separate containers cannot detect
+   the isolated server (`docker stop -t 120 <container>`; the image's stop signal
+   is a fast shutdown). A stopped container is not proof of a clean shutdown,
+   because Docker kills the server when the timeout expires, and old log lines
+   can still report an earlier clean stop. With the server stopped, read the
+   control file, which records the current state:
+
+   ```sh
+   docker run --rm -v treckrr-pg18:/var/lib/postgresql postgres:18-alpine \
+     pg_controldata /var/lib/postgresql/18/docker
+   ```
+
+   For a bind mount, mount the same host directory at `/var/lib/postgresql`.
+   Continue only if it reports `Database cluster state: shut down`. Any other
+   state, such as `in production`, means the server did not finish shutting down:
+   start it again, wait for `pg_isready` so crash recovery completes, find out
+   why shutdown took longer than the timeout, stop it with a longer `-t`, and
+   check again. Two servers in separate containers cannot detect
    each other through `postmaster.pid` or shared memory, so a second server
    started on the same files can corrupt them. Update the
    production `db` mount

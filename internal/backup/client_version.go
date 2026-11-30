@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strconv"
-	"sync"
 )
 
 // ErrClientServerMismatch reports that the installed pg_restore belongs to a
@@ -33,30 +32,17 @@ func parseToolMajor(versionOutput string) (int, error) {
 	return strconv.Atoi(m[1])
 }
 
-// Only a successful lookup is cached: the installed binary cannot change under
-// a running process, but a transient launch failure must stay retryable rather
-// than block every later restore until a restart.
-var (
-	clientMajorMu  sync.Mutex
-	clientMajorVal int
-)
-
-func clientMajor() (int, error) {
-	clientMajorMu.Lock()
-	defer clientMajorMu.Unlock()
-	if clientMajorVal != 0 {
-		return clientMajorVal, nil
-	}
-	out, err := exec.Command("pg_restore", "--version").Output() // #nosec G204 -- fixed executable and argument
+// clientMajor asks the installed pg_restore for its major version. Deliberately
+// uncached and bound to the caller's context like every other pg_restore call in
+// this package: it runs once per restore or rehearsal, a few milliseconds each,
+// so a cache would only add shared state that has to stay retryable and
+// interruptible.
+func clientMajor(ctx context.Context) (int, error) {
+	out, err := exec.CommandContext(ctx, "pg_restore", "--version").Output() // #nosec G204 G702 -- fixed executable and argument; only ctx is caller-supplied
 	if err != nil {
 		return 0, fmt.Errorf("pg_restore --version: %w", err)
 	}
-	major, err := parseToolMajor(string(out))
-	if err != nil {
-		return 0, err
-	}
-	clientMajorVal = major
-	return major, nil
+	return parseToolMajor(string(out))
 }
 
 // serverMajor asks the target server for its version number (160015 → 16).
@@ -87,7 +73,7 @@ func checkMajors(client, server int) error {
 // the installed pg_restore. It touches nothing and is cheap, so callers run it
 // BEFORE any side effect — maintenance mode, a scratch database, a staged file.
 func (s *Service) CheckRestoreClient(ctx context.Context, targetURL string) error {
-	client, err := clientMajor()
+	client, err := clientMajor(ctx)
 	if err != nil {
 		return err
 	}
