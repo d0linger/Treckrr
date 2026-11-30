@@ -33,15 +33,31 @@ func parseToolMajor(versionOutput string) (int, error) {
 	return strconv.Atoi(m[1])
 }
 
-// clientMajor is resolved once: the installed binary cannot change under a
-// running process.
-var clientMajor = sync.OnceValues(func() (int, error) {
+// Only a successful lookup is cached: the installed binary cannot change under
+// a running process, but a transient launch failure must stay retryable rather
+// than block every later restore until a restart.
+var (
+	clientMajorMu  sync.Mutex
+	clientMajorVal int
+)
+
+func clientMajor() (int, error) {
+	clientMajorMu.Lock()
+	defer clientMajorMu.Unlock()
+	if clientMajorVal != 0 {
+		return clientMajorVal, nil
+	}
 	out, err := exec.Command("pg_restore", "--version").Output() // #nosec G204 -- fixed executable and argument
 	if err != nil {
 		return 0, fmt.Errorf("pg_restore --version: %w", err)
 	}
-	return parseToolMajor(string(out))
-})
+	major, err := parseToolMajor(string(out))
+	if err != nil {
+		return 0, err
+	}
+	clientMajorVal = major
+	return major, nil
+}
 
 // serverMajor asks the target server for its version number (160015 → 16).
 func serverMajor(ctx context.Context, dbURL string) (int, error) {

@@ -1246,6 +1246,11 @@ func (s *Service) Restore(ctx context.Context, encFile, targetURL string) error 
 	if err != nil {
 		return err
 	}
+	// Before ValidateArchive, which stages a plaintext copy for pg_restore
+	// --list; RestoreRaw keeps its own check for direct callers.
+	if err := s.CheckRestoreClient(ctx, targetURL); err != nil {
+		return err
+	}
 	if _, err := s.ValidateArchive(ctx, raw); err != nil {
 		return err
 	}

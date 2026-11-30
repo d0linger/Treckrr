@@ -33,8 +33,11 @@ inside it.
    database-level settings, owner, and grants with the source.
 5. Verify the restored data, owners, permissions, and extensions. Then stop
    the isolated server cleanly (`docker stop -t 120 <container>`, which gives the
-   image's fast shutdown time to finish its checkpoint) and confirm it is no longer running before anything
-   else mounts its storage. Two servers in separate containers cannot detect
+   image's fast shutdown time to finish its checkpoint). A stopped container is
+   not proof of a clean shutdown, because Docker kills it after the timeout:
+   confirm that its last log lines include `database system is shut down` before
+   anything else mounts its storage. If they do not, start it again and repeat
+   the stop. Two servers in separate containers cannot detect
    each other through `postmaster.pid` or shared memory, so a second server
    started on the same files can corrupt them. Update the
    production `db` mount
