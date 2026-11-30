@@ -1145,6 +1145,11 @@ func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) 
 	if int64(len(raw)) > s.maxBytes() {
 		return errors.New("restore archive exceeds configured memory budget")
 	}
+	// Refuse a client/server major mismatch before anything is staged; the GUI
+	// checks earlier still, before it enters maintenance mode.
+	if err := s.CheckRestoreClient(ctx, targetURL); err != nil {
+		return err
+	}
 	ctx, release, err := s.AcquireWork(ctx)
 	if err != nil {
 		return err

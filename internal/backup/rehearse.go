@@ -61,6 +61,11 @@ func (s *Service) RehearseRestore(ctx context.Context, enc []byte) (Rehearsal, e
 	if err != nil {
 		return rep, err
 	}
+	// Before the scratch database exists: a mismatched pg_restore would only fail
+	// halfway through the load, after a plaintext copy had been created.
+	if err := s.CheckRestoreClient(ctx, adminURL); err != nil {
+		return rep, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, rehearsalTimeout)
 	defer cancel()

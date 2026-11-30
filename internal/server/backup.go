@@ -647,6 +647,16 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	// half-restored; give it its own fresh deadline.
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 	defer rcancel()
+	// Refuse a PostgreSQL client/server major mismatch BEFORE maintenance mode:
+	// a failed restore keeps maintenance on until an operator steps in, so a
+	// late refusal would turn a clear error into an outage.
+	if err := s.backup.CheckRestoreClient(rctx, s.cfg.DatabaseURL); err != nil {
+		slog.Error("restore refused before maintenance", "err", sanitizeLog(err.Error()))
+		s.audit(r, "backup_restore_failed", "backup", 0, sanitizeLog(err.Error()))
+		s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: "+sanitizeLog(err.Error()))
+		redirect(w, r, "/admin/backup")
+		return
+	}
 	// [T-05] Enter maintenance mode for the whole restore + reconcile: other requests
 	// get a 503 so none can read/write a half-restored schema. This admin request
 	// already passed the gate. Reopen traffic only after verified reconciliation.
