@@ -100,10 +100,24 @@ func TestBookingFormKeepsControlsUnderNewPresentation(t *testing.T) {
 			t.Errorf("booking form missing %q", want)
 		}
 	}
+	// The option tags stay exactly as before the plates existed: the booking
+	// continuation tests and the scan tests match `<option value="…" selected>`
+	// literally. Short plate labels therefore live on the select.
+	kinds := regexp.MustCompile(`(?s)<select [^>]*name="booking_kind"[^>]*>.*?</select>`).FindString(form)
 	for _, kind := range []string{"equipment", "labor", "quantity", "fixed"} {
-		if !regexp.MustCompile(`<option value="` + kind + `"[^>]*data-seg-label="[^"]+">`).MatchString(form) {
-			t.Errorf("booking kind %q lost its option or short plate label", kind)
+		want := `<option value="` + kind + `" >`
+		if kind == "equipment" {
+			want = `<option value="equipment" selected>`
 		}
+		if !strings.Contains(kinds, want) {
+			t.Errorf("booking kind select lacks the unchanged option tag %q", want)
+		}
+		if !regexp.MustCompile(`data-seg-labels="[^"]*\b` + kind + `=[^|"]+`).MatchString(kinds) {
+			t.Errorf("booking kind %q lost its short plate label", kind)
+		}
+	}
+	if strings.Contains(form, "data-seg-label=") {
+		t.Error("an option carries a plate label again; that breaks the literal option matches")
 	}
 	// booking-draft.js pauses the form's direct children while it offers a
 	// draft; the offer must therefore stay outside the two layout columns.

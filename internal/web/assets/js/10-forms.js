@@ -729,6 +729,7 @@
 	// drafts and offline replay keep reading and setting it; the plates mirror
 	// its value and write back through ordinary input/change events. Scripts
 	// that set the value without an event announce it with "seg:sync".
+	var segSeq = 0;
 	document.querySelectorAll("select[data-seg]").forEach(function (select) {
 		var options = Array.prototype.filter.call(select.options, function (o) { return !o.hidden && !o.disabled; });
 		if (options.length < 2 || options.length > 5) return;
@@ -738,16 +739,23 @@
 		group.className = "seg" + (select.getAttribute("data-seg") === "four" ? " seg--four" : "");
 		group.setAttribute("role", "radiogroup");
 		if (caption) {
-			if (!caption.id) caption.id = "seg-" + (select.name || "choice") + "-label";
+			if (!caption.id) caption.id = "seg-label-" + (++segSeq);
 			group.setAttribute("aria-labelledby", caption.id);
 		}
+		// Short plate labels are listed on the select ("value=Label|value=Label"),
+		// so the option tags stay exactly as the server renders them.
+		var brief = Object.create(null);
+		(select.getAttribute("data-seg-labels") || "").split("|").forEach(function (pair) {
+			var at = pair.indexOf("=");
+			if (at > 0) brief[pair.slice(0, at)] = pair.slice(at + 1);
+		});
 		var buttons = options.map(function (option) {
 			var button = document.createElement("button");
 			button.type = "button";
 			button.className = "seg__item";
 			button.setAttribute("role", "radio");
-			button.textContent = option.getAttribute("data-seg-label") || option.textContent;
-			if (option.hasAttribute("data-seg-label")) button.title = option.textContent;
+			button.textContent = brief[option.value] || option.textContent;
+			if (brief[option.value]) button.title = option.textContent;
 			button.addEventListener("click", function () { pick(option.value); });
 			group.appendChild(button);
 			return button;

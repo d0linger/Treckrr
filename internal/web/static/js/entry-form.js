@@ -254,6 +254,8 @@
 	function renderTiles() {
 		if (!tilesEl || !gespannSelect) return;
 		var options = Array.prototype.filter.call(gespannSelect.options, function (o) { return o.value; });
+		// A rebuild (pricing loaded, options changed) must not drop keyboard focus.
+		var focused = tilesEl.contains(document.activeElement) ? document.activeElement.dataset.value : null;
 		tilesEl.replaceChildren();
 		options.slice(0, TILE_MAX).forEach(function (option) {
 			var tile = document.createElement("button");
@@ -269,6 +271,10 @@
 		if (replaced) { gespannSelect.setAttribute("aria-hidden", "true"); gespannSelect.tabIndex = -1; }
 		else { gespannSelect.removeAttribute("aria-hidden"); gespannSelect.removeAttribute("tabindex"); }
 		syncTiles();
+		if (focused !== null) {
+			var again = tilesEl.querySelector('.tile[data-value="' + CSS.escape(focused) + '"]') || tilesEl.querySelector('.tile[tabindex="0"]');
+			if (again && !tilesEl.hidden) again.focus();
+		}
 	}
 	function syncTiles() {
 		if (!tilesEl || !gespannSelect) return;

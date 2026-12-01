@@ -30,6 +30,8 @@ func TestPricesSeparatesCatalogFromEditors(t *testing.T) {
 			"Machine": models.Machine{ID: 5, Name: "Schwader", WorkingWidth: decimal.NewFromInt(4), Active: true},
 			"Rate":    decimal.NewFromInt(20),
 		}},
+		"ActiveTractors": 1,
+		"ActiveMachines": 1,
 	}
 
 	overview := mainContent(t, execPage(t, "prices", data))
@@ -43,6 +45,23 @@ func TestPricesSeparatesCatalogFromEditors(t *testing.T) {
 	}
 	if !strings.Contains(overview, `class="work-surface pricing-workspace"`) {
 		t.Error("catalog overview has no opaque work surface")
+	}
+
+	// Only inactive entries: the read-only catalog says so instead of drawing
+	// empty tables, and its badges count what it lists.
+	inactive := map[string]any{}
+	for k, v := range data {
+		inactive[k] = v
+	}
+	inactive["ActiveTractors"], inactive["ActiveMachines"] = 0, 0
+	empty := mainContent(t, execPage(t, "prices", inactive))
+	for _, want := range []string{"Keine Traktoren hinterlegt.", "Keine Maschinen hinterlegt.", `<span class="badge">0</span>`} {
+		if !strings.Contains(empty, want) {
+			t.Errorf("catalog with only inactive entries missing %q", want)
+		}
+	}
+	if strings.Contains(empty, `class="dtable catalog-table"`) {
+		t.Error("catalog with only inactive entries still draws empty rate tables")
 	}
 
 	data["EditMode"] = true

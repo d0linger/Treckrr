@@ -27,11 +27,11 @@
 	</div></fieldset>
 	{{end}}
 	<div class="form__grid form__grid--two">
-		{{if not .BookingEdit}}<label class="field"><span>Was wird verrechnet?</span><select class="select" name="booking_kind" data-booking-kind data-seg="four">
-			<option value="equipment" {{if eq $kind "equipment"}}selected{{end}} data-seg-label="Maschine">Traktor / Gespann / Gefährt</option>
-			<option value="labor" {{if eq $kind "labor"}}selected{{end}} data-seg-label="Arbeitszeit">Arbeitszeit / Mannstunden</option>
-			<option value="quantity" {{if eq $kind "quantity"}}selected{{end}} data-seg-label="Menge">Mengenleistung</option>
-			<option value="fixed" {{if eq $kind "fixed"}}selected{{end}} data-seg-label="Pauschale">Material / Pauschale</option>
+		{{if not .BookingEdit}}<label class="field"><span>Was wird verrechnet?</span><select class="select" name="booking_kind" data-booking-kind data-seg="four" data-seg-labels="equipment=Maschine|labor=Arbeitszeit|quantity=Menge|fixed=Pauschale">
+			<option value="equipment" {{if eq $kind "equipment"}}selected{{end}}>Traktor / Gespann / Gefährt</option>
+			<option value="labor" {{if eq $kind "labor"}}selected{{end}}>Arbeitszeit / Mannstunden</option>
+			<option value="quantity" {{if eq $kind "quantity"}}selected{{end}}>Mengenleistung</option>
+			<option value="fixed" {{if eq $kind "fixed"}}selected{{end}}>Material / Pauschale</option>
 		</select></label>{{end}}
 		<div><label class="field"><span>Datum</span><input class="input" type="date" name="entry_date" value="{{or (index $v "entry_date") .Today}}" required></label>
 			<span class="date-shortcuts"><button class="btn btn--ghost btn--xs" type="button" data-days="0" data-target="entry_date">Heute</button><button class="btn btn--ghost btn--xs" type="button" data-days="1" data-target="entry_date">Gestern</button></span>
