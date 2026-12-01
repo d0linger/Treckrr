@@ -5,9 +5,33 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 )
+
+// yearFigures are the key totals of one billing year on the years list. They
+// are summed from the same per-neighbor rows as the dashboard, with the same
+// rule for "open": only what neighbors still owe counts, a credit does not
+// reduce it.
+type yearFigures struct {
+	Cost      decimal.Decimal
+	Open      decimal.Decimal
+	Neighbors int
+}
+
+// newYearFigures totals one year's neighbor summaries.
+func newYearFigures(rows []store.YearNeighborSummary) *yearFigures {
+	figures := &yearFigures{Neighbors: len(rows)}
+	for _, row := range rows {
+		figures.Cost = figures.Cost.Add(row.Cost)
+		if row.Remaining.IsPositive() {
+			figures.Open = figures.Open.Add(row.Remaining)
+		}
+	}
+	return figures
+}
 
 func (s *Server) handleYears(w http.ResponseWriter, r *http.Request) {
 	years, err := s.store.ListBillingYears(r.Context())
@@ -29,10 +53,16 @@ func (s *Server) handleYears(w http.ResponseWriter, r *http.Request) {
 		Base      string
 		Entries   int
 		Completed bool
+		Figures   *yearFigures
 	}
 	var rows []row
 	for _, y := range years {
 		count, err := s.store.CountEntriesForYear(r.Context(), y.ID)
+		if err != nil {
+			s.serverError(w, r.URL.Path, err)
+			return
+		}
+		summaries, err := s.store.YearNeighborSummaries(r.Context(), y.ID)
 		if err != nil {
 			s.serverError(w, r.URL.Path, err)
 			return
@@ -44,6 +74,7 @@ func (s *Server) handleYears(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row{
 			ID: y.ID, Year: y.Year, Label: y.Label,
 			BaseID: y.BaseID, Base: baseName, Entries: count, Completed: y.Completed(),
+			Figures: newYearFigures(summaries),
 		})
 	}
 

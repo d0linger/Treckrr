@@ -198,6 +198,8 @@ Sheets use gently technical 10px corners; controls and small plates use 6–8px 
 - **Structure:** one sheet per list; rows separated by hairlines instead of stacked cards.
 - **Figures:** mono, tabular, right-aligned under an uppercase column head once the sheet is wide enough (decided by the sheet's own width, not the viewport); on narrow sheets each row keeps its own label.
 - **Totals:** a double rule above the totals line, in lists, tables, the account summary and previews.
+- **Where:** the year's neighbours, bookings, payments, the audit log, the recalculation preview and the neighbour history. Master-data rows (years, neighbours, rigs) keep their expandable editing and show their key figures in the row.
+- **Rate tables:** tractor rates as one column per load level with its cost per PS-hour in the column head; machine rows show working width, cost per AB-hour and the resulting rate.
 
 ### Rate Plate
 
@@ -206,7 +208,7 @@ Sheets use gently technical 10px corners; controls and small plates use 6–8px 
 
 ### Segmented Choice and Tiles
 
-- **Segmented choice:** two to five short options as plates in one frame; the chosen plate is raised with an edge. The native select or radio stays the form control.
+- **Segmented choice:** two to five short options as plates in one frame; the chosen plate is raised with an edge. The native select or radio stays the form control. View toggles, the theme picker and workspace tabs use the same plates.
 - **Gespann tiles:** the catalogue's rigs as large targets with name and rate; a check mark and edge show the choice. Up to eight tiles replace the select, larger catalogues keep the select as the full list.
 
 ### Inputs / Fields

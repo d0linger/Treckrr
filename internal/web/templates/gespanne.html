@@ -13,7 +13,7 @@
 		{{range .Views}}
 		<details class="card disclosure disclosure--row">
 			<summary>
-				<span class="list__title">{{.Gespann.Name}}</span>
+				<span class="list__main"><span class="list__title">{{.Gespann.Name}}</span>{{if .Breakdown}}<span class="list__sub">{{range $i, $part := .Breakdown}}{{if $i}} + {{end}}{{$part.Label}}{{end}}</span>{{end}}</span>
 				<span class="list__value">{{if .Rate}}{{money .Rate}}/h{{else}}—{{end}}</span>
 			</summary>
 			{{if .Breakdown}}

@@ -24,6 +24,7 @@
 	</div>
 	{{end}}
 	<div class="neighbor-list">
+		{{if .Stats}}<div class="ledger__head neighbor-list__head" aria-hidden="true"><span>Name</span><span>Anschrift</span><span>E-Mail</span><span></span></div>{{end}}
 		{{range .Stats}}
 		<article class="neighbor-row {{if and .Neighbor.Archived (not .Neighbor.Anonymized)}}is-inactive{{end}}" id="neighbor-{{.Neighbor.ID}}" data-nb-item>
 			<div class="list__row list__row--plain">
@@ -33,6 +34,10 @@
 						in {{.Years}} {{if eq .Years 1}}Jahr{{else}}Jahren{{end}} · {{.Entries}} Buchungen{{if .Neighbor.Note}} · {{.Neighbor.Note}}{{end}}
 					</span>
 				</div>
+				{{if not .Neighbor.Anonymized}}
+				<span class="neighbor-row__addr"><span class="sr-only">Anschrift: </span>{{if .Neighbor.Address}}{{.Neighbor.Address}}{{else}}<span class="muted">Keine Anschrift</span>{{end}}</span>
+				<span class="neighbor-row__mail"><span class="sr-only">E-Mail: </span>{{if .Neighbor.Email}}{{.Neighbor.Email}}{{else}}<span class="muted">Keine E-Mail</span>{{end}}</span>
+				{{end}}
 				{{if and $.Year (not .Neighbor.Anonymized)}}
 				<a class="btn btn--ghost btn--sm" href="/neighbors/{{.Neighbor.ID}}?year={{$.Year.ID}}">Jahr {{$.Year.Year}}</a>
 				{{end}}

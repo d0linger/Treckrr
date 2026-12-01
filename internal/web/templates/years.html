@@ -42,6 +42,11 @@
 				<a href="/?year={{.ID}}"><strong>{{.Year}}{{if .Label}} — {{.Label}}{{end}}</strong><small>Grundlage {{.Base}} · {{.Entries}} Buchungen</small></a>
 				{{if .Completed}}<span class="status status--done">Abgeschlossen</span>{{else}}<span class="status status--neutral">In Bearbeitung</span>{{end}}
 			</div>
+			{{with .Figures}}<dl class="year-row__figures">
+				<div><dt>Leistungssaldo</dt><dd>{{money .Cost}}</dd></div>
+				<div><dt>Offen</dt><dd>{{money .Open}}</dd></div>
+				<div><dt>Nachbarn</dt><dd>{{.Neighbors}}</dd></div>
+			</dl>{{end}}
 			{{if .Completed}}<a class="btn btn--primary btn--sm" href="/years/{{.ID}}/wechsel">Jahreswechsel</a>
 			{{else}}<a class="btn btn--primary btn--sm" href="/years/{{.ID}}/abschluss">Abschluss prüfen</a>{{end}}
 			<details class="disclosure disclosure--plain year-row__more">

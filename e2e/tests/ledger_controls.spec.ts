@@ -152,3 +152,52 @@ test("dashboard ledger keeps filter, labels and totals", async ({ page }) => {
   await expect(rows.first().getByText("Leistungssaldo", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("years, neighbours and rate tables show their figures", async ({ page }) => {
+  await login(page);
+
+  // Years: each row carries the totals the dashboard shows for that year.
+  await page.goto("/years");
+  const figures = page.locator(".year-row").first().locator(".year-row__figures");
+  await expect(figures.locator("dt")).toHaveText(["Leistungssaldo", "Offen", "Nachbarn"]);
+  await expect(figures.locator("dd").nth(0)).toHaveText(/\d+,\d{2}\s€/);
+  await expect(figures.locator("dd").nth(2)).toHaveText(/^\d+$/);
+
+  // Neighbours: address and e-mail are part of the row, under column heads on wide screens.
+  await page.goto("/neighbors");
+  // Other specs add neighbours to the shared fixture, so each row is checked
+  // against its own stored master data instead of a fixed name.
+  const row = page.locator(".neighbor-row").first();
+  await expect(page.locator(".neighbor-list__head")).toBeVisible();
+  const address = (await row.locator('textarea[name="address"]').inputValue()).split(/\r?\n/)[0].trim();
+  await expect(row.locator(".neighbor-row__addr")).toContainText(address || "Keine Anschrift");
+  const email = (await row.locator('input[name="email"]').inputValue()).trim();
+  await expect(row.locator(".neighbor-row__mail")).toContainText(email || "Keine E-Mail");
+  await expect(row.getByText("Stammdaten & Verlauf")).toBeVisible();
+
+  // Rate tables: one rate per load level for a tractor, and width x cost for a machine.
+  await page.goto("/prices?base=1");
+  const tractors = page.getByRole("region", { name: "Traktoren und ihre Stundensätze" });
+  const loads = (await tractors.locator("thead th").count()) - 2;
+  expect(loads).toBeGreaterThan(0);
+  const tractor = tractors.locator("tbody tr").first();
+  await expect(tractor.locator("th")).not.toBeEmpty();
+  await expect(tractor.locator("td")).toHaveCount(loads + 1);
+  // The machine rate shown is working width x cost per AB-hour of the same row.
+  const machine = page.getByRole("region", { name: "Maschinen und ihre Stundensätze" }).locator("tbody tr[data-catalog-machine]").first();
+  const figure = async (index: number) => Number((await machine.locator("td").nth(index).innerText()).replace(/[^0-9,]/g, "").replace(",", "."));
+  const width = await figure(1), cost = await figure(2), rate = await figure(3);
+  expect(width).toBeGreaterThan(0);
+  expect(rate).toBeCloseTo(width * cost, 2);
+
+  // Phones: the same pages stay within the viewport.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const path of ["/prices?base=1", "/neighbors", "/years"]) {
+    await page.goto(path);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${path} fits`).toBe(true);
+  }
+  await expect(page.locator(".year-row__figures").first()).toBeVisible();
+  await page.goto("/neighbors");
+  await expect(page.locator(".neighbor-list__head")).toBeHidden();
+  await expect(page.locator(".neighbor-row__addr").first()).toBeVisible();
+});
