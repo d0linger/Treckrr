@@ -11,6 +11,11 @@ colors:
   ink: "#19211d"
   muted-ink: "#57645c"
   hairline: "#ccd4ce"
+  input-edge: "#7f8d84"
+  field: "#ffffff"
+  band-green: "#1f4d38"
+  band-paid: "#85d7a9"
+  band-open: "#f2b866"
   night-ground: "#0c1511"
   night-sheet: "#19221d"
   night-ink: "#dbe5de"
@@ -36,6 +41,12 @@ typography:
     fontWeight: 400
     lineHeight: 1.45
   label:
+    fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    fontSize: "0.8125rem"
+    fontWeight: 700
+    lineHeight: 1.2
+    letterSpacing: "0.01em"
+  column-head:
     fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
     fontSize: "0.75rem"
     fontWeight: 700
@@ -65,7 +76,7 @@ components:
     rounded: "{rounded.sheet}"
     padding: "0.9rem 1rem"
   input:
-    backgroundColor: "{colors.quiet-sheet}"
+    backgroundColor: "{colors.field}"
     textColor: "{colors.ink}"
     rounded: "{rounded.plate}"
     padding: "0.65rem 0.75rem"
@@ -85,6 +96,8 @@ The interface is dense enough for billing and audit tasks but never cramped. Dec
 **Key Characteristics:**
 
 - Blueprint-paper ground with crisp bordered sheets.
+- Lists as ledgers: aligned figures, hairline rows, a double rule above totals.
+- Prices shown with their derivation on a machine type plate ("Typenschild").
 - Mono machine-ledger headings and figures over a humanist body face.
 - Deep green structure, mint selection, orange action, and crimson danger.
 - Mobile-first controls sized for field use, with compact desktop density.
@@ -106,6 +119,8 @@ The palette reads as technical paper and agricultural machinery: green provides 
 ### Neutral
 
 - **Paper and Sheet:** green-tinted page ground with opaque work surfaces and quiet nested fields.
+- **Field and Input Edge:** inputs sit on an opaque field ground with an edge that reaches 3:1 against the sheet.
+- **Band Green:** one flat green for financial header bands, constant in both themes; mint and amber mark the paid and open share inside it.
 - **Ink and Muted Ink:** primary content and supporting metadata; muted text must remain AA-readable.
 - **Night Ground, Night Sheet, and Night Ink:** dark-theme equivalents, never simple inversion.
 
@@ -130,34 +145,38 @@ The palette reads as technical paper and agricultural machinery: green provides 
 - **Display:** bold mono for major monetary totals and the login brand.
 - **Title:** bold mono for page and section titles.
 - **Body:** regular humanist sans at the browser base size with a relaxed line height.
-- **Label:** bold, tracked mono; uppercase only for short operational labels and actions.
+- **Label:** bold mono in sentence case for buttons, field labels and section titles.
+- **Column head:** bold, tracked, uppercase mono. Uppercase is reserved for the column heads of tables and ledgers.
 
 ### Named Rules
 
 **The Ledger Voice Rule.** Use mono where operators scan identity, state, time, or money; use the body face where they must read a sentence.
 
+**The Column Head Rule.** Uppercase belongs to column heads only. Buttons, labels, chips and titles are sentence case.
+
 ## Layout
 
-The application is mobile-first. Authenticated pages use a bottom tab bar on narrow screens and dock the same navigation as a 212px left rail at 1024px. The sticky app bar and optional year bar form one chassis. Primary content stays in a centered 720px work column; dense datasets may use responsive grids or controlled horizontal table scrolling.
+The application is mobile-first. Authenticated pages use a bottom tab bar on narrow screens and dock the same navigation as a 212px left rail at 1024px. The sticky app bar and optional year bar form one chassis. Primary content stays in a centered 720px work column (940px from 900px viewport width); dense datasets may use responsive grids or controlled horizontal table scrolling. From 1100px the booking form places its calculation and save action in a sticky column beside the fields; below that they follow the fields, and on phones the amount and the save action stay in a bar above the tab bar.
 
 Use a compact rhythm built from roughly 4px, 8px, 12px, and 16px increments. Shared controls are at least 44px high on narrow or coarse-pointer devices. At 480px, redundant app-bar actions may yield to their drawer equivalent so titles remain legible.
 
 ## Elevation & Depth
 
-Depth is structural, not atmospheric. Cards use a hairline and a near-flat low shadow; stronger neutral shadows belong only to true overlays, the sticky chassis, and transient feedback. Primary buttons use a neutral contact shadow, never an orange halo.
+Depth is structural, not atmospheric. Cards use a hairline and a near-flat low shadow; stronger neutral shadows belong only to true overlays, the sticky chassis, the phone save bar, and transient feedback. Primary buttons use a neutral contact shadow, never an orange halo.
 
 **The Flat-by-Default Rule.** Prefer boundaries and tonal layers at rest; reserve visible elevation for overlays or active interaction.
 
 ## Shapes
 
-Sheets use gently technical 10px corners; controls and small plates use 6–8px corners. Pills are reserved for compact states, years, and filters. Hairlines separate work areas. Narrow accent rails are acceptable only when they encode a stable role or status already present in the Werkblatt grammar.
+Sheets use gently technical 10px corners; controls and small plates use 6–8px corners. Pills are reserved for compact states, years, and filters. Hairlines separate work areas. Narrow accent rails are acceptable only when they encode a stable role or status already present in the Werkblatt grammar; list rows carry no decorative stripe. A double rule marks a total.
 
 ## Components
 
 ### Buttons
 
 - **Shape:** compact plate corners with a 44px interaction floor.
-- **Primary:** orange signal fill with dark ink; normally one dominant action per region.
+- **Label:** sentence-case mono.
+- **Primary:** flat orange signal fill with dark ink; normally one dominant action per region.
 - **Hover / Focus:** restrained brightness or neutral elevation; focus uses the blue two-pixel ring and visible offset.
 - **Ghost / Danger:** ghost actions remain outlined; danger is crimson outline until the final destructive confirmation.
 
@@ -174,15 +193,31 @@ Sheets use gently technical 10px corners; controls and small plates use 6–8px 
 - **Border:** one-pixel hairline.
 - **Internal Padding:** compact, normally around 12–16px.
 
+### Ledgers
+
+- **Structure:** one sheet per list; rows separated by hairlines instead of stacked cards.
+- **Figures:** mono, tabular, right-aligned under an uppercase column head once the sheet is wide enough (decided by the sheet's own width, not the viewport); on narrow sheets each row keeps its own label.
+- **Totals:** a double rule above the totals line, in lists, tables, the account summary and previews.
+
+### Rate Plate
+
+- **Purpose:** the booking form's live result. It lists the parts of the hourly rate (tractor: PS x cost per PS-hour; machine: working width x cost per AB-hour; fuel adjustment; price agreement), then the rate and, under a double rule, the amount.
+- **Style:** quiet sheet with an ink edge and an inset hairline, mono figures. The figures are the ones the rate is computed from; the plate never introduces its own calculation.
+
+### Segmented Choice and Tiles
+
+- **Segmented choice:** two to five short options as plates in one frame; the chosen plate is raised with an edge. The native select or radio stays the form control.
+- **Gespann tiles:** the catalogue's rigs as large targets with name and rate; a check mark and edge show the choice. Up to eight tiles replace the select, larger catalogues keep the select as the full list.
+
 ### Inputs / Fields
 
-- **Style:** quiet nested sheet, hairline border, plate corners, and explicit labels.
+- **Style:** opaque field ground, input edge, plate corners, and explicit sentence-case labels.
 - **Focus:** orange border emphasis plus the shared blue focus-visible ring where appropriate.
 - **Error / Disabled:** contrast-safe crimson explanation; disabled state remains readable and clearly unavailable.
 
 ### Navigation
 
-The chassis uses mono labels and explicit active state. Mobile uses four bottom destinations; desktop turns them into numbered rail entries. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
+The chassis uses mono labels and explicit active state. Mobile uses four bottom destinations; desktop docks them as an unnumbered left rail, since the destinations are not a sequence. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
 
 ### Werkblatt Backdrop
 
@@ -193,6 +228,7 @@ Application canvases choose from quiet technical-paper compositions. They paint 
 ### Do:
 
 - **Do** keep orange rare and action-specific.
+- **Do** show money with its derivation where the operator decides (rate plate) and totals under a double rule.
 - **Do** use mono type for scan-heavy operational data and short labels.
 - **Do** preserve 44px controls for mobile and coarse pointers.
 - **Do** provide explicit empty, loading, failure, focus, and reduced-motion behavior.
@@ -202,4 +238,5 @@ Application canvases choose from quiet technical-paper compositions. They paint 
 - **Don't** introduce continuous decorative animation without user control, or colored glow shadows.
 - **Don't** use danger fill colors directly for text or icons.
 - **Don't** add generic dashboard decoration that does not encode data or state.
+- **Don't** set buttons, labels or titles in uppercase, or add gradients to header bands.
 - **Don't** replace the bottom-tab/desktop-rail information architecture without product evidence.

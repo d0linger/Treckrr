@@ -240,8 +240,8 @@ body.has-nav .main { background: var(--surface); }
    at the page bottom instead of pinning them to the viewport. */
 @keyframes page-in { from { opacity: 0; } }
 .stack { display: flex; flex-direction: column; gap: 1rem; }
-/* Section titles as stamped plate labels: uppercase mono, technical spacing. */
-.section-title { font-size: var(--fs-md); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; margin-top: .6rem; }
+/* Section titles: mono, sentence case. Uppercase is reserved for column heads. */
+.section-title { font-size: var(--fs-md); font-weight: 700; letter-spacing: -.01em; margin-top: .6rem; }
 
 .card {
 	background: var(--card-grad);

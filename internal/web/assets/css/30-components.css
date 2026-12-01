@@ -1,8 +1,8 @@
 /* ---- Summary card ----------------------------------------------------- */
 /* Mobile-first: stack the value above the meta/actions so nothing overflows;
    side-by-side layout kicks in on wider screens (see @media below). */
-.summary-card { display: flex; flex-direction: column; gap: 1rem; background: linear-gradient(135deg, var(--primary), var(--primary-strong)); color: #fff; border: none; }
-.summary-card__label { display: block; font-size: .8rem; opacity: .85; }
+.summary-card { display: flex; flex-direction: column; flex-wrap: wrap; gap: 1rem; background: var(--band); color: var(--on-band); border: none; }
+.summary-card__label { display: block; font-size: var(--fs-sm); color: var(--on-band-muted); }
 .summary-card__value { display: block; font-size: 1.7rem; font-weight: 700; }
 .summary-card__meta { font-size: .85rem; opacity: .95; display: flex; flex-direction: column; gap: .4rem; align-items: flex-start; text-align: left; }
 .summary-card__breakdown { display: flex; flex-wrap: wrap; gap: .1rem .65rem; }
@@ -206,8 +206,7 @@ body:has(#auszuzahlen:target) [data-due="credit"] { outline: 2px solid var(--acc
    feedback) that must stay body copy, not shouty plates. */
 .field > span { font-weight: 600; }
 .field > span:first-child {
-	font-family: var(--font-mono); font-size: .72rem; font-weight: 700;
-	letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+	font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; color: var(--text);
 }
 
 .input, .select {
@@ -216,13 +215,13 @@ body:has(#auszuzahlen:target) [data-due="credit"] { outline: 2px solid var(--acc
 	padding: .55rem .7rem;
 	font-size: 1rem;
 	color: var(--text);
-	background: var(--surface-2);
-	border: 1px solid var(--border);
-	border-radius: 11px;
+	background: var(--field);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
 	appearance: none;
 	transition: border-color .15s, box-shadow .15s;
 }
-.input:focus, .select:focus { outline: none; border-color: var(--signal); background: var(--surface); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
+.input:focus, .select:focus { outline: none; border-color: var(--signal); background: var(--field); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
 /* Visible keyboard focus for every interactive element (WCAG 2.4.7). Only shows
    on keyboard navigation — a mouse click does not trigger :focus-visible. Text
    inputs keep their box-shadow ring above (higher specificity wins). */
@@ -252,12 +251,12 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 /* Legends join the mono plate family (audit F-R2-03) — deliberately one step
    quieter than .field labels (smaller/lighter/wider-tracked), since a legend
    captions a GROUP of fields rather than a single input. */
-.fieldset legend { font-family: var(--font-mono); font-size: .68rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 0 .3rem; }
+.fieldset legend { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; color: var(--text); padding: 0 .3rem; }
 
 /* ---- Buttons (modern) ------------------------------------------------- */
-/* Werkblatt buttons: industrial rectangles, uppercase mono labels, 1-px press
-   displacement. The primary action stamps INK on safety orange (like a machine
-   warning label), not white-on-colour. */
+/* Werkblatt buttons: industrial rectangles, sentence-case mono labels, 1-px
+   press displacement. The primary action stamps INK on safety orange (like a
+   machine warning label), not white-on-colour. */
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -265,11 +264,10 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 	gap: .4rem;
 	min-height: var(--tap);
 	padding: .6rem 1.05rem;
-	font-size: .82rem;
+	font-size: var(--fs-sm);
 	font-weight: 700;
 	font-family: var(--font-display);
-	letter-spacing: .04em;
-	text-transform: uppercase;
+	letter-spacing: .01em;
 	color: var(--text);
 	background: var(--surface-2);
 	border: 1px solid transparent;
@@ -280,7 +278,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 	-webkit-tap-highlight-color: transparent;
 }
 .btn:active { transform: translateY(1px); }
-.btn--primary { background: var(--brand-grad); color: var(--on-signal); box-shadow: 0 4px 14px var(--btn-glow); }
+.btn--primary { background: var(--signal); color: var(--on-signal); box-shadow: 0 4px 14px var(--btn-glow); }
 .btn--primary:hover { filter: brightness(1.06); }
 /* Werkblatt danger: crimson OUTLINE by default — a destructive action must never
    read like the page's signal action. The filled crimson is reserved for the
@@ -288,8 +286,8 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .btn--danger { color: var(--danger-text); background: transparent; border-color: var(--danger); }
 .btn--danger:hover { background: var(--danger-tint); }
 .btn--danger.btn--primary { background: var(--danger); color: #fff; box-shadow: var(--shadow); }
-.btn--ghost { background: transparent; border-color: var(--border); color: var(--primary); }
-.btn--sm { min-height: 36px; padding: .35rem .8rem; font-size: .75rem; } /* below the .82rem base — small stays small */
+.btn--ghost { background: transparent; border-color: var(--line-strong); color: var(--primary); }
+.btn--sm { min-height: 36px; padding: .35rem .8rem; font-size: var(--fs-xs); } /* one step below the base — small stays small */
 /* Monospace field for raw CSV correction in the import preview. */
 .input--code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; white-space: pre; overflow-x: auto; }
 
@@ -360,17 +358,29 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .segmented__item input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---- Rate preview ----------------------------------------------------- */
-/* Live cost result of the booking form — the hero feedback: big cost, small
-   rate. Values are filled in by entry-form.js via [data-cost] / [data-rate]. */
+/* Live cost result of the booking form, drawn as a machine type plate
+   ("Typenschild"): the rate is shown with its derivation, the amount under a
+   double rule. Values are filled in by entry-form.js via [data-rate-lines],
+   [data-rate] and [data-cost]. */
 .rate-preview {
-	display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-	background: linear-gradient(135deg, var(--primary), var(--primary-strong)); color: #fff;
-	border-radius: var(--radius); padding: .65rem .85rem; box-shadow: var(--shadow);
+	display: block; padding: .8rem 1rem;
+	border: 1.5px solid var(--text); border-radius: var(--radius-sm);
+	background: var(--surface-2); color: var(--text);
+	box-shadow: inset 0 0 0 3px var(--surface-2), inset 0 0 0 4px var(--border);
+	font-family: var(--font-mono); font-variant-numeric: tabular-nums;
 }
-.rate-preview__main { display: flex; flex-direction: column; gap: .05rem; }
-.rate-preview__lbl { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .08em; font-weight: 800; opacity: .85; }
-.rate-preview__cost { font-size: var(--fs-xl); font-weight: 800; letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums; }
-.rate-preview__rate { font-size: var(--fs-sm); opacity: .92; text-align: right; }
+.plate__title { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; padding-bottom: .45rem; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); font-weight: 700; }
+.plate__title > :last-child { color: var(--muted); font-weight: 500; white-space: nowrap; }
+.plate__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .75rem; padding: .4rem 0; font-size: .875rem; }
+.plate__what { font: 600 .9375rem/1.3 var(--font-body); overflow-wrap: anywhere; }
+.plate__val { text-align: right; white-space: nowrap; }
+.plate__how { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-sm); }
+.plate__rate { border-top: 1px solid var(--border); font-weight: 700; }
+.plate__total { align-items: baseline; border-top: 3px double var(--text); padding-top: .55rem; font-weight: 700; }
+.plate__empty { margin: 0; padding: .4rem 0; color: var(--muted); font: 400 .9375rem/1.45 var(--font-body); }
+.rate-preview__lbl { font-size: .875rem; }
+.rate-preview__cost { font-size: 1.375rem; font-weight: 700; line-height: 1.1; text-align: right; }
+.rate-preview__rate { text-align: right; white-space: nowrap; }
 .rate-preview strong { font-variant-numeric: tabular-nums; font-weight: 700; }
 /* Informational only: a machines-only booking is a legitimate shape (the customer
    brings the tractor), so this states what will be billed rather than warning or
@@ -389,7 +399,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .rate-preview.is-loading [data-cost],
 .rate-preview.is-loading [data-qty-cost] {
 	color: transparent; border-radius: 6px; min-width: 3.5rem; display: inline-block;
-	background: linear-gradient(90deg, rgba(255,255,255,.18) 25%, rgba(255,255,255,.42) 37%, rgba(255,255,255,.18) 63%);
+	background: linear-gradient(90deg, color-mix(in srgb, var(--text) 8%, transparent) 25%, color-mix(in srgb, var(--text) 18%, transparent) 37%, color-mix(in srgb, var(--text) 8%, transparent) 63%);
 	background-size: 300px 100%; animation: tw-shimmer 1.1s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {

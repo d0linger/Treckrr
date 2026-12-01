@@ -172,7 +172,7 @@
 			var t = byId(pricing.tractors, g.tractor);
 			var l = byId(pricing.loads, g.load);
 			if (!t || !l) return null;
-			return { ps: t.ps, loadCost: l.cost, machineIds: ids, hasTractor: true };
+			return { ps: t.ps, loadCost: l.cost, machineIds: ids, hasTractor: true, tractorName: t.name, loadName: l.name };
 		}
 		form.querySelectorAll("[data-machine]:checked").forEach(function (c) {
 			ids.push(parseInt(c.value, 10));
@@ -187,8 +187,143 @@
 		var tr = byId(pricing.tractors, tid);
 		var lo = byId(pricing.loads, lid);
 		if (!tr || !lo) return null;
-		return { ps: tr.ps, loadCost: lo.cost, machineIds: ids, hasTractor: true };
+		return { ps: tr.ps, loadCost: lo.cost, machineIds: ids, hasTractor: true, tractorName: tr.name, loadName: lo.name };
 	}
+
+	// The hourly rate of a priced selection on the booking date: tractor share,
+	// machine shares, the fuel adjustment in force and a price agreement, in the
+	// same order and rounding as before.
+	function rateFor(sel, adjustment, term) {
+		var rate = round2(round2(sel.ps * sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
+		if (term) rate = Math.round(rate * (100 - term.pct)) / 100;
+		return rate;
+	}
+
+	// Rate plate ("Typenschild"): shows which parts make up the hourly rate. The
+	// figures are the ones the rate is computed from; nothing is recalculated here.
+	var linesEl = form.querySelector("[data-rate-lines]");
+	var titleEl = form.querySelector("[data-rate-title]");
+	var linesHint = linesEl && linesEl.firstElementChild ? linesEl.firstElementChild.cloneNode(true) : null;
+	var plain = function (n) { return n.toLocaleString("de-DE", { maximumFractionDigits: 4 }); };
+	function plateRow(what, how, value) {
+		var row = document.createElement("div"); row.className = "plate__row";
+		var name = document.createElement("span"); name.className = "plate__what"; name.textContent = what;
+		var val = document.createElement("span"); val.className = "plate__val"; val.textContent = value;
+		row.append(name, val);
+		if (how) { var hint = document.createElement("span"); hint.className = "plate__how"; hint.textContent = how; row.appendChild(hint); }
+		return row;
+	}
+	function renderLines(sel, adjustment, term) {
+		if (!linesEl) return;
+		linesEl.replaceChildren();
+		if (!sel) {
+			if (linesHint) linesEl.appendChild(linesHint.cloneNode(true));
+			if (titleEl) titleEl.textContent = "Berechnung";
+			return;
+		}
+		if (sel.hasTractor) linesEl.appendChild(plateRow(sel.tractorName || "Traktor",
+			plain(sel.ps) + " PS × " + fmt(sel.loadCost) + (sel.loadName ? " (" + sel.loadName + ")" : ""), fmt(round2(sel.ps * sel.loadCost)) + "/h"));
+		sel.machineIds.forEach(function (id) {
+			var m = byId(pricing.machines, id);
+			if (m) linesEl.appendChild(plateRow(m.name || "Maschine", m.width ? plain(m.width) + " AB × " + fmt(m.cost_per_ab) : "", fmt(m.rate) + "/h"));
+		});
+		if (adjustment && adjustment.amount) linesEl.appendChild(plateRow(adjustment.label || "Zuschlag", "je Stunde", fmt(adjustment.amount) + "/h"));
+		if (term) linesEl.appendChild(plateRow(term.label || "Preisvereinbarung", "Preisvereinbarung", "−" + plain(term.pct) + " %"));
+		if (titleEl) {
+			var chosen = gespannSelect && currentMode() === "gespann" ? gespannSelect.options[gespannSelect.selectedIndex] : null;
+			titleEl.textContent = chosen && chosen.value ? chosen.textContent : "Freie Zusammenstellung";
+		}
+	}
+
+	// Gespann tiles: the catalogue's rigs as large targets with their rate. The
+	// select stays the form control (favourites, drafts and offline replay use
+	// it); a tile only sets its value. When every rig fits on a tile the select
+	// leaves the visual flow, otherwise it remains as the full list.
+	var TILE_MAX = 8;
+	var gespannSelect = form.querySelector("[data-gespann-select]");
+	var tilesEl = form.querySelector("[data-gespann-tiles]");
+	function gespannSelection(gid) {
+		var g = pricing && gid ? byId(pricing.gespanne, gid) : null;
+		if (!g) return null;
+		var ids = g.machines || [];
+		if (!g.tractor && !g.load) return ids.length ? { ps: 0, loadCost: 0, machineIds: ids, hasTractor: false } : null;
+		if (!g.tractor || !g.load) return null;
+		var t = byId(pricing.tractors, g.tractor), l = byId(pricing.loads, g.load);
+		return t && l ? { ps: t.ps, loadCost: l.cost, machineIds: ids, hasTractor: true } : null;
+	}
+	function renderTiles() {
+		if (!tilesEl || !gespannSelect) return;
+		var options = Array.prototype.filter.call(gespannSelect.options, function (o) { return o.value; });
+		tilesEl.replaceChildren();
+		options.slice(0, TILE_MAX).forEach(function (option) {
+			var tile = document.createElement("button");
+			tile.type = "button"; tile.className = "tile"; tile.setAttribute("role", "radio"); tile.dataset.value = option.value;
+			var name = document.createElement("span"); name.className = "tile__name"; name.textContent = option.textContent;
+			var rate = document.createElement("span"); rate.className = "tile__rate";
+			tile.append(name, rate);
+			tilesEl.appendChild(tile);
+		});
+		tilesEl.hidden = !options.length;
+		var replaced = options.length > 0 && options.length <= TILE_MAX;
+		gespannSelect.classList.toggle("seg-source", replaced);
+		if (replaced) { gespannSelect.setAttribute("aria-hidden", "true"); gespannSelect.tabIndex = -1; }
+		else { gespannSelect.removeAttribute("aria-hidden"); gespannSelect.removeAttribute("tabindex"); }
+		syncTiles();
+	}
+	function syncTiles() {
+		if (!tilesEl || !gespannSelect) return;
+		var tiles = tilesEl.querySelectorAll(".tile"), adjustment = effectiveAdjustment(), term = effectivePriceTerm(), any = false;
+		Array.prototype.forEach.call(tiles, function (tile) {
+			var on = tile.dataset.value === gespannSelect.value;
+			if (on) any = true;
+			tile.setAttribute("aria-checked", on ? "true" : "false");
+			tile.tabIndex = on ? 0 : -1;
+			tile.disabled = gespannSelect.disabled;
+			var sel = gespannSelection(parseInt(tile.dataset.value, 10));
+			tile.lastElementChild.textContent = sel ? fmt(rateFor(sel, adjustment, term)) + "/h" : "";
+		});
+		if (!any && tiles.length) tiles[0].tabIndex = 0;
+	}
+	function pickTile(tile) {
+		if (!tile || gespannSelect.disabled) return;
+		if (gespannSelect.value !== tile.dataset.value) {
+			gespannSelect.value = tile.dataset.value;
+			gespannSelect.dispatchEvent(new Event("input", { bubbles: true }));
+			gespannSelect.dispatchEvent(new Event("change", { bubbles: true }));
+		}
+		syncTiles();
+		tile.focus();
+	}
+	if (tilesEl && gespannSelect) {
+		tilesEl.addEventListener("click", function (e) { pickTile(e.target.closest(".tile")); });
+		tilesEl.addEventListener("keydown", function (e) {
+			var tiles = Array.prototype.slice.call(tilesEl.querySelectorAll(".tile")), at = tiles.indexOf(document.activeElement);
+			var step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+			if (at < 0 || !step) return;
+			e.preventDefault();
+			pickTile(tiles[(at + step + tiles.length) % tiles.length]);
+		});
+		// Favourites reorder the options; the tiles follow the select's order.
+		new MutationObserver(renderTiles).observe(gespannSelect, { childList: true });
+		var gespannLabel = gespannSelect.closest("label");
+		if (gespannLabel) gespannLabel.addEventListener("click", function (e) {
+			if (!gespannSelect.classList.contains("seg-source") || tilesEl.contains(e.target) || e.target === gespannSelect) return;
+			e.preventDefault();
+			var first = tilesEl.querySelector('.tile[tabindex="0"]');
+			if (first) first.focus();
+		});
+		renderTiles();
+	}
+
+	// Hour stepper: quarter-hour buttons next to the hours field. The field keeps
+	// its own value and validation; the buttons only type into it.
+	form.addEventListener("click", function (e) {
+		var step = e.target.closest ? e.target.closest("[data-hours-step]") : null;
+		if (!step || !hoursEl || hoursEl.disabled) return;
+		var next = Math.max(0, Math.round((decVal(hoursEl) + parseFloat(step.getAttribute("data-hours-step"))) * 10000) / 10000);
+		hoursEl.value = next ? String(next) : "";
+		hoursEl.dispatchEvent(new Event("input", { bubbles: true }));
+	});
 
 	// Hour meter (Ausbaukarte II #30): once the operator opens the meter
 	// section, the start reading is prefilled with the selected tractor's last
@@ -218,6 +353,7 @@
 
 	function update() {
 		syncMeter();
+		syncTiles();
 		if (unified && !unified.standard()) { unified.update(); return; }
 		if (!isHours()) {
 			var q = decVal(qtyEl), p = decVal(unitPriceEl);
@@ -232,12 +368,13 @@
 			if (unified) unified.update(null, null);
 			rateEl.textContent = "–";
 			costEl.textContent = "–";
+			renderLines(null);
 			return;
 		}
 		var adjustment = effectiveAdjustment();
-		var rate = round2(round2(sel.ps * sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
 		var term = effectivePriceTerm();
-		if (term) rate = Math.round(rate * (100 - term.pct)) / 100;
+		var rate = rateFor(sel, adjustment, term);
+		renderLines(sel, adjustment, term);
 		rateEl.textContent = fmt(rate) + " / h";
 		var hours = billedHours(parseFloat((hoursEl.value || "0").replace(",", ".")));
 		costEl.textContent = hours > 0 ? fmt(round2(hours * rate)) : "–";
@@ -305,6 +442,7 @@
 				gespanne: data.gespanne || [],
 				adjustments: data.adjustments || []
 			};
+			renderTiles();
 			applyMode();
 		})
 		.catch(function () {

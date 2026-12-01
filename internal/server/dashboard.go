@@ -46,6 +46,39 @@ type dashboardOnboardingItem struct {
 	Href string
 }
 
+// paySplit positions the two segments of the summary band's paid/open bar on
+// a 0-100 scale. It is display geometry only: the amounts printed next to the
+// bar are the PaidCost and OpenCost totals themselves. An empty width means the
+// segment is not drawn.
+type paySplit struct {
+	PaidWidth string
+	OpenX     string
+	OpenWidth string
+}
+
+// newPaySplit returns nil when there is nothing to compare, so the template
+// omits the bar instead of drawing an empty or misleading one.
+func newPaySplit(paid, open decimal.Decimal) *paySplit {
+	if paid.IsNegative() || open.IsNegative() {
+		return nil
+	}
+	total := paid.Add(open)
+	if !total.IsPositive() {
+		return nil
+	}
+	hundred := decimal.NewFromInt(100)
+	paidWidth := paid.Mul(hundred).Div(total).Round(2)
+	openWidth := hundred.Sub(paidWidth)
+	split := &paySplit{OpenX: paidWidth.String()}
+	if paidWidth.IsPositive() {
+		split.PaidWidth = paidWidth.String()
+	}
+	if openWidth.IsPositive() {
+		split.OpenWidth = openWidth.String()
+	}
+	return split
+}
+
 // dashboardView is the page-specific contract consumed by dashboard.html.
 // Common shell values such as User, Year, CSRF, and navigation remain owned by
 // pageData while page migrations proceed one family at a time.
@@ -60,6 +93,7 @@ type dashboardView struct {
 	BookingCount  int
 	Completed     bool
 	PaidCost      decimal.Decimal
+	PaySplit      *paySplit
 	OpenCost      decimal.Decimal
 	OpenCount     int
 	CreditCost    decimal.Decimal
@@ -84,6 +118,7 @@ func (v dashboardView) bind(data pageData) {
 	data["BookingCount"] = v.BookingCount
 	data["Completed"] = v.Completed
 	data["PaidCost"] = v.PaidCost
+	data["PaySplit"] = v.PaySplit
 	data["OpenCost"] = v.OpenCost
 	data["OpenCount"] = v.OpenCount
 	data["CreditCost"] = v.CreditCost
@@ -157,6 +192,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		BookingCount:  bookingCount,
 		Completed:     year.Completed(),
 		PaidCost:      paidCost,
+		PaySplit:      newPaySplit(paidCost, openCost),
 		OpenCost:      openCost,
 		OpenCount:     openCount,
 		CreditCost:    creditCost,

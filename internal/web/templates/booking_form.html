@@ -1,7 +1,7 @@
 {{define "booking-form"}}
 {{if .User.CanWrite}}
 {{$v := or .BookingValues (dict)}}{{$kind := or (index $v "booking_kind") "equipment"}}{{$direction := or (index $v "booking_direction") "out"}}{{$mode := or (index $v "mode") "gespann"}}{{$unit := index $v "unit"}}
-<form method="post" action="{{or .BookingAction "/entries"}}" class="card form" data-entry-form data-unified-booking
+<form method="post" action="{{or .BookingAction "/entries"}}" class="card form booking" data-entry-form data-unified-booking
 	{{if .BookingEdit}}data-entry-edit{{else}}data-entry-create{{if and (not .BookingCopy) (not .BookingPrefilled)}} data-entry-defaults{{end}}{{end}}
  data-pricing-url="/api/base/{{.Base.ID}}/pricing"{{with .MeterReadingsJSON}} data-meter-last="{{.}}"{{end}}{{with .PriceTermsJSON}} data-price-terms="{{.}}"{{end}}{{if .Base.HasBillingRule}} data-billing-increment="{{numInput .Base.BillingIncrementH}}" data-billing-minimum="{{numInput .Base.MinimumH}}"{{end}} data-neighbor-name="{{.Neighbor.Name}}" {{if .BookingLocked}}data-booking-locked{{end}}>
 	<input type="hidden" name="booking_form_version" value="{{or .BookingFormVersion "3"}}">
@@ -15,6 +15,7 @@
 	</div><p class="muted small" data-booking-draft-status role="status"></p>
 	{{end}}
 	{{if .BookingCopy}}<input type="hidden" name="copy_mode" value="1">{{end}}
+	<div class="booking__fields">
 	{{if .BookingEdit}}
 	<input type="hidden" name="booking_kind" value="{{$kind}}"><input type="hidden" name="booking_direction" value="{{$direction}}">
 	<p><strong>{{if eq $direction "in"}}Nachbar verrechnet{{else}}Ich verrechne{{end}}</strong> · {{if eq $kind "equipment"}}Traktor / Gespann / Gefährt{{else if eq $kind "labor"}}Arbeitszeit / Mannstunden{{else if eq $kind "quantity"}}Mengenleistung{{else}}Material / Pauschale{{end}}</p>
@@ -26,11 +27,11 @@
 	</div></fieldset>
 	{{end}}
 	<div class="form__grid form__grid--two">
-		{{if not .BookingEdit}}<label class="field"><span>Was wird verrechnet?</span><select class="select" name="booking_kind" data-booking-kind>
-			<option value="equipment" {{if eq $kind "equipment"}}selected{{end}}>Traktor / Gespann / Gefährt</option>
-			<option value="labor" {{if eq $kind "labor"}}selected{{end}}>Arbeitszeit / Mannstunden</option>
-			<option value="quantity" {{if eq $kind "quantity"}}selected{{end}}>Mengenleistung</option>
-			<option value="fixed" {{if eq $kind "fixed"}}selected{{end}}>Material / Pauschale</option>
+		{{if not .BookingEdit}}<label class="field"><span>Was wird verrechnet?</span><select class="select" name="booking_kind" data-booking-kind data-seg="four">
+			<option value="equipment" {{if eq $kind "equipment"}}selected{{end}} data-seg-label="Maschine">Traktor / Gespann / Gefährt</option>
+			<option value="labor" {{if eq $kind "labor"}}selected{{end}} data-seg-label="Arbeitszeit">Arbeitszeit / Mannstunden</option>
+			<option value="quantity" {{if eq $kind "quantity"}}selected{{end}} data-seg-label="Menge">Mengenleistung</option>
+			<option value="fixed" {{if eq $kind "fixed"}}selected{{end}} data-seg-label="Pauschale">Material / Pauschale</option>
 		</select></label>{{end}}
 		<div><label class="field"><span>Datum</span><input class="input" type="date" name="entry_date" value="{{or (index $v "entry_date") .Today}}" required></label>
 			<span class="date-shortcuts"><button class="btn btn--ghost btn--xs" type="button" data-days="0" data-target="entry_date">Heute</button><button class="btn btn--ghost btn--xs" type="button" data-days="1" data-target="entry_date">Gestern</button></span>
@@ -45,7 +46,7 @@
 			<option value="manual" {{if eq $mode "manual"}}selected{{end}}>Frei zusammenstellen</option>
 			<option value="free" {{if eq $mode "free"}}selected{{end}}>Anderes Gefährt / Freitext</option>
 		</select></label>
-		<div data-mode-panel="gespann"><label class="field"><span>Gespann</span><select class="select" name="gespann_id" data-gespann-select data-favorite-select="gespanne"><option value="">— wählen —</option>{{range .Gespanne}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) (index $v "gespann_id")}}selected{{end}}>{{.Name}}</option>{{end}}</select></label><button class="btn btn--ghost btn--xs" type="button" data-favorite-select-toggle="gespanne" aria-pressed="false"><span data-favorite-label>Merken</span></button></div>
+		<div data-mode-panel="gespann"><label class="field" for="booking-gespann"><span>Gespann</span><span class="tiles" data-gespann-tiles role="radiogroup" aria-label="Gespann" hidden></span><select class="select" id="booking-gespann" name="gespann_id" data-gespann-select data-favorite-select="gespanne"><option value="">— wählen —</option>{{range .Gespanne}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) (index $v "gespann_id")}}selected{{end}}>{{.Name}}</option>{{end}}</select></label><button class="btn btn--ghost btn--xs" type="button" data-favorite-select-toggle="gespanne" aria-pressed="false"><span data-favorite-label>Merken</span></button></div>
 		<div class="equipment-grid" data-mode-panel="manual">
 			<label class="field"><span>Traktor / Gefährt</span><select class="select" name="tractor_id" data-tractor-select><option value="">— keiner —</option>{{range .Tractors}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) (index $v "tractor_id")}}selected{{end}}>{{.Label}}{{if not .Active}} (inaktiv){{end}}</option>{{end}}</select></label>
 			<label class="field"><span>Belastungsstufe</span><select class="select" name="load_level_id" data-load-select><option value="">— keine —</option>{{range .Loads}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) (index $v "load_level_id")}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
@@ -56,8 +57,12 @@
 		<p class="muted small" data-no-tractor-note hidden>Kein Traktor gewählt — verrechnet werden nur die Maschinen.</p>
 	</div>
 	<div class="form__grid form__grid--two" data-booking-panel="equipment:out equipment:in labor:out labor:in">
-		<label class="field"><span data-booking-hours-label>Stunden</span><input class="input" type="number" name="hours" min="0.0001" max="999999999" step="0.0001" value="{{index $v "hours"}}" inputmode="decimal" data-hours data-booking-required></label>
-		<div class="rate-preview" data-rate-preview data-booking-catalog-rate><span class="rate-preview__main"><span class="rate-preview__lbl">Maschinenkosten</span><strong class="rate-preview__cost" data-cost>–</strong></span><span class="rate-preview__rate">Satz <strong data-rate>–</strong></span></div>
+		<label class="field" for="booking-hours"><span data-booking-hours-label>Stunden</span>
+			<span class="stepper">
+				<button class="btn btn--ghost stepper__btn" type="button" data-hours-step="-0.25" aria-label="Viertelstunde weniger">−</button>
+				<input class="input" id="booking-hours" type="number" name="hours" min="0.0001" max="999999999" step="0.0001" value="{{index $v "hours"}}" inputmode="decimal" data-hours data-booking-required>
+				<button class="btn btn--ghost stepper__btn" type="button" data-hours-step="0.25" aria-label="Viertelstunde mehr">+</button>
+			</span></label>
 	</div>
 	{{if .Base.HasBillingRule}}<p class="muted small" data-booking-catalog-rate data-billing-rule-note>Abrechnung laut Grundlage: Maschinenstunden {{if .Base.BillingIncrementH.IsPositive}}auf {{num .Base.BillingIncrementH}} h aufgerundet{{end}}{{if and .Base.BillingIncrementH.IsPositive .Base.MinimumH.IsPositive}}, {{end}}{{if .Base.MinimumH.IsPositive}}mindestens {{num .Base.MinimumH}} h je Einsatz{{end}}. Mannstunden bleiben genau.</p>{{end}}
 	{{with .PriceTermToday}}<p class="muted small" data-booking-catalog-rate data-price-term-note>Preisvereinbarung mit {{$.Neighbor.Name}}: eigene Maschinenstunden abzgl. {{num .DiscountPct}} % {{.Label}} (maßgeblich ist das Buchungsdatum).</p>{{end}}
@@ -117,14 +122,26 @@
 	</div>
 	<label class="field"><span>Tätigkeit / Beschreibung</span><input class="input" name="task_label" maxlength="100" value="{{index $v "task_label"}}" placeholder="z. B. Mähen oder Materialkosten" data-booking-task {{if or (eq $kind "quantity") (eq $kind "fixed")}}required{{end}}><span class="sr-only" data-booking-task-help></span></label>
 	<details class="disclosure form-details" {{if index $v "note"}}open{{end}}><summary>Weitere Angaben <span class="muted small">optional</span></summary><label class="field"><span>Notiz / Belegreferenz</span><input class="input" name="note" maxlength="2000" value="{{index $v "note"}}"></label>{{if and (not .BookingEdit) (not .BookingCopy)}}<button class="btn btn--ghost btn--xs" type="button" data-defaults-reset>Gemerkte Vorgaben löschen</button>{{end}}</details>
-	<div class="booking-preview" data-booking-preview role="status" aria-live="polite" aria-atomic="true"><p class="muted small">Leistung auswählen und positive Stunden oder Beträge eingeben.</p></div>
 	{{if and (not .BookingEdit) (not .BookingLocked)}}<details class="disclosure form-details" data-booking-panel="equipment:out labor:out quantity:out fixed:out" data-signature-panel>
 		<summary>Unterschrift vor Ort <span class="muted small">optional</span></summary>
 		{{template "signature-pad" .}}
 	</details>{{end}}
+	</div>
+	<div class="booking__aside">
+	<div class="rate-preview" data-rate-preview data-booking-catalog-rate>
+		<div class="plate__title"><span data-rate-title>Berechnung</span><span>Grundlage {{.Base.Year}}</span></div>
+		<div data-rate-lines><p class="plate__empty">Gespann wählen und Stunden eingeben. Hier steht dann, wie sich der Betrag zusammensetzt.</p></div>
+		<div class="plate__row plate__rate"><span>Stundensatz</span><span class="rate-preview__rate"><strong data-rate>–</strong></span></div>
+		<div class="plate__row plate__total"><span class="rate-preview__lbl">Maschinenkosten</span><strong class="rate-preview__cost" data-cost>–</strong></div>
+	</div>
+	<div class="booking-preview" data-booking-preview role="status" aria-live="polite" aria-atomic="true"><p class="muted small">Leistung auswählen und positive Stunden oder Beträge eingeben.</p></div>
 	<p class="muted small" data-pricing-status role="status"></p>
-	<button class="btn btn--primary btn--block" type="submit" title="Strg + Enter" {{if .BookingLocked}}disabled{{end}}>{{if .BookingEdit}}Änderungen speichern{{else if .BookingCopy}}Kopie speichern{{else}}Buchung speichern{{end}}</button>
-	{{if and (not .BookingEdit) (not .BookingCopy)}}<button class="btn btn--ghost btn--block" type="submit" name="continue_next" value="1" data-booking-next {{if .BookingLocked}}disabled{{end}}>Speichern &amp; nächste Buchung</button>{{end}}
+	<div class="savebar">
+		<div class="savebar__sum" aria-hidden="true"><span data-save-caption>Betrag</span><strong data-save-total>–</strong></div>
+		<button class="btn btn--primary btn--block" type="submit" title="Strg + Enter" {{if .BookingLocked}}disabled{{end}}>{{if .BookingEdit}}Änderungen speichern{{else if .BookingCopy}}Kopie speichern{{else}}Buchung speichern{{end}}</button>
+	</div>
+	{{if and (not .BookingEdit) (not .BookingCopy)}}<button class="btn btn--ghost btn--block booking__next" type="submit" name="continue_next" value="1" data-booking-next {{if .BookingLocked}}disabled{{end}}>Speichern &amp; nächste Buchung</button>{{end}}
+	</div>
 	<template data-person-template>{{template "booking-person-row" (dict "Form" . "Existing" false "Primary" false)}}</template>
 </form>
 {{else}}

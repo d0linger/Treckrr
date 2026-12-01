@@ -24,6 +24,16 @@
 	--chassis-accent-bar: #1f4d38;
 	--btn-glow: rgba(21, 31, 25, .16);
 	--brand-grad: linear-gradient(135deg, var(--signal), var(--signal-press));
+	/* Ledger refresh: one flat green band for financial headers (constant in both
+	   themes, like the chassis chip), an input edge that reaches 3:1 against the
+	   sheet, and an opaque field ground. */
+	--band: #1f4d38;
+	--on-band: #f3f8f4;
+	--on-band-muted: #bcd6c7;
+	--band-paid: #85d7a9;
+	--band-open: #f2b866;
+	--line-strong: #7f8d84;
+	--field: #ffffff;
 	--tap: 44px;
 	--maxw: 720px;
 	font-size: 16px;
@@ -36,7 +46,7 @@
 		color-scheme: dark;
 		--bg: #0c1511;
 		--surface: #19221d;
-		--surface-2: #232c28;
+		--surface-2: #232c28; --line-strong: #74867b; --field: #111a15;
 		--text: #dbe5de;
 		--muted: #a2ada4;
 		--border: #2b332d;
@@ -100,7 +110,7 @@
 	color-scheme: dark;
 	--bg: #0c1511;
 	--surface: #19221d;
-	--surface-2: #232c28;
+	--surface-2: #232c28; --line-strong: #74867b; --field: #111a15;
 	--text: #dbe5de;
 	--muted: #a2ada4;
 	--border: #2b332d;

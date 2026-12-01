@@ -723,3 +723,76 @@
 		select.addEventListener("change", sync);
 		sync();
 	});
+
+	// Segmented choice: a short <select data-seg> is shown as a row of plates.
+	// The select stays the form control and the source of truth, so scripts,
+	// drafts and offline replay keep reading and setting it; the plates mirror
+	// its value and write back through ordinary input/change events. Scripts
+	// that set the value without an event announce it with "seg:sync".
+	document.querySelectorAll("select[data-seg]").forEach(function (select) {
+		var options = Array.prototype.filter.call(select.options, function (o) { return !o.hidden && !o.disabled; });
+		if (options.length < 2 || options.length > 5) return;
+		var label = select.closest("label");
+		var caption = label && label.querySelector("span");
+		var group = document.createElement("span");
+		group.className = "seg" + (select.getAttribute("data-seg") === "four" ? " seg--four" : "");
+		group.setAttribute("role", "radiogroup");
+		if (caption) {
+			if (!caption.id) caption.id = "seg-" + (select.name || "choice") + "-label";
+			group.setAttribute("aria-labelledby", caption.id);
+		}
+		var buttons = options.map(function (option) {
+			var button = document.createElement("button");
+			button.type = "button";
+			button.className = "seg__item";
+			button.setAttribute("role", "radio");
+			button.textContent = option.getAttribute("data-seg-label") || option.textContent;
+			if (option.hasAttribute("data-seg-label")) button.title = option.textContent;
+			button.addEventListener("click", function () { pick(option.value); });
+			group.appendChild(button);
+			return button;
+		});
+		function sync() {
+			var current = -1;
+			buttons.forEach(function (button, i) {
+				var on = options[i].value === select.value;
+				if (on) current = i;
+				button.setAttribute("aria-checked", on ? "true" : "false");
+				button.tabIndex = on ? 0 : -1;
+				button.disabled = select.disabled;
+			});
+			if (current < 0) buttons[0].tabIndex = 0;
+		}
+		function pick(value) {
+			if (select.disabled) return;
+			if (select.value !== value) {
+				select.value = value;
+				select.dispatchEvent(new Event("input", { bubbles: true }));
+				select.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+			sync();
+			for (var i = 0; i < options.length; i++) if (options[i].value === value) buttons[i].focus();
+		}
+		group.addEventListener("keydown", function (e) {
+			var at = buttons.indexOf(document.activeElement);
+			var step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+			if (at < 0 || !step) return;
+			e.preventDefault();
+			pick(options[(at + step + options.length) % options.length].value);
+		});
+		select.addEventListener("change", sync);
+		select.addEventListener("seg:sync", sync);
+		if (select.form) select.form.addEventListener("reset", function () { setTimeout(sync, 0); });
+		select.classList.add("seg-source");
+		select.setAttribute("aria-hidden", "true");
+		select.tabIndex = -1;
+		select.insertAdjacentElement("afterend", group);
+		// The label text now names the plates; a click on it must not move focus
+		// to the select that left the visual flow.
+		if (label) label.addEventListener("click", function (e) {
+			if (group.contains(e.target) || e.target === select) return;
+			e.preventDefault();
+			for (var i = 0; i < buttons.length; i++) if (buttons[i].tabIndex === 0) { buttons[i].focus(); break; }
+		});
+		sync();
+	});

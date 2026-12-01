@@ -25,6 +25,7 @@ var Specs = []Spec{
 			filepath.FromSlash("css/30-components.css"),
 			filepath.FromSlash("css/40-workflows.css"),
 			filepath.FromSlash("css/50-responsive.css"),
+			filepath.FromSlash("css/60-ledger.css"),
 		},
 	},
 	{

@@ -760,33 +760,21 @@
 /* ============================================================================
    Werkblatt finish — ported from the design artifacts.
    ========================================================================== */
-/* Noir dark: the hero cards stay deep obsidian-green with light text; the
-   vibrant mint --primary is reserved for links/accents. (The top stack is
-   chassis-constant in both themes, so it needs no dark override anymore.) */
+/* The financial header band is one flat green in both themes (--band), like the
+   chassis chip; the dark theme only adds a hairline so it separates from the
+   night ground. The rate plate follows the sheet tokens and needs no override. */
 @media (prefers-color-scheme: dark) {
-	:root:not([data-theme="light"]) .summary-card,
-	:root:not([data-theme="light"]) .rate-preview {
-		background: linear-gradient(135deg, #1e402d, #13251b); color: #fff; border: 1px solid rgba(133, 215, 169, .16);
-	}
+	:root:not([data-theme="light"]) .summary-card { border: 1px solid rgba(133, 215, 169, .16); }
 }
-:root[data-theme="dark"] .summary-card,
-:root[data-theme="dark"] .rate-preview {
-	background: linear-gradient(135deg, #1e402d, #13251b); color: #fff; border: 1px solid rgba(133, 215, 169, .16);
-}
+:root[data-theme="dark"] .summary-card { border: 1px solid rgba(133, 215, 169, .16); }
 
-/* Card list rows get a subtle left accent stripe (dashboard neighbours, etc.). */
+/* Card list rows are plain sheets: no decorative accent stripe. */
 .list__row.card, .disclosure--row.card { position: relative; overflow: hidden; background: var(--surface); }
-.list__row.card::before, .disclosure--row.card::before {
-	content: ""; position: absolute; left: 9px; top: 13px; bottom: 13px; width: 3px;
-	border-radius: 999px; background: var(--primary);
-}
-/* Give the label room so it clears the inset accent bar. */
-.list__row.card > .list__main, .disclosure--row.card > summary { padding-left: .55rem; }
 
-/* Eyebrow / KPI labels in the mono face, uppercase — the "technical" tag look. */
-.summary-card__label, .kpi__label, .onboard__eyebrow {
-	font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .04em; font-weight: 700;
-}
+/* Band and KPI labels share the mono face. The band label is sentence case;
+   the KPI and onboarding eyebrows keep their short uppercase tag. */
+.summary-card__label, .kpi__label, .onboard__eyebrow { font-family: var(--font-mono); font-weight: 700; }
+.kpi__label, .onboard__eyebrow { text-transform: uppercase; letter-spacing: .04em; }
 
 /* (Year pills need no dark override anymore: the chassis bar is dark in both
    themes, so the single white-based treatment above serves both.) */
