@@ -56,8 +56,10 @@ func TestStatementShareEmptyState(t *testing.T) {
 }
 
 // TestStatementShareBelegLines renders an invoiced, an open and a voided line
-// with a payment: invoiced work is marked, the payment closes the account as
-// "Offener Rest" and the Kostengrundlage stays open without a toggle.
+// with a payment: invoiced work is marked, open work states its net and gross
+// amount (the Saldo carries it net until it is invoiced), the payment closes
+// the account as "Offener Rest" and the Kostengrundlage stays open without a
+// toggle.
 func TestStatementShareBelegLines(t *testing.T) {
 	t.Parallel()
 	d := decimal.RequireFromString
@@ -73,7 +75,7 @@ func TestStatementShareBelegLines(t *testing.T) {
 		"Statement": map[string]any{
 			"Issuer": "Übungshof", "Recipient": "Hof Gruber", "Year": 2026,
 			"AsOf":    time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC),
-			"Pending": map[string]any{"Net": d("80"), "ShowVAT": false, "Lines": []map[string]any{}},
+			"Pending": map[string]any{"Net": d("80"), "Gross": d("90.40"), "ShowVAT": true, "TaxNote": "Hinweis § 22 UStG", "Lines": []map[string]any{}},
 			"Beleg": statementBelegData(map[string]any{
 				"Days": []map[string]any{{"Date": "12.05.", "Lines": []map[string]any{
 					line("Pflügen", "100", true, false), line("Eggen", "80", false, false), line("Mähen", "50", false, true),
@@ -87,7 +89,7 @@ func TestStatementShareBelegLines(t *testing.T) {
 		},
 	})
 	for _, want := range []string{"Pflügen<small>bereits abgerechnet</small>", "Eggen</span>", "Mähen · storniert</span>",
-		"Offener Rest", "−100,00", "Noch nicht abgerechnet 80,00", `class="beleg beleg--grund"`,
+		"Offener Rest", "−100,00", "Noch nicht abgerechnet 80,00 € netto", "90,40 € brutto", "Hinweis § 22 UStG", `class="beleg beleg--grund"`,
 		"Kostengrundlage · ÖKL (2026)", "Kreiselegge"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("statement Beleg lacks %q", want)

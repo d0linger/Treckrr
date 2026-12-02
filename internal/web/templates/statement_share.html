@@ -21,7 +21,7 @@
 				{{if .Ledger}}<span>Verrechnung {{money .LedgerSum}}</span>{{end}}
 				{{if .Payments}}<span>Bezahlt {{money .PaidSum}}</span>{{end}}
 				<span>{{num .TotalHours}} h · {{.Bookings}} Buchung{{if ne .Bookings 1}}en{{end}}</span>
-				{{with $.Statement.Pending}}<span>Noch nicht abgerechnet {{money .Net}}{{if .ShowVAT}} netto{{end}}</span>{{end}}
+				{{with $.Statement.Pending}}{{if .ShowVAT}}<span>Noch nicht abgerechnet {{money .Net}} netto</span><span>{{money .Gross}} brutto</span>{{else}}<span>Noch nicht abgerechnet {{money .Net}}</span>{{end}}{{end}}
 			</div>
 		</div>
 
@@ -106,6 +106,7 @@
 		<div class="beleg__foot">{{if $.Statement.Issuer}}{{$.Statement.Issuer}} · {{end}}Stand {{date $.Statement.AsOf}} · Treckrr</div>
 	</div>
 	{{end}}
+	{{with .Pending}}{{with .TaxNote}}<p class="muted small">{{.}}</p>{{end}}{{end}}
 
 	<div class="beleg__actions no-print">
 		<div class="beleg__actgroup">
