@@ -101,6 +101,7 @@
 		});
 		field("unit_custom").required = !field("unit_custom").disabled && unit.value === "__custom";
 		field("gespann_id").required = kind.value === "equipment" && mode.value === "gespann" && !locked;
+		field("gespann_id").dispatchEvent(new CustomEvent("seg:sync"));
 		field("hours").required = kind.value === "equipment" && !locked;
 		field("hours").step = catalogEquipment() ? "0.001" : "0.0001";
 		field("hours").min = catalogEquipment() ? "0.001" : "0.0001";

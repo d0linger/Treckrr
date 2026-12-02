@@ -49,10 +49,20 @@ func TestPricesSeparatesCatalogFromEditors(t *testing.T) {
 
 	// Only inactive entries: the read-only catalog says so instead of drawing
 	// empty tables, and its badges count what it lists.
+	inactiveTractor := map[string]any{
+		"Tractor": models.Tractor{ID: 6, Ident: "Altgerät-T", PS: decimal.NewFromInt(80)},
+		"Rates":   []map[string]any{{"Load": models.LoadLevel{Name: "mittel"}, "Rate": decimal.NewFromInt(24)}},
+	}
+	inactiveMachine := map[string]any{
+		"Machine": models.Machine{ID: 7, Name: "Altgerät-M", WorkingWidth: decimal.NewFromInt(3)},
+		"Rate":    decimal.NewFromInt(15),
+	}
 	inactive := map[string]any{}
 	for k, v := range data {
 		inactive[k] = v
 	}
+	inactive["TractorViews"] = []map[string]any{inactiveTractor}
+	inactive["MachineViews"] = []map[string]any{inactiveMachine}
 	inactive["ActiveTractors"], inactive["ActiveMachines"] = 0, 0
 	empty := mainContent(t, execPage(t, "prices", inactive))
 	for _, want := range []string{"Keine Traktoren hinterlegt.", "Keine Maschinen hinterlegt.", `<span class="badge">0</span>`} {
@@ -62,6 +72,26 @@ func TestPricesSeparatesCatalogFromEditors(t *testing.T) {
 	}
 	if strings.Contains(empty, `class="dtable catalog-table"`) {
 		t.Error("catalog with only inactive entries still draws empty rate tables")
+	}
+
+	// Mixed: active rows are listed, inactive ones are not, and the badges
+	// count only what is listed.
+	mixed := map[string]any{}
+	for k, v := range data {
+		mixed[k] = v
+	}
+	mixed["TractorViews"] = append([]map[string]any{inactiveTractor}, data["TractorViews"].([]map[string]any)...)
+	mixed["MachineViews"] = append([]map[string]any{inactiveMachine}, data["MachineViews"].([]map[string]any)...)
+	both := mainContent(t, execPage(t, "prices", mixed))
+	for _, want := range []string{"4095", "Schwader"} {
+		if !strings.Contains(both, want) {
+			t.Errorf("mixed catalog lost active entry %q", want)
+		}
+	}
+	for _, unwanted := range []string{"Altgerät-T", "Altgerät-M", `<span class="badge">2</span>`} {
+		if strings.Contains(both, unwanted) {
+			t.Errorf("mixed catalog shows %q", unwanted)
+		}
 	}
 
 	data["EditMode"] = true

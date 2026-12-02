@@ -120,6 +120,15 @@ test("Gespann tiles set the select and show the rate", async ({ page }) => {
   await expect(form.locator("[data-rate-lines] .plate__row")).toHaveCount(2);
   const tileRate = (await tile.locator(".tile__rate").innerText()).replace("/h", "").trim();
   expect((await form.locator("[data-rate]").innerText()).replace(/\s*\/\s*h$/, "")).toBe(tileRate);
+
+  // The select is hidden from assistive technology, so the tiles carry its
+  // required state, and drop it when the rig is not part of the booking.
+  const tiles = form.locator("[data-gespann-tiles]");
+  await expect(tiles).toHaveAttribute("aria-required", "true");
+  await form.locator('[name="mode"]').selectOption("manual");
+  await expect(tiles).not.toHaveAttribute("aria-required", /.*/);
+  await form.locator('[name="mode"]').selectOption("gespann");
+  await expect(tiles).toHaveAttribute("aria-required", "true");
 });
 
 test("dashboard ledger keeps filter, labels and totals", async ({ page }) => {

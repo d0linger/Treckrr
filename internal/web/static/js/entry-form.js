@@ -289,6 +289,10 @@
 			tile.lastElementChild.textContent = sel ? fmt(rateFor(sel, adjustment, term)) + "/h" : "";
 		});
 		if (!any && tiles.length) tiles[0].tabIndex = 0;
+		// The select is hidden from assistive technology while the tiles stand in
+		// for it, so the tiles carry its required state.
+		if (gespannSelect.classList.contains("seg-source") && gespannSelect.required) tilesEl.setAttribute("aria-required", "true");
+		else tilesEl.removeAttribute("aria-required");
 	}
 	function pickTile(tile) {
 		if (!tile || gespannSelect.disabled) return;
@@ -311,6 +315,7 @@
 		});
 		// Favourites reorder the options; the tiles follow the select's order.
 		new MutationObserver(renderTiles).observe(gespannSelect, { childList: true });
+		gespannSelect.addEventListener("seg:sync", syncTiles);
 		var gespannLabel = gespannSelect.closest("label");
 		if (gespannLabel) gespannLabel.addEventListener("click", function (e) {
 			if (!gespannSelect.classList.contains("seg-source") || tilesEl.contains(e.target) || e.target === gespannSelect) return;
