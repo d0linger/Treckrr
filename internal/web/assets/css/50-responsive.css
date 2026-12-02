@@ -1,8 +1,8 @@
 /* ---- Desktop nav rail (Werkblatt, ≥1024px) ----------------------------- */
 /* The bottom tab bar docks LEFT as a chassis rail — a pure CSS repositioning
    of the same DOM (same links, handlers, e2e selectors). It fuses with the
-   chassis app bar into one machine frame; items are numbered like the sections
-   of a Werkblatt sheet via CSS counters. Placed last to win the cascade. */
+   chassis app bar into one machine frame. The four destinations are not a
+   sequence, so they carry no numbers. Placed last to win the cascade. */
 @media (min-width: 1024px) {
 	body.has-nav { padding-left: 212px; padding-bottom: 0; }
 	.tabbar {
@@ -13,27 +13,19 @@
 		border-top: 0; border-right: var(--chassis-edge) solid var(--chassis-line);
 		box-shadow: none;
 		padding: 4.6rem .55rem 1rem; /* below the sticky app-bar row */
-		counter-reset: navno;
 		z-index: 15; /* under the sticky topstack, over content */
 	}
 	.tabbar__item {
-		flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: .55rem;
-		width: 100%; padding: .55rem .6rem; border-radius: 8px;
-		font-size: .85rem;
-		counter-increment: navno;
+		flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: .7rem;
+		width: 100%; padding: .55rem .75rem; border-radius: 8px;
+		font-size: .875rem;
 		border-left: 3px solid transparent;
 	}
-	/* Sheet number replaces the mobile top-marker ::before. */
+	/* The mobile top-marker has no place in the rail: the filled chip and its
+	   edge are the state. */
 	.tabbar__item::before,
-	.tabbar__item.is-active::before {
-		content: "0" counter(navno);
-		position: static; transform: none; width: auto; height: auto;
-		background: none; border-radius: 0;
-		font-size: .62rem; font-weight: 700; letter-spacing: .08em;
-		color: var(--chassis-muted);
-	}
+	.tabbar__item.is-active::before { content: none; }
 	.tabbar__item.is-active { background: var(--chassis-chip); border-left-color: var(--chassis-active); color: var(--chassis-on-chip); }
-	.tabbar__item.is-active::before { color: var(--chassis-active); }
 	.tabbar__pill { width: auto; height: auto; }
 	.tabbar__item.is-active .tabbar__pill { background: none; box-shadow: none; }
 	/* No bottom bar on desktop: dock FAB and toasts to the viewport bottom. */

@@ -14,18 +14,30 @@
 
 	<div class="catalog-groups">
 		<section aria-labelledby="catalog-tractors">
-			<h3 id="catalog-tractors">Traktoren <span class="badge">{{len .TractorViews}}</span></h3>
-			<div class="catalog-list">
-				{{range .TractorViews}}{{if .Tractor.Active}}<div><span><strong>{{.Tractor.Label}}</strong><small>{{num .Tractor.PS}} PS</small></span><span class="catalog-rates">{{range $i, $r := .Rates}}{{if $i}} · {{end}}{{$r.Load.Name}} {{money $r.Rate}}/h{{end}}</span></div>{{end}}{{else}}<p class="muted small">Keine Traktoren hinterlegt.</p>{{end}}
+			<h3 id="catalog-tractors">Traktoren <span class="badge">{{.ActiveTractors}}</span></h3>
+			{{if .ActiveTractors}}
+			<p class="muted small">Stundensatz = PS × Kosten je PS·h der Belastungsstufe.</p>
+			<div class="tablewrap" role="region" aria-label="Traktoren und ihre Stundensätze" tabindex="0">
+				<table class="dtable catalog-table">
+					<thead><tr><th>Traktor</th><th class="num">PS</th>{{range .Loads}}<th class="num">{{.Name}}<small>{{num .CostPerPS}} € je PS·h</small></th>{{end}}</tr></thead>
+					<tbody>{{range .TractorViews}}{{if .Tractor.Active}}<tr><th scope="row">{{.Tractor.Ident}}{{if .Tractor.Name}} {{.Tractor.Name}}{{end}}</th><td class="num">{{num .Tractor.PS}}</td>{{range .Rates}}<td class="num">{{money .Rate}}/h</td>{{end}}</tr>{{end}}{{end}}</tbody>
+				</table>
 			</div>
+			{{else}}<p class="muted small">Keine Traktoren hinterlegt.</p>{{end}}
 		</section>
 		<section aria-labelledby="catalog-machines">
-			<h3 id="catalog-machines">Maschinen <span class="badge">{{len .MachineViews}}</span></h3>
-			{{if gt (len .MachineViews) 8}}<input class="input" type="search" placeholder="Maschine suchen …" aria-label="Maschine suchen" data-search="[data-catalog-machine]" data-search-empty="[data-catalog-empty]">{{end}}
+			<h3 id="catalog-machines">Maschinen <span class="badge">{{.ActiveMachines}}</span></h3>
+			{{if gt .ActiveMachines 8}}<input class="input" type="search" placeholder="Maschine suchen …" aria-label="Maschine suchen" data-search="[data-catalog-machine]" data-search-empty="[data-catalog-empty]">{{end}}
 			<p class="muted small" data-catalog-empty hidden>Keine Maschine passt zur Suche.</p>
-			<div class="catalog-list">
-				{{range .MachineViews}}{{if .Machine.Active}}<div data-catalog-machine><span><strong>{{.Machine.Name}}</strong><small>{{if .Machine.Category}}{{.Machine.Category}} · {{end}}{{num .Machine.WorkingWidth}} m Arbeitsbreite</small></span><b>{{money .Rate}}/h</b></div>{{end}}{{else}}<p class="muted small">Keine Maschinen hinterlegt.</p>{{end}}
+			{{if .ActiveMachines}}
+			<p class="muted small">Stundensatz = Arbeitsbreite × Kosten je Meter Arbeitsbreite und Stunde (AB·h).</p>
+			<div class="tablewrap" role="region" aria-label="Maschinen und ihre Stundensätze" tabindex="0">
+				<table class="dtable catalog-table">
+					<thead><tr><th>Maschine</th><th>Kategorie</th><th class="num">Arbeitsbreite</th><th class="num">€ je AB·h</th><th class="num">Stundensatz</th></tr></thead>
+					<tbody>{{range .MachineViews}}{{if .Machine.Active}}<tr data-catalog-machine><th scope="row">{{.Machine.Name}}</th><td>{{if .Machine.Category}}{{.Machine.Category}}{{else}}<span class="muted">—</span>{{end}}</td><td class="num">{{num .Machine.WorkingWidth}} m</td><td class="num">{{money .Machine.CostPerAB}}</td><td class="num"><strong>{{money .Rate}}/h</strong></td></tr>{{end}}{{end}}</tbody>
+				</table>
 			</div>
+			{{else}}<p class="muted small">Keine Maschinen hinterlegt.</p>{{end}}
 		</section>
 	</div>
 	<details class="disclosure disclosure--plain page-more">

@@ -1,0 +1,198 @@
+/* ---- Ledger refresh --------------------------------------------------------
+   Lists are ledgers (aligned figures, hairline rows, a double rule above
+   totals), choices are segmented plates, and the booking form keeps its amount
+   and save action in reach. These components refine markup that earlier parts
+   style as separate cards, so this part comes last in the cascade. */
+
+.summary-card__value, .list__value, .bcard__cost, .bcard__date, .account-summary b,
+.bcard__summary > :last-child, .booking-preview strong, .dtable .num { font-family: var(--font-mono); }
+
+/* ---- Band: share of the year that is paid vs. still open -------------------- */
+.paysplit { flex: 1 0 100%; min-width: 0; display: grid; gap: .5rem; }
+.paysplit__bar { display: block; width: 100%; height: 10px; border-radius: 3px; }
+.paysplit__paid { fill: var(--band-paid); }
+.paysplit__open { fill: var(--band-open); }
+.paysplit__legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem 1.4rem; font-size: var(--fs-sm); }
+.paysplit__legend li { display: flex; align-items: center; gap: .45rem; }
+.paysplit__sw { width: 10px; height: 10px; border-radius: 2px; flex: none; background: var(--on-band-muted); }
+.paysplit__sw--paid { background: var(--band-paid); }
+.paysplit__sw--open { background: var(--band-open); }
+.paysplit__legend strong { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* ---- Work queue and next step: one quiet sheet, tone carried by the glyph --- */
+.attn { gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.attn__row, .attn__row--warn, .attn__row--owe, .attn__row--bad, .attn__row--credit {
+	min-height: 52px; padding: .5rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none;
+}
+.attn__row:last-child { border-bottom: 0; }
+.attn__row:hover { background: var(--surface-2); }
+.next-action, .next-action--payment { border: 1px solid var(--card-hairline); border-radius: var(--radius); background: var(--surface); box-shadow: var(--card-shadow); }
+
+/* ---- Ledger sheet ----------------------------------------------------------- */
+.ledger { container: ledger / inline-size; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.ledger__head { display: none; align-items: center; column-gap: 1rem; min-height: 36px; padding: 0 .9rem; background: var(--surface-2); border-bottom: 1px solid var(--border);
+	color: var(--muted); font: 700 var(--fs-xs)/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+.ledger__foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .2rem 1rem; padding: .7rem .9rem; border-top: 3px double var(--text); font-weight: 700; }
+.ledger__foot .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.ledger__foot small { display: block; color: var(--muted); font-size: var(--fs-sm); font-weight: 400; }
+.ledger .num { text-align: right; }
+
+/* Neighbours of the year: the cards become rows of one sheet. */
+.neighbor-account-grid, .list.neighbor-account-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: stretch; }
+.neighbor-account-card.card { padding: .75rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.neighbor-account-grid > .neighbor-account-card:last-child { border-bottom: 0; }
+.neighbor-account-card.card:hover { background: var(--surface-2); }
+.neighbor-account-card__footer { padding-top: .1rem; border-top: 0; }
+.neighbor-account-grid > .empty { border: 0; }
+[data-nb-item] .paytoggle .paychip { justify-self: start; }
+.nb-ledger__footpaid { display: none; }
+.nb-ledger__footopen { grid-column: 2; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+body:has(#offene-zahlungen:target) .ledger [data-due="open"],
+body:has(#auszuzahlen:target) .ledger [data-due="credit"] { outline-offset: -2px; }
+@container ledger (min-width: 700px) {
+	.nb-ledger__head, .nb-ledger__foot, .neighbor-account-card.card { grid-template-columns: minmax(0, 1fr) 8.5rem 7.5rem 13rem; column-gap: 1rem; }
+	.nb-ledger__head { display: grid; }
+	.neighbor-account-card.card { grid-template-areas: "main saldo paid state" "tools tools tools action"; align-items: center; row-gap: .45rem; }
+	.neighbor-account-card__total, .neighbor-account-card__footer, .neighbor-account-card__payment, .neighbor-account-card__payment .paytoggle { display: contents; }
+	.neighbor-account-card__label, .neighbor-account-card__paidlabel { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	.neighbor-account-card__total > .list__value { grid-area: saldo; text-align: right; }
+	.neighbor-account-card__paid { grid-area: paid; text-align: right; color: var(--text); font-family: var(--font-mono); font-size: .9375rem; font-variant-numeric: tabular-nums; }
+	.neighbor-account-card__payment .paychip { grid-area: state; justify-self: start; }
+	.neighbor-account-card__tools { grid-area: tools; }
+	.neighbor-account-card .paytoggle__action, .neighbor-account-card .list__remove { grid-area: action; justify-self: start; }
+	.nb-ledger__foot { align-items: baseline; }
+	.nb-ledger__foot small { display: none; }
+	.nb-ledger__footpaid { display: block; }
+	.nb-ledger__footopen { grid-column: auto; text-align: left; }
+}
+
+/* Bookings and payments: the stack of cards becomes one ruled sheet. */
+.bookcards, .bookcards.bookcards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.bcard { padding: .65rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.bookcards > :last-child { border-bottom: 0; }
+.bcard:hover { transform: none; box-shadow: none; background: var(--surface-2); }
+.bcard--void { background: var(--surface-2); }
+.bcard:target { outline-offset: -2px; }
+.bcard__date { font-weight: 500; }
+.bcard__summary { padding: .6rem .9rem 0; border-top: 3px double var(--text); }
+.bcard__summary + .bcard__summary { padding-top: .2rem; border-top: 0; }
+
+/* Audit log, recalculation preview and neighbour history use the same sheet. */
+.logcards, .logcards.logcards, .rcards, .yearcards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.logcard, .rcard, .yearcard { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.logcards > :last-child, .rcards > :last-child, .yearcards > :last-child { border-bottom: 0; }
+.logcard:hover, .rcard:hover { transform: none; box-shadow: none; background: var(--surface-2); }
+
+/* Account overview: the last line is the balance, set off like a ledger total. */
+.account-summary { border-bottom: 0; }
+.account-summary > a:nth-last-child(2) { border-bottom: 0; }
+.account-summary > a:last-child { border-top: 3px double var(--text); }
+.account-summary > a:last-child b { font-size: var(--fs-lg); }
+
+/* Neighbour master data: address and e-mail sit in the row, as columns once
+   the list is wide enough and as a second line on phones. */
+.neighbor-list { container: nblist / inline-size; }
+.neighbor-list__head { margin-inline: -.25rem; padding-inline: .25rem; background: transparent; }
+.neighbor-row__addr, .neighbor-row__mail { flex: 1 0 100%; order: 3; min-width: 0; color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+@container nblist (min-width: 760px) {
+	.neighbor-list__head, .neighbor-row > .list__row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1fr) 7rem; column-gap: 1rem; align-items: center; }
+	.neighbor-row > .list__row > .btn { grid-column: 4; justify-self: end; }
+	.neighbor-row__addr, .neighbor-row__mail { color: var(--text); font-size: .9375rem; }
+}
+
+/* A row summary with a sub line keeps it on one truncated line next to the value. */
+.disclosure > summary .list__sub { max-width: 100%; }
+
+/* Years: each row leads with the year in the ledger face and its key figures. */
+.year-row__main strong { font: 700 var(--fs-lg)/1.2 var(--font-mono); }
+.year-row { grid-template-columns: minmax(0, 1fr) auto; }
+.year-row__main { grid-row: 1; grid-column: 1; }
+.year-row > .btn { grid-row: 1; grid-column: 2; }
+.year-row__figures { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem 1rem; margin: 0; }
+.year-row__figures dt { color: var(--muted); font-size: var(--fs-sm); }
+.year-row__figures dd { margin: 0; font: 700 .9375rem var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* Tables: mono column heads, figures in the ledger face, double rule on totals. */
+.dtable thead th { background: var(--surface-2); font-family: var(--font-mono); font-weight: 700; letter-spacing: .04em; }
+.dtable tfoot th, .dtable tfoot td { border-top: 3px double var(--text); background: transparent; }
+.cfm-h { color: var(--text); font-size: var(--fs-sm); font-weight: 700; }
+.cfm-prev-row--tot { border-top: 3px double var(--text); }
+.booking-preview { border-left-width: 1px; border-radius: var(--radius-sm); }
+.booking-preview__total { border-top: 3px double var(--text); }
+
+/* ---- Segmented choice (a select or radio pair shown as plates) -------------- */
+.seg { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.seg__item { flex: 1 1 auto; min-height: var(--tap); padding: .25rem .7rem; border: 0; border-radius: 5px; background: transparent; color: var(--muted);
+	font: 700 var(--fs-sm)/1.15 var(--font-mono); cursor: pointer; }
+.seg__item:hover { color: var(--text); }
+.seg__item[aria-checked="true"] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.seg--four { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* The native select stays the form control and the source of truth; once the
+   plates are built it only leaves the visual flow. */
+.select.seg-source { position: absolute; width: 1px; min-height: 0; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
+.field:has(> .seg-source) { position: relative; }
+.form__grid > .field:has(.seg--four) { grid-column: 1 / -1; }
+.booking-direction__choices { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.booking-direction__choices label { position: relative; justify-content: center; min-height: var(--tap); padding: .25rem .7rem; border: 0; border-radius: 5px; color: var(--muted); text-align: center; }
+.booking-direction__choices label:has(:checked) { border: 0; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.booking-direction__choices input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.booking-direction__choices span { font: 700 var(--fs-sm)/1.15 var(--font-mono); }
+
+/* ---- Gespann tiles and hour stepper ----------------------------------------- */
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.tile { position: relative; display: flex; flex-direction: column; justify-content: center; gap: .1rem; min-height: 60px; padding: .5rem 1.7rem .5rem .7rem;
+	border: 1px solid var(--line-strong); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.tile__name { font: 600 .9375rem/1.2 var(--font-body); overflow-wrap: anywhere; hyphens: auto; }
+.tile__rate { color: var(--muted); font: 500 var(--fs-sm) var(--font-mono); font-variant-numeric: tabular-nums; }
+.tile[aria-checked="true"] { border-color: var(--primary); background: var(--primary-tint); box-shadow: inset 0 0 0 1px var(--primary); }
+.tile[aria-checked="true"]::after { content: ""; position: absolute; right: .65rem; top: .6rem; width: 6px; height: 11px;
+	border-right: 2.5px solid var(--primary); border-bottom: 2.5px solid var(--primary); transform: rotate(45deg); }
+.stepper { display: grid; grid-template-columns: var(--tap) minmax(0, 1fr) var(--tap); gap: .4rem; }
+.stepper .input { text-align: center; font: 700 1.125rem var(--font-mono); -moz-appearance: textfield; appearance: textfield; }
+.stepper .input::-webkit-inner-spin-button, .stepper .input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.stepper__btn { min-height: var(--tap); padding: 0; font-size: 1.1rem; }
+
+/* ---- Booking form: fields, then plate, preview and actions ------------------ */
+.booking__fields { display: flex; flex-direction: column; gap: .8rem; min-width: 0; }
+.booking__aside { display: contents; }
+.booking__aside > * { order: 2; }
+.booking__aside > .rate-preview { order: 1; }
+.booking__next { order: 3; }
+/* Phones: the amount and the save action stay above the tab bar while the form
+   scrolls (display: contents lets the bar stick within the whole form). */
+.savebar { order: 4; position: sticky; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: .75rem;
+	padding: .55rem .65rem; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: 0 10px 26px rgba(0, 0, 0, .22); }
+.savebar__sum { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.savebar__sum span { color: var(--muted); font: 500 var(--fs-xs)/1.3 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.savebar__sum strong { font: 700 1.25rem/1.2 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.savebar .btn { flex: 0 0 auto; width: auto; }
+html { scroll-padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+/* Year switch on phones: the same filled pill the desktop year links use. */
+.yearselect { flex: 0 1 auto; }
+.yearselect select { border-color: var(--chassis-pill); border-radius: 999px; background-color: var(--chassis-pill); color: var(--chassis-on-pill); }
+@media (max-width: 640px) {
+	.yearbar__tools { margin-left: auto; }
+}
+
+@media (min-width: 560px) {
+	.tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.seg--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 1024px) {
+	.savebar { bottom: .75rem; }
+	html { scroll-padding-bottom: 6rem; }
+}
+/* Desk: the calculation and the save action sit beside the fields. */
+@media (min-width: 1100px) {
+	.booking { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.25rem; align-items: start; }
+	.booking > :not(.booking__fields):not(.booking__aside) { grid-column: 1 / -1; }
+	.booking__aside { display: flex; flex-direction: column; gap: .75rem; position: sticky; top: 9rem; }
+	.savebar { order: 2; position: static; padding: 0; border: 0; background: none; box-shadow: none; }
+	.savebar__sum { display: none; }
+	.savebar .btn { flex: 1 1 auto; width: 100%; }
+	html { scroll-padding-bottom: 0; }
+}
+@media print {
+	.savebar { position: static; box-shadow: none; }
+}

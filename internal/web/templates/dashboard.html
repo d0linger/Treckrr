@@ -25,6 +25,19 @@
 		<div class="summary-card__meta">
 			<span>{{num .GrandHours}} h · Grundlage {{.Year.Base.Year}}</span>
 		</div>
+		{{with .PaySplit}}
+		<div class="paysplit">
+			<svg class="paysplit__bar" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="Bezahlt {{money $.PaidCost}}, offen {{money $.OpenCost}}">
+				{{if .PaidWidth}}<rect class="paysplit__paid" x="0" y="0" width="{{.PaidWidth}}" height="4"/>{{end}}
+				{{if .OpenWidth}}<rect class="paysplit__open" x="{{.OpenX}}" y="0" width="{{.OpenWidth}}" height="4"/>{{end}}
+			</svg>
+			<ul class="paysplit__legend">
+				<li><span class="paysplit__sw paysplit__sw--paid" aria-hidden="true"></span>Bezahlt <strong>{{money $.PaidCost}}</strong></li>
+				<li><span class="paysplit__sw paysplit__sw--open" aria-hidden="true"></span>Offen <strong>{{money $.OpenCost}}</strong></li>
+				{{if $.CreditCount}}<li><span class="paysplit__sw" aria-hidden="true"></span>Guthaben <strong>{{money $.CreditCost}}</strong></li>{{end}}
+			</ul>
+		</div>
+		{{end}}
 	</header>
 
 	{{if .WorkItems}}
@@ -93,11 +106,13 @@
 			data-search-empty="[data-nb-empty]" data-search-count="[data-nb-count]">
 		<p class="muted small"><span data-nb-count></span></p>
 		<p class="muted small" data-nb-empty hidden>Kein Nachbar passt zur Suche.</p>
-		<label class="field"><span>Zahlungsstand</span><select class="select" data-filter="[data-nb-item]">
+		<label class="field"><span>Zahlungsstand</span><select class="select" data-filter="[data-nb-item]" data-seg>
 			<option value="">Alle</option><option value="open">Offen</option><option value="credit">Guthaben</option><option value="settled">Ausgeglichen</option>
 		</select></label>
 	</div>
 	{{end}}
+	<div class="ledger nb-ledger">
+	{{if .Summaries}}<div class="ledger__head nb-ledger__head" aria-hidden="true"><span>Nachbar</span><span class="num">Leistungssaldo</span><span class="num">Bezahlt</span><span>Zahlungsstand</span></div>{{end}}
 	<div class="list neighbor-account-grid" data-favorite-list="neighbors">
 		{{range .Summaries}}
 		<div class="list__row card neighbor-account-card" data-favorite-id="{{.Neighbor.ID}}" data-nb-item data-category="{{if .Credit}}credit{{else if .Remaining.IsPositive}}open{{else}}settled{{end}}"{{if .Credit}} data-due="credit"{{else if .Remaining.IsPositive}} data-open="1" data-due="open"{{end}}>
@@ -108,7 +123,7 @@
 			<div class="neighbor-account-card__total">
 				<span class="neighbor-account-card__label">Leistungssaldo</span>
 				<strong class="list__value">{{money .Cost}}</strong>
-				<span class="list__sub">Bezahlt {{money .PaidAmount}}</span>
+				<span class="list__sub neighbor-account-card__paid"><span class="neighbor-account-card__paidlabel">Bezahlt </span>{{money .PaidAmount}}</span>
 			</div>
 			<div class="neighbor-account-card__footer">
 				<div class="neighbor-account-card__tools">
@@ -151,6 +166,13 @@
 			<a class="btn btn--primary btn--sm" href="/neighbors">Nachbarn verwalten</a>
 		</div>
 		{{end}}
+	</div>
+	{{if .Summaries}}<div class="ledger__foot nb-ledger__foot">
+		<span>Alle Nachbarn {{.Year.Year}}<small>Bezahlt {{money .PaidCost}}</small></span>
+		<span class="num">{{money .GrandCost}}</span>
+		<span class="num nb-ledger__footpaid">{{money .PaidCost}}</span>
+		<span class="nb-ledger__footopen">Offen {{money .OpenCost}}</span>
+	</div>{{end}}
 	</div>
 
 	{{if and .User.CanWrite .PrevNeighbors}}

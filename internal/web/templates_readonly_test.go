@@ -29,6 +29,7 @@ func TestReadOnlyPagesPreserveReadsWithoutMutationControls(t *testing.T) {
 		"Year": year, "Base": base, "Neighbor": neighbor, "EditNeighborID": int64(2),
 		"TotalCost": d(100), "TotalHours": d(2), "Saldo": d(100), "LedgerSum": d(0),
 		"PaidSum": d(0), "Remaining": d(100), "GrandCost": d(100), "GrandHours": d(2),
+		"PaidCost": d(0), "OpenCost": d(100),
 		"Company": models.Company{}, "Invoice": models.Invoice{ID: 4, Number: "2026-001", IssuedOn: day},
 		"InvIssuer": models.InvoiceParty{}, "InvRecipient": models.InvoiceParty{},
 		"InvBrutto": d(100), "InvRest": d(100), "AnzahlungSum": d(0),

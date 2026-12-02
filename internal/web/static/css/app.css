@@ -116,6 +116,16 @@
 	--chassis-accent-bar: #1f4d38;
 	--btn-glow: rgba(21, 31, 25, .16);
 	--brand-grad: linear-gradient(135deg, var(--signal), var(--signal-press));
+	/* Ledger refresh: one flat green band for financial headers (constant in both
+	   themes, like the chassis chip), an input edge that reaches 3:1 against the
+	   sheet, and an opaque field ground. */
+	--band: #1f4d38;
+	--on-band: #f3f8f4;
+	--on-band-muted: #bcd6c7;
+	--band-paid: #85d7a9;
+	--band-open: #f2b866;
+	--line-strong: #7f8d84;
+	--field: #ffffff;
 	--tap: 44px;
 	--maxw: 720px;
 	font-size: 16px;
@@ -128,7 +138,7 @@
 		color-scheme: dark;
 		--bg: #0c1511;
 		--surface: #19221d;
-		--surface-2: #232c28;
+		--surface-2: #232c28; --line-strong: #74867b; --field: #111a15;
 		--text: #dbe5de;
 		--muted: #a2ada4;
 		--border: #2b332d;
@@ -192,7 +202,7 @@
 	color-scheme: dark;
 	--bg: #0c1511;
 	--surface: #19221d;
-	--surface-2: #232c28;
+	--surface-2: #232c28; --line-strong: #74867b; --field: #111a15;
 	--text: #dbe5de;
 	--muted: #a2ada4;
 	--border: #2b332d;
@@ -483,7 +493,7 @@ em { font-style: normal; color: var(--muted); }
 	border-radius: 9px; color: var(--chassis-text); background: color-mix(in srgb, #fff 5%, transparent); }
 a.opsbar__item:hover { background: color-mix(in srgb, #fff 10%, transparent); }
 .opsbar__item > span:last-child { min-width: 0; display: flex; flex-direction: column; }
-.opsbar__item strong { font: 700 .66rem/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+.opsbar__item strong { font: 700 .66rem/1.2 var(--font-mono); }
 .opsbar__item small { font-size: .69rem; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .opsbar__dot { width: .5rem; height: .5rem; border-radius: 50%; flex: 0 0 auto; background: var(--bk-mark); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bk-mark) 18%, transparent); }
 .opsbar__item--ok .opsbar__dot { background: var(--bk-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bk-ok) 18%, transparent); }
@@ -569,7 +579,7 @@ a.opsbar__item:hover { background: color-mix(in srgb, #fff 10%, transparent); }
 	padding: .5rem 1rem;
 }
 .basebar form { max-width: var(--maxw); margin: 0 auto; display: flex; flex-direction: column; gap: .2rem; }
-.basebar__label { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.basebar__label { font-size: .72rem; color: var(--muted); }
 
 /* ---- Layout ----------------------------------------------------------- */
 .main { max-width: var(--maxw); margin: 0 auto; padding: 1rem; }
@@ -591,8 +601,8 @@ body.has-nav .main { background: var(--surface); }
    at the page bottom instead of pinning them to the viewport. */
 @keyframes page-in { from { opacity: 0; } }
 .stack { display: flex; flex-direction: column; gap: 1rem; }
-/* Section titles as stamped plate labels: uppercase mono, technical spacing. */
-.section-title { font-size: var(--fs-md); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; margin-top: .6rem; }
+/* Section titles: mono, sentence case. Uppercase is reserved for column heads. */
+.section-title { font-size: var(--fs-md); font-weight: 700; letter-spacing: -.01em; margin-top: .6rem; }
 
 .card {
 	background: var(--card-grad);
@@ -613,8 +623,8 @@ body.has-nav .main { background: var(--surface); }
 /* ---- Summary card ----------------------------------------------------- */
 /* Mobile-first: stack the value above the meta/actions so nothing overflows;
    side-by-side layout kicks in on wider screens (see @media below). */
-.summary-card { display: flex; flex-direction: column; gap: 1rem; background: linear-gradient(135deg, var(--primary), var(--primary-strong)); color: #fff; border: none; }
-.summary-card__label { display: block; font-size: .8rem; opacity: .85; }
+.summary-card { display: flex; flex-direction: column; flex-wrap: wrap; gap: 1rem; background: var(--band); color: var(--on-band); border: none; }
+.summary-card__label { display: block; font-size: var(--fs-sm); color: var(--on-band-muted); }
 .summary-card__value { display: block; font-size: 1.7rem; font-weight: 700; }
 .summary-card__meta { font-size: .85rem; opacity: .95; display: flex; flex-direction: column; gap: .4rem; align-items: flex-start; text-align: left; }
 .summary-card__breakdown { display: flex; flex-wrap: wrap; gap: .1rem .65rem; }
@@ -631,7 +641,7 @@ body.has-nav .main { background: var(--surface); }
 .summary-actions > summary {
 	display: inline-flex; align-items: center; gap: .45rem; min-height: 36px; padding: .35rem .7rem;
 	border: 1px solid rgba(255, 255, 255, .5); border-radius: 8px; color: #fff;
-	font-family: var(--font-display); font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+	font-family: var(--font-display); font-size: .75rem; font-weight: 700;
 	cursor: pointer; list-style: none;
 }
 .summary-actions > summary::-webkit-details-marker { display: none; }
@@ -724,8 +734,6 @@ body.has-nav .main { background: var(--surface); }
 .neighbor-account-card__total { grid-area: total; display: grid; justify-items: end; gap: .08rem; text-align: right; }
 .neighbor-account-card__label {
 	font: 700 .64rem/1.2 var(--font-mono);
-	letter-spacing: .05em;
-	text-transform: uppercase;
 	color: var(--muted);
 	white-space: nowrap;
 }
@@ -818,8 +826,7 @@ body:has(#auszuzahlen:target) [data-due="credit"] { outline: 2px solid var(--acc
    feedback) that must stay body copy, not shouty plates. */
 .field > span { font-weight: 600; }
 .field > span:first-child {
-	font-family: var(--font-mono); font-size: .72rem; font-weight: 700;
-	letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+	font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; color: var(--text);
 }
 
 .input, .select {
@@ -828,13 +835,13 @@ body:has(#auszuzahlen:target) [data-due="credit"] { outline: 2px solid var(--acc
 	padding: .55rem .7rem;
 	font-size: 1rem;
 	color: var(--text);
-	background: var(--surface-2);
-	border: 1px solid var(--border);
-	border-radius: 11px;
+	background: var(--field);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
 	appearance: none;
 	transition: border-color .15s, box-shadow .15s;
 }
-.input:focus, .select:focus { outline: none; border-color: var(--signal); background: var(--surface); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
+.input:focus, .select:focus { outline: none; border-color: var(--signal); background: var(--field); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent); }
 /* Visible keyboard focus for every interactive element (WCAG 2.4.7). Only shows
    on keyboard navigation — a mouse click does not trigger :focus-visible. Text
    inputs keep their box-shadow ring above (higher specificity wins). */
@@ -852,7 +859,6 @@ body:has(#auszuzahlen:target) [data-due="credit"] { outline: 2px solid var(--acc
 input[type="file"].input { padding: .45rem .55rem; font-size: .85rem; color: var(--muted); }
 input[type="file"].input::file-selector-button {
 	font-family: var(--font-display); font-size: .72rem; font-weight: 700;
-	letter-spacing: .04em; text-transform: uppercase;
 	color: var(--text); background: var(--surface-2);
 	border: 1px solid var(--line-strong, var(--border)); border-radius: 7px;
 	padding: .38rem .75rem; margin-right: .7rem; cursor: pointer;
@@ -864,12 +870,12 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 /* Legends join the mono plate family (audit F-R2-03) — deliberately one step
    quieter than .field labels (smaller/lighter/wider-tracked), since a legend
    captions a GROUP of fields rather than a single input. */
-.fieldset legend { font-family: var(--font-mono); font-size: .68rem; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); padding: 0 .3rem; }
+.fieldset legend { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; color: var(--text); padding: 0 .3rem; }
 
 /* ---- Buttons (modern) ------------------------------------------------- */
-/* Werkblatt buttons: industrial rectangles, uppercase mono labels, 1-px press
-   displacement. The primary action stamps INK on safety orange (like a machine
-   warning label), not white-on-colour. */
+/* Werkblatt buttons: industrial rectangles, sentence-case mono labels, 1-px
+   press displacement. The primary action stamps INK on safety orange (like a
+   machine warning label), not white-on-colour. */
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -877,11 +883,10 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 	gap: .4rem;
 	min-height: var(--tap);
 	padding: .6rem 1.05rem;
-	font-size: .82rem;
+	font-size: var(--fs-sm);
 	font-weight: 700;
 	font-family: var(--font-display);
-	letter-spacing: .04em;
-	text-transform: uppercase;
+	letter-spacing: .01em;
 	color: var(--text);
 	background: var(--surface-2);
 	border: 1px solid transparent;
@@ -892,7 +897,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 	-webkit-tap-highlight-color: transparent;
 }
 .btn:active { transform: translateY(1px); }
-.btn--primary { background: var(--brand-grad); color: var(--on-signal); box-shadow: 0 4px 14px var(--btn-glow); }
+.btn--primary { background: var(--signal); color: var(--on-signal); box-shadow: 0 4px 14px var(--btn-glow); }
 .btn--primary:hover { filter: brightness(1.06); }
 /* Werkblatt danger: crimson OUTLINE by default — a destructive action must never
    read like the page's signal action. The filled crimson is reserved for the
@@ -900,16 +905,15 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .btn--danger { color: var(--danger-text); background: transparent; border-color: var(--danger); }
 .btn--danger:hover { background: var(--danger-tint); }
 .btn--danger.btn--primary { background: var(--danger); color: #fff; box-shadow: var(--shadow); }
-.btn--ghost { background: transparent; border-color: var(--border); color: var(--primary); }
-.btn--sm { min-height: 36px; padding: .35rem .8rem; font-size: .75rem; } /* below the .82rem base — small stays small */
+.btn--ghost { background: transparent; border-color: var(--line-strong); color: var(--primary); }
+.btn--sm { min-height: 36px; padding: .35rem .8rem; font-size: var(--fs-xs); } /* one step below the base — small stays small */
 /* Monospace field for raw CSV correction in the import preview. */
 .input--code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; white-space: pre; overflow-x: auto; }
 
 /* Beleg action bar, grouped by purpose (Ausbaukarte 80): view toggles above,
    output/handover below, each row under a quiet label. */
 .beleg__actgroup { display: flex; flex-direction: column; gap: .35rem; }
-.beleg__actlabel { font-size: .68rem; font-weight: 700; letter-spacing: .04em;
-	text-transform: uppercase; color: var(--muted); }
+.beleg__actlabel { font-size: .68rem; font-weight: 700; color: var(--muted); }
 
 .btn--xs { min-height: 30px; padding: .2rem .55rem; font-size: .7rem; }
 .btn--block { width: 100%; }
@@ -946,43 +950,54 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 /* Werkblatt F2: theme picker as a true segmented control. The active option is
    a selection STATE → green ink on brand tint with a green base edge (the same
    selection language as subtabs), never the orange signal. */
-.themeseg { display: flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface); }
+.themeseg { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .themeseg__item {
 	flex: 1; text-align: center; min-height: var(--tap);
 	display: inline-flex; align-items: center; justify-content: center;
 	font-family: var(--font-display); font-size: .78rem; font-weight: 700;
-	letter-spacing: .04em; text-transform: uppercase;
 	color: var(--muted); text-decoration: none;
-	border-right: 1px solid var(--border); padding: .5rem .4rem;
+	border-radius: 5px; padding: .5rem .4rem;
 	transition: background .15s ease, color .15s ease;
 }
-.themeseg__item:last-child { border-right: 0; }
-.themeseg__item:hover { background: var(--surface-2); color: var(--text); }
-.themeseg__item.is-on { background: var(--primary-tint); color: var(--primary); box-shadow: inset 0 -2px 0 var(--primary); }
+.themeseg__item:hover { color: var(--text); }
+.themeseg__item.is-on { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
 
 /* ---- Segmented control ------------------------------------------------ */
-.segmented { display: flex; background: var(--surface-2); border-radius: 999px; padding: 4px; gap: 4px; }
+.segmented { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .segmented__item { flex: 1; }
 .segmented__item input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented__item span {
-	display: block; text-align: center; padding: .5rem; border-radius: 999px;
-	font-weight: 600; font-size: .9rem; color: var(--muted); transition: background .15s, color .15s;
+	display: flex; align-items: center; justify-content: center; min-height: 38px; padding: .25rem .7rem; border-radius: 5px;
+	font: 700 var(--fs-sm)/1.15 var(--font-mono); color: var(--muted); transition: background .15s, color .15s;
 }
-.segmented__item input:checked + span { background: var(--surface); color: var(--primary); box-shadow: var(--shadow); }
+.segmented__item input:checked + span,
+.segmented__item[aria-current="page"] span { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
 .segmented__item input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---- Rate preview ----------------------------------------------------- */
-/* Live cost result of the booking form — the hero feedback: big cost, small
-   rate. Values are filled in by entry-form.js via [data-cost] / [data-rate]. */
+/* Live cost result of the booking form, drawn as a machine type plate
+   ("Typenschild"): the rate is shown with its derivation, the amount under a
+   double rule. Values are filled in by entry-form.js via [data-rate-lines],
+   [data-rate] and [data-cost]. */
 .rate-preview {
-	display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-	background: linear-gradient(135deg, var(--primary), var(--primary-strong)); color: #fff;
-	border-radius: var(--radius); padding: .65rem .85rem; box-shadow: var(--shadow);
+	display: block; padding: .8rem 1rem;
+	border: 1.5px solid var(--text); border-radius: var(--radius-sm);
+	background: var(--surface-2); color: var(--text);
+	box-shadow: inset 0 0 0 3px var(--surface-2), inset 0 0 0 4px var(--border);
+	font-family: var(--font-mono); font-variant-numeric: tabular-nums;
 }
-.rate-preview__main { display: flex; flex-direction: column; gap: .05rem; }
-.rate-preview__lbl { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .08em; font-weight: 800; opacity: .85; }
-.rate-preview__cost { font-size: var(--fs-xl); font-weight: 800; letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums; }
-.rate-preview__rate { font-size: var(--fs-sm); opacity: .92; text-align: right; }
+.plate__title { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; padding-bottom: .45rem; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); font-weight: 700; }
+.plate__title > :last-child { color: var(--muted); font-weight: 500; white-space: nowrap; }
+.plate__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .75rem; padding: .4rem 0; font-size: .875rem; }
+.plate__what { font: 600 .9375rem/1.3 var(--font-body); overflow-wrap: anywhere; }
+.plate__val { text-align: right; white-space: nowrap; }
+.plate__how { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-sm); }
+.plate__rate { border-top: 1px solid var(--border); font-weight: 700; }
+.plate__total { align-items: baseline; border-top: 3px double var(--text); padding-top: .55rem; font-weight: 700; }
+.plate__empty { margin: 0; padding: .4rem 0; color: var(--muted); font: 400 .9375rem/1.45 var(--font-body); }
+.rate-preview__lbl { font-size: .875rem; }
+.rate-preview__cost { font-size: 1.375rem; font-weight: 700; line-height: 1.1; text-align: right; }
+.rate-preview__rate { text-align: right; white-space: nowrap; }
 .rate-preview strong { font-variant-numeric: tabular-nums; font-weight: 700; }
 /* Informational only: a machines-only booking is a legitimate shape (the customer
    brings the tractor), so this states what will be billed rather than warning or
@@ -1001,7 +1016,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .rate-preview.is-loading [data-cost],
 .rate-preview.is-loading [data-qty-cost] {
 	color: transparent; border-radius: 6px; min-width: 3.5rem; display: inline-block;
-	background: linear-gradient(90deg, rgba(255,255,255,.18) 25%, rgba(255,255,255,.42) 37%, rgba(255,255,255,.18) 63%);
+	background: linear-gradient(90deg, color-mix(in srgb, var(--text) 8%, transparent) 25%, color-mix(in srgb, var(--text) 18%, transparent) 37%, color-mix(in srgb, var(--text) 8%, transparent) 63%);
 	background-size: 300px 100%; animation: tw-shimmer 1.1s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1075,8 +1090,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 @media (prefers-reduced-motion: reduce) { .modal[open] { animation: none; } }
 
 /* ---- Status / payment tags ------------------------------------------- */
-.tag { display: inline-flex; align-items: center; gap: .3rem; font-family: var(--font-mono); font-size: .68rem; font-weight: 700;
-	letter-spacing: .04em; text-transform: uppercase; border: 1px solid transparent;
+.tag { display: inline-flex; align-items: center; gap: .3rem; font-family: var(--font-mono); font-size: .68rem; font-weight: 700; border: 1px solid transparent;
 	border-radius: 999px; padding: .16rem .55rem; white-space: nowrap; }
 .tag--progress { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .tag--done, .tag--paid { background: var(--primary-tint); color: var(--primary-strong); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
@@ -1223,12 +1237,13 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 }
 .workspace__back { text-decoration: none; color: var(--muted); font-weight: 600; font-size: .85rem; align-self: flex-start; }
 .workspace__title { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-.subtabs { display: flex; gap: .4rem; }
+.subtabs { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .subtab {
-	flex: 1; text-align: center; text-decoration: none; padding: .5rem; border-radius: var(--radius);
-	background: var(--surface-2); color: var(--text); font-weight: 600; border: 1px solid var(--border);
+	flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; text-decoration: none; padding: .35rem .5rem; border-radius: 5px;
+	background: transparent; color: var(--muted); font: 700 var(--fs-sm)/1.15 var(--font-mono); border: 1px solid transparent;
 }
-.subtab.is-active { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.subtab:hover { color: var(--text); }
+.subtab.is-active { background: var(--surface); color: var(--text); border-color: transparent; box-shadow: 0 0 0 1px var(--line-strong); }
 .badge { font-size: .72rem; color: var(--muted); background: var(--surface-2); border-radius: 999px; padding: .1rem .5rem; }
 
 /* ---- Button rows & carry-over ----------------------------------------- */
@@ -1245,7 +1260,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .statusrow { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
 .statusrow--warn { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 .statusrow__info { display: flex; flex-direction: column; gap: .25rem; }
-.statusrow__label { font-family: var(--font-mono); font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.statusrow__label { font-family: var(--font-mono); font-size: .68rem; font-weight: 700; color: var(--muted); }
 .statusrow__actions { display: flex; align-items: center; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; margin-left: auto; }
 .statusrow form { margin: 0; }
 .paysummary { display: flex; gap: .4rem; flex-wrap: wrap; }
@@ -1259,7 +1274,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .account-head h2 { margin: .12rem 0 .2rem; font-size: clamp(1.55rem, 5vw, 2.2rem); }
 .account-head p { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
 .account-head__balance { display: grid; justify-items: end; gap: .08rem; }
-.account-head__balance span { color: var(--muted); font: 700 var(--fs-xs)/1.2 var(--font-mono); text-transform: uppercase; }
+.account-head__balance span { color: var(--muted); font: 700 var(--fs-xs)/1.2 var(--font-mono); }
 .account-head__balance strong { font-size: clamp(1.35rem, 4vw, 1.9rem); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .section-tabs { display: flex; gap: .2rem; overflow-x: auto; border-bottom: 1px solid var(--border); scrollbar-width: none; }
 .section-tabs::-webkit-scrollbar { display: none; }
@@ -1287,13 +1302,11 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .neighbor-create { scroll-margin-top: 7rem; padding: .75rem .9rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .catalog-groups { display: grid; gap: 1.6rem; }
 .catalog-groups h3 { display: flex; align-items: center; gap: .45rem; margin: 0 0 .55rem; font-size: var(--fs-md); }
-.catalog-list { display: grid; border-block: 1px solid var(--border); }
-.catalog-list > div { display: flex; min-height: 3.4rem; align-items: center; justify-content: space-between; gap: 1rem; padding: .55rem 0; border-bottom: 1px solid var(--border); }
-.catalog-list > div:last-child { border-bottom: 0; }
-.catalog-list > div > span:first-child { display: grid; gap: .05rem; }
-.catalog-list small { color: var(--muted); font-size: var(--fs-xs); }
-.catalog-list b, .catalog-rates { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; text-align: right; }
-.catalog-rates { color: var(--muted); }
+/* The table scrolls inside its region instead of widening the page on phones. */
+.catalog-groups > section { min-width: 0; }
+.catalog-table { font-size: .9375rem; }
+.catalog-table tbody th { min-width: 8.5rem; font-weight: 600; text-align: left; }
+.catalog-table thead small { display: block; font-weight: 500; letter-spacing: 0; text-transform: none; }
 .page-intro h2, .page-intro p { margin: 0; }
 .page-intro h2 { margin-block: .12rem .2rem; font-size: clamp(1.55rem, 5vw, 2.2rem); }
 .year-list { display: grid; border-top: 1px solid var(--border); }
@@ -1363,8 +1376,7 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 .paychip {
 	display: inline-flex; align-items: center; gap: .4rem;
 	border-radius: 999px; padding: .16rem .6rem;
-	font-family: var(--font-mono); font-weight: 700; font-size: .68rem;
-	letter-spacing: .06em; text-transform: uppercase; font-variant-numeric: tabular-nums;
+	font-family: var(--font-mono); font-weight: 700; font-size: .68rem; font-variant-numeric: tabular-nums;
 	border: 1px solid transparent; white-space: nowrap;
 }
 .paychip--paid { background: var(--primary-tint); color: var(--primary); border-color: color-mix(in srgb, var(--primary) 30%, transparent); }
@@ -1389,7 +1401,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .dtable { width: 100%; border-collapse: collapse; font-size: .86rem; }
 .dtable th, .dtable td { padding: .5rem .6rem; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
 .dtable thead th { font-size: .72rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); white-space: nowrap; }
-.dtable tbody tr:last-child td { border-bottom: 0; }
+.dtable tbody tr:last-child td, .dtable tbody tr:last-child th { border-bottom: 0; }
 .dtable tfoot th { border-top: 2px solid var(--border); border-bottom: 0; font-weight: 700; background: var(--surface-2); }
 .dtable .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dtable .small { font-size: .78rem; }
@@ -1431,7 +1443,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .kpi--net { --kpi-accent: var(--primary-strong); }
 .kpi--paid { --kpi-accent: var(--primary); }
 .kpi--open { --kpi-accent: var(--accent); }
-.kpi__label { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+.kpi__label { font-size: .7rem; color: var(--muted); font-weight: 700; }
 .kpi__value { font-size: clamp(1rem, 4.2vw, 1.5rem); font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: .12rem; white-space: nowrap; }
 .delta { display: inline-flex; align-items: center; gap: .22rem; align-self: flex-start; font-size: .72rem; font-weight: 700;
 	margin-top: .35rem; padding: .08rem .42rem; border-radius: 999px; }
@@ -1516,7 +1528,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .diff-down { color: var(--primary-strong); font-weight: 700; }
 .breakdown { list-style: none; margin: .4rem 0 0; padding: 0; }
 .breakdown li { display: flex; justify-content: space-between; gap: 1rem; padding: .15rem 0; font-size: .85rem; }
-.breakdown li.breakdown__total { border-top: 1px solid var(--border); margin-top: .2rem; padding-top: .3rem; font-weight: 700; }
+.breakdown li.breakdown__total { border-top: 3px double var(--text); margin-top: .2rem; padding-top: .3rem; font-weight: 700; }
 .dtable--zebra tbody tr:nth-child(even) td { background: var(--surface-2); }
 .dtable .strong { font-weight: 700; }
 .dtable .entry__task { display: block; font-weight: 600; }
@@ -1839,7 +1851,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 	}
 }
 .sharemenu__pop p { margin: 0; }
-.sharemenu__h { font-family: var(--font-mono); font-size: .62rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.sharemenu__h { font-family: var(--font-mono); font-size: .62rem; font-weight: 700; color: var(--muted); }
 .sharemenu__once { font-size: .74rem; color: var(--accent-text); font-weight: 600; }
 .sharemenu__row { display: flex; gap: .4rem; }
 .sharemenu__row .input { flex: 1 1 auto; min-width: 0; font-family: var(--font-mono); font-size: .8rem; }
@@ -1858,14 +1870,14 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* Invoice corrections (Storno / Gutschrift) + document history, screen only. */
 .beleg__invacts { gap: .5rem; padding-top: .5rem; margin-top: .2rem; border-top: 1px solid var(--card-hairline); }
 .beleg__doclist { display: flex; flex-direction: column; gap: .1rem; }
-.beleg__doclist-h { font-family: var(--font-mono); font-size: .6rem; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: .1rem .1rem .25rem; }
+.beleg__doclist-h { font-family: var(--font-mono); font-size: .6rem; color: var(--muted); padding: .1rem .1rem .25rem; }
 .beleg__docrow { display: grid; grid-template-columns: 1fr auto 5rem; gap: .5rem; align-items: baseline; padding: .18rem .1rem; border-top: 1px solid var(--card-hairline); }
 .beleg__docno { font-family: var(--font-mono); font-size: .82rem; font-weight: 600; }
 .beleg__dockind { font-size: .78rem; color: var(--muted); }
 .beleg__docrow .beleg__r { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .82rem; text-align: right; }
 .beleg__gform { display: grid; grid-template-columns: minmax(8rem, 11rem) 1fr auto; gap: .5rem; align-items: center;
 	padding: .7rem .8rem; border: 1px solid var(--card-hairline); border-radius: 12px; background: var(--surface); }
-.beleg__gform-h { grid-column: 1 / -1; font-family: var(--font-mono); font-size: .62rem; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.beleg__gform-h { grid-column: 1 / -1; font-family: var(--font-mono); font-size: .62rem; color: var(--muted); }
 /* No opacity here: muted at 80 % lands at 3.83:1 on the sheet surface and fails
    WCAG AA — plain muted passes. (Latent violation, visible only with an issued
    invoice; caught by the F-round validation seed.) */
@@ -1881,7 +1893,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .beleg__inv-hash { font-family: var(--font-mono); font-size: .62rem; color: var(--muted); padding: .15rem .9rem 0; letter-spacing: .02em; }
 
 /* Invoice confirmation page: §11 checklist + snapshot preview. */
-.cfm-h { font-family: var(--font-mono); font-size: .64rem; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: .5rem; }
+.cfm-h { font-family: var(--font-mono); font-size: .64rem; color: var(--muted); margin-bottom: .5rem; }
 .cfm-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .cfm-check { display: grid; grid-template-columns: 1.4rem 1fr auto; gap: .5rem; align-items: baseline; padding: .4rem 0; border-top: 1px solid var(--card-hairline); }
 .cfm-check:first-child { border-top: 0; }
@@ -2042,7 +2054,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 
 /* ---- First-run onboarding checklist ---------------------------------- */
 .onboard { display: flex; flex-direction: column; gap: .55rem; }
-.onboard__eyebrow { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .09em; font-weight: 800; color: var(--accent-text); }
+.onboard__eyebrow { font-size: var(--fs-xs); font-weight: 800; color: var(--accent-text); }
 .onboard__title { font-size: var(--fs-lg); font-weight: 800; letter-spacing: -.01em; margin: 0; }
 .steps { display: flex; flex-direction: column; gap: .5rem; }
 .step { display: flex; align-items: center; gap: .6rem; background: var(--surface);
@@ -2111,10 +2123,10 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .maildetail__head { display: flex; justify-content: space-between; align-items: flex-start; gap: .75rem; }
 .maildetail__head > div { min-width: 0; display: flex; flex-direction: column; gap: .18rem; }
 .maildetail__head strong { overflow-wrap: anywhere; }
-.eyebrow { font: 700 var(--fs-xs)/1.2 var(--font-mono); color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.eyebrow { font: 700 var(--fs-xs)/1.2 var(--font-mono); color: var(--muted); }
 .maildetail__facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .5rem; }
 .maildetail__facts > div { padding: .55rem .65rem; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
-.maildetail__facts dt { font: 700 .62rem/1.2 var(--font-mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.maildetail__facts dt { font: 700 .62rem/1.2 var(--font-mono); color: var(--muted); }
 .maildetail__facts dd { margin: .2rem 0 0; font-size: .86rem; font-weight: 650; overflow-wrap: anywhere; }
 .maildetail__danger { display: flex; flex-direction: column; align-items: flex-start; gap: .55rem;
 	padding: .8rem; border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--border)); border-radius: 10px;
@@ -2147,7 +2159,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* Status overview as small tiles (matches the panel mockup). */
 .bkp__meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: .5rem; margin: .9rem 0 0; }
 .bkp__meta > div { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: .5rem .6rem; }
-.bkp__meta dt { font-family: var(--font-mono); font-size: .56rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 .15rem; }
+.bkp__meta dt { font-family: var(--font-mono); font-size: .56rem; color: var(--muted); margin: 0 0 .15rem; }
 .bkp__meta dd { margin: 0; font-weight: 600; font-size: .88rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .bkp__hint, .bkp__note { color: var(--muted); font-size: .88rem; line-height: 1.5; }
 .bkp__hint { margin: .6rem 0 0; }
@@ -2160,7 +2172,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .bkp__cmd { margin: 0; padding: .6rem .75rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
 	overflow-x: auto; font-family: var(--font-mono); font-size: .8rem; }
 .bkp__cmd code { background: none; padding: 0; }
-.bkp__sec { font-family: var(--font-mono); font-size: .68rem; letter-spacing: .08em; text-transform: uppercase;
+.bkp__sec { font-family: var(--font-mono); font-size: .68rem;
 	color: var(--muted); margin: 0 0 .6rem; }
 .bkp__files { list-style: none; margin: .2rem 0 0; padding: 0; }
 .bkp__files li { display: grid; grid-template-columns: 1fr auto auto; gap: .2rem .9rem; align-items: baseline;
@@ -2258,7 +2270,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .bkp__arow { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .55rem; font-size: .84rem; color: var(--muted); }
 .bkp__arow input[type="time"], .bkp__arow input[type="number"] { width: auto; min-width: 4.5rem; }
 .bkp__arow .input--num { width: 4rem; }
-.bkp__tlbl { font-family: var(--font-mono); font-size: .58rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: .6rem 0 .3rem; }
+.bkp__tlbl { font-family: var(--font-mono); font-size: .58rem; color: var(--muted); margin: .6rem 0 .3rem; }
 .bkp__timeline { display: flex; gap: .35rem; flex-wrap: wrap; }
 .bkp__tl { font-family: var(--font-mono); font-size: .68rem; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: .24rem .45rem; color: var(--text); }
 .bkp__tl:first-child { border-color: color-mix(in srgb, var(--primary) 45%, transparent); color: var(--primary); font-weight: 700; }
@@ -2381,8 +2393,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 
 .dangerzone { margin-top: 1.15rem; padding-top: 1rem;
 	border-top: 1px dashed color-mix(in srgb, var(--danger) 40%, var(--border)); }
-.dangerzone__lbl { display: flex; align-items: center; gap: .35rem; font-size: var(--fs-xs); font-weight: 800;
-	letter-spacing: .05em; text-transform: uppercase; color: var(--danger-text); margin-bottom: .55rem; }
+.dangerzone__lbl { display: flex; align-items: center; gap: .35rem; font-size: var(--fs-xs); font-weight: 800; color: var(--danger-text); margin-bottom: .55rem; }
 .dangerzone__lbl .ic { width: 1em; height: 1em; }
 .arow-d--danger > summary.arow { background: color-mix(in srgb, var(--danger) 7%, var(--surface));
 	border-color: color-mix(in srgb, var(--danger) 25%, var(--border)); }
@@ -2442,33 +2453,20 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* ============================================================================
    Werkblatt finish — ported from the design artifacts.
    ========================================================================== */
-/* Noir dark: the hero cards stay deep obsidian-green with light text; the
-   vibrant mint --primary is reserved for links/accents. (The top stack is
-   chassis-constant in both themes, so it needs no dark override anymore.) */
+/* The financial header band is one flat green in both themes (--band), like the
+   chassis chip; the dark theme only adds a hairline so it separates from the
+   night ground. The rate plate follows the sheet tokens and needs no override. */
 @media (prefers-color-scheme: dark) {
-	:root:not([data-theme="light"]) .summary-card,
-	:root:not([data-theme="light"]) .rate-preview {
-		background: linear-gradient(135deg, #1e402d, #13251b); color: #fff; border: 1px solid rgba(133, 215, 169, .16);
-	}
+	:root:not([data-theme="light"]) .summary-card { border: 1px solid rgba(133, 215, 169, .16); }
 }
-:root[data-theme="dark"] .summary-card,
-:root[data-theme="dark"] .rate-preview {
-	background: linear-gradient(135deg, #1e402d, #13251b); color: #fff; border: 1px solid rgba(133, 215, 169, .16);
-}
+:root[data-theme="dark"] .summary-card { border: 1px solid rgba(133, 215, 169, .16); }
 
-/* Card list rows get a subtle left accent stripe (dashboard neighbours, etc.). */
+/* Card list rows are plain sheets: no decorative accent stripe. */
 .list__row.card, .disclosure--row.card { position: relative; overflow: hidden; background: var(--surface); }
-.list__row.card::before, .disclosure--row.card::before {
-	content: ""; position: absolute; left: 9px; top: 13px; bottom: 13px; width: 3px;
-	border-radius: 999px; background: var(--primary);
-}
-/* Give the label room so it clears the inset accent bar. */
-.list__row.card > .list__main, .disclosure--row.card > summary { padding-left: .55rem; }
 
-/* Eyebrow / KPI labels in the mono face, uppercase — the "technical" tag look. */
-.summary-card__label, .kpi__label, .onboard__eyebrow {
-	font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .04em; font-weight: 700;
-}
+/* Band and KPI labels share the mono face. The band label is sentence case;
+   the KPI and onboarding eyebrows keep their short uppercase tag. */
+.summary-card__label, .kpi__label, .onboard__eyebrow { font-family: var(--font-mono); font-weight: 700; }
 
 /* (Year pills need no dark override anymore: the chassis bar is dark in both
    themes, so the single white-based treatment above serves both.) */
@@ -2710,7 +2708,6 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .viewtoggle a.segmented__item { text-decoration: none; }
 .viewtoggle a.segmented__item:focus-visible { outline: none; }
 .viewtoggle a.segmented__item:focus-visible span { outline: 2px solid var(--focus); outline-offset: 2px; }
-.viewtoggle a[aria-current="page"] span { background: var(--surface); color: var(--primary); box-shadow: var(--shadow); }
 .calendar__head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
 .calendar__title { margin: 0; font-size: 1.1rem; }
 .calendar__grid { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 3px; }
@@ -2733,8 +2730,8 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* ---- Desktop nav rail (Werkblatt, ≥1024px) ----------------------------- */
 /* The bottom tab bar docks LEFT as a chassis rail — a pure CSS repositioning
    of the same DOM (same links, handlers, e2e selectors). It fuses with the
-   chassis app bar into one machine frame; items are numbered like the sections
-   of a Werkblatt sheet via CSS counters. Placed last to win the cascade. */
+   chassis app bar into one machine frame. The four destinations are not a
+   sequence, so they carry no numbers. Placed last to win the cascade. */
 @media (min-width: 1024px) {
 	body.has-nav { padding-left: 212px; padding-bottom: 0; }
 	.tabbar {
@@ -2745,27 +2742,19 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 		border-top: 0; border-right: var(--chassis-edge) solid var(--chassis-line);
 		box-shadow: none;
 		padding: 4.6rem .55rem 1rem; /* below the sticky app-bar row */
-		counter-reset: navno;
 		z-index: 15; /* under the sticky topstack, over content */
 	}
 	.tabbar__item {
-		flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: .55rem;
-		width: 100%; padding: .55rem .6rem; border-radius: 8px;
-		font-size: .85rem;
-		counter-increment: navno;
+		flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: .7rem;
+		width: 100%; padding: .55rem .75rem; border-radius: 8px;
+		font-size: .875rem;
 		border-left: 3px solid transparent;
 	}
-	/* Sheet number replaces the mobile top-marker ::before. */
+	/* The mobile top-marker has no place in the rail: the filled chip and its
+	   edge are the state. */
 	.tabbar__item::before,
-	.tabbar__item.is-active::before {
-		content: "0" counter(navno);
-		position: static; transform: none; width: auto; height: auto;
-		background: none; border-radius: 0;
-		font-size: .62rem; font-weight: 700; letter-spacing: .08em;
-		color: var(--chassis-muted);
-	}
+	.tabbar__item.is-active::before { content: none; }
 	.tabbar__item.is-active { background: var(--chassis-chip); border-left-color: var(--chassis-active); color: var(--chassis-on-chip); }
-	.tabbar__item.is-active::before { color: var(--chassis-active); }
 	.tabbar__pill { width: auto; height: auto; }
 	.tabbar__item.is-active .tabbar__pill { background: none; box-shadow: none; }
 	/* No bottom bar on desktop: dock FAB and toasts to the viewport bottom. */
@@ -2990,4 +2979,202 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 	.account-backlinks { gap: 0 .8rem; }
 	.account-backlinks .backlink { min-height: var(--tap); font-size: var(--fs-sm); }
 	.document-actions__group > .btnrow { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
+/* ---- Ledger refresh --------------------------------------------------------
+   Lists are ledgers (aligned figures, hairline rows, a double rule above
+   totals), choices are segmented plates, and the booking form keeps its amount
+   and save action in reach. These components refine markup that earlier parts
+   style as separate cards, so this part comes last in the cascade. */
+
+.summary-card__value, .list__value, .bcard__cost, .bcard__date, .account-summary b,
+.bcard__summary > :last-child, .booking-preview strong, .dtable .num { font-family: var(--font-mono); }
+
+/* ---- Band: share of the year that is paid vs. still open -------------------- */
+.paysplit { flex: 1 0 100%; min-width: 0; display: grid; gap: .5rem; }
+.paysplit__bar { display: block; width: 100%; height: 10px; border-radius: 3px; }
+.paysplit__paid { fill: var(--band-paid); }
+.paysplit__open { fill: var(--band-open); }
+.paysplit__legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem 1.4rem; font-size: var(--fs-sm); }
+.paysplit__legend li { display: flex; align-items: center; gap: .45rem; }
+.paysplit__sw { width: 10px; height: 10px; border-radius: 2px; flex: none; background: var(--on-band-muted); }
+.paysplit__sw--paid { background: var(--band-paid); }
+.paysplit__sw--open { background: var(--band-open); }
+.paysplit__legend strong { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* ---- Work queue and next step: one quiet sheet, tone carried by the glyph --- */
+.attn { gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.attn__row, .attn__row--warn, .attn__row--owe, .attn__row--bad, .attn__row--credit {
+	min-height: 52px; padding: .5rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none;
+}
+.attn__row:last-child { border-bottom: 0; }
+.attn__row:hover { background: var(--surface-2); }
+.next-action, .next-action--payment { border: 1px solid var(--card-hairline); border-radius: var(--radius); background: var(--surface); box-shadow: var(--card-shadow); }
+
+/* ---- Ledger sheet ----------------------------------------------------------- */
+.ledger { container: ledger / inline-size; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.ledger__head { display: none; align-items: center; column-gap: 1rem; min-height: 36px; padding: 0 .9rem; background: var(--surface-2); border-bottom: 1px solid var(--border);
+	color: var(--muted); font: 700 var(--fs-xs)/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
+.ledger__foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .2rem 1rem; padding: .7rem .9rem; border-top: 3px double var(--text); font-weight: 700; }
+.ledger__foot .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.ledger__foot small { display: block; color: var(--muted); font-size: var(--fs-sm); font-weight: 400; }
+.ledger .num { text-align: right; }
+
+/* Neighbours of the year: the cards become rows of one sheet. */
+.neighbor-account-grid, .list.neighbor-account-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: stretch; }
+.neighbor-account-card.card { padding: .75rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.neighbor-account-grid > .neighbor-account-card:last-child { border-bottom: 0; }
+.neighbor-account-card.card:hover { background: var(--surface-2); }
+.neighbor-account-card__footer { padding-top: .1rem; border-top: 0; }
+.neighbor-account-grid > .empty { border: 0; }
+[data-nb-item] .paytoggle .paychip { justify-self: start; }
+.nb-ledger__footpaid { display: none; }
+.nb-ledger__footopen { grid-column: 2; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+body:has(#offene-zahlungen:target) .ledger [data-due="open"],
+body:has(#auszuzahlen:target) .ledger [data-due="credit"] { outline-offset: -2px; }
+@container ledger (min-width: 700px) {
+	.nb-ledger__head, .nb-ledger__foot, .neighbor-account-card.card { grid-template-columns: minmax(0, 1fr) 8.5rem 7.5rem 13rem; column-gap: 1rem; }
+	.nb-ledger__head { display: grid; }
+	.neighbor-account-card.card { grid-template-areas: "main saldo paid state" "tools tools tools action"; align-items: center; row-gap: .45rem; }
+	.neighbor-account-card__total, .neighbor-account-card__footer, .neighbor-account-card__payment, .neighbor-account-card__payment .paytoggle { display: contents; }
+	.neighbor-account-card__label, .neighbor-account-card__paidlabel { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	.neighbor-account-card__total > .list__value { grid-area: saldo; text-align: right; }
+	.neighbor-account-card__paid { grid-area: paid; text-align: right; color: var(--text); font-family: var(--font-mono); font-size: .9375rem; font-variant-numeric: tabular-nums; }
+	.neighbor-account-card__payment .paychip { grid-area: state; justify-self: start; }
+	.neighbor-account-card__tools { grid-area: tools; }
+	.neighbor-account-card .paytoggle__action, .neighbor-account-card .list__remove { grid-area: action; justify-self: start; }
+	.nb-ledger__foot { align-items: baseline; }
+	.nb-ledger__foot small { display: none; }
+	.nb-ledger__footpaid { display: block; }
+	.nb-ledger__footopen { grid-column: auto; text-align: left; }
+}
+
+/* Bookings and payments: the stack of cards becomes one ruled sheet. */
+.bookcards, .bookcards.bookcards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.bcard { padding: .65rem .9rem; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.bookcards > :last-child { border-bottom: 0; }
+.bcard:hover { transform: none; box-shadow: none; background: var(--surface-2); }
+.bcard--void { background: var(--surface-2); }
+.bcard:target { outline-offset: -2px; }
+.bcard__date { font-weight: 500; }
+.bcard__summary { padding: .6rem .9rem 0; border-top: 3px double var(--text); }
+.bcard__summary + .bcard__summary { padding-top: .2rem; border-top: 0; }
+
+/* Audit log, recalculation preview and neighbour history use the same sheet. */
+.logcards, .logcards.logcards, .rcards, .yearcards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; overflow: hidden; background: var(--surface); border: 1px solid var(--card-hairline); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.logcard, .rcard, .yearcard { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.logcards > :last-child, .rcards > :last-child, .yearcards > :last-child { border-bottom: 0; }
+.logcard:hover, .rcard:hover { transform: none; box-shadow: none; background: var(--surface-2); }
+
+/* Account overview: the last line is the balance, set off like a ledger total. */
+.account-summary { border-bottom: 0; }
+.account-summary > a:nth-last-child(2) { border-bottom: 0; }
+.account-summary > a:last-child { border-top: 3px double var(--text); }
+.account-summary > a:last-child b { font-size: var(--fs-lg); }
+
+/* Neighbour master data: address and e-mail sit in the row, as columns once
+   the list is wide enough and as a second line on phones. */
+.neighbor-list { container: nblist / inline-size; }
+.neighbor-list__head { margin-inline: -.25rem; padding-inline: .25rem; background: transparent; }
+.neighbor-row__addr, .neighbor-row__mail { flex: 1 0 100%; order: 3; min-width: 0; color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+@container nblist (min-width: 760px) {
+	.neighbor-list__head, .neighbor-row > .list__row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1fr) 7rem; column-gap: 1rem; align-items: center; }
+	.neighbor-row > .list__row > .btn { grid-column: 4; justify-self: end; }
+	.neighbor-row__addr, .neighbor-row__mail { color: var(--text); font-size: .9375rem; }
+}
+
+/* A row summary with a sub line keeps it on one truncated line next to the value. */
+.disclosure > summary .list__sub { max-width: 100%; }
+
+/* Years: each row leads with the year in the ledger face and its key figures. */
+.year-row__main strong { font: 700 var(--fs-lg)/1.2 var(--font-mono); }
+.year-row { grid-template-columns: minmax(0, 1fr) auto; }
+.year-row__main { grid-row: 1; grid-column: 1; }
+.year-row > .btn { grid-row: 1; grid-column: 2; }
+.year-row__figures { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem 1rem; margin: 0; }
+.year-row__figures dt { color: var(--muted); font-size: var(--fs-sm); }
+.year-row__figures dd { margin: 0; font: 700 .9375rem var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* Tables: mono column heads, figures in the ledger face, double rule on totals. */
+.dtable thead th { background: var(--surface-2); font-family: var(--font-mono); font-weight: 700; letter-spacing: .04em; }
+.dtable tfoot th, .dtable tfoot td { border-top: 3px double var(--text); background: transparent; }
+.cfm-h { color: var(--text); font-size: var(--fs-sm); font-weight: 700; }
+.cfm-prev-row--tot { border-top: 3px double var(--text); }
+.booking-preview { border-left-width: 1px; border-radius: var(--radius-sm); }
+.booking-preview__total { border-top: 3px double var(--text); }
+
+/* ---- Segmented choice (a select or radio pair shown as plates) -------------- */
+.seg { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.seg__item { flex: 1 1 auto; min-height: var(--tap); padding: .25rem .7rem; border: 0; border-radius: 5px; background: transparent; color: var(--muted);
+	font: 700 var(--fs-sm)/1.15 var(--font-mono); cursor: pointer; }
+.seg__item:hover { color: var(--text); }
+.seg__item[aria-checked="true"] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.seg--four { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* The native select stays the form control and the source of truth; once the
+   plates are built it only leaves the visual flow. */
+.select.seg-source { position: absolute; width: 1px; min-height: 0; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
+.field:has(> .seg-source) { position: relative; }
+.form__grid > .field:has(.seg--four) { grid-column: 1 / -1; }
+.booking-direction__choices { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.booking-direction__choices label { position: relative; justify-content: center; min-height: var(--tap); padding: .25rem .7rem; border: 0; border-radius: 5px; color: var(--muted); text-align: center; }
+.booking-direction__choices label:has(:checked) { border: 0; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.booking-direction__choices input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.booking-direction__choices span { font: 700 var(--fs-sm)/1.15 var(--font-mono); }
+
+/* ---- Gespann tiles and hour stepper ----------------------------------------- */
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.tile { position: relative; display: flex; flex-direction: column; justify-content: center; gap: .1rem; min-height: 60px; padding: .5rem 1.7rem .5rem .7rem;
+	border: 1px solid var(--line-strong); border-radius: 8px; background: var(--field); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.tile__name { font: 600 .9375rem/1.2 var(--font-body); overflow-wrap: anywhere; hyphens: auto; }
+.tile__rate { color: var(--muted); font: 500 var(--fs-sm) var(--font-mono); font-variant-numeric: tabular-nums; }
+.tile[aria-checked="true"] { border-color: var(--primary); background: var(--primary-tint); box-shadow: inset 0 0 0 1px var(--primary); }
+.tile[aria-checked="true"]::after { content: ""; position: absolute; right: .65rem; top: .6rem; width: 6px; height: 11px;
+	border-right: 2.5px solid var(--primary); border-bottom: 2.5px solid var(--primary); transform: rotate(45deg); }
+.stepper { display: grid; grid-template-columns: var(--tap) minmax(0, 1fr) var(--tap); gap: .4rem; }
+.stepper .input { text-align: center; font: 700 1.125rem var(--font-mono); -moz-appearance: textfield; appearance: textfield; }
+.stepper .input::-webkit-inner-spin-button, .stepper .input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.stepper__btn { min-height: var(--tap); padding: 0; font-size: 1.1rem; }
+
+/* ---- Booking form: fields, then plate, preview and actions ------------------ */
+.booking__fields { display: flex; flex-direction: column; gap: .8rem; min-width: 0; }
+.booking__aside { display: contents; }
+.booking__aside > * { order: 2; }
+.booking__aside > .rate-preview { order: 1; }
+.booking__next { order: 3; }
+/* Phones: the amount and the save action stay above the tab bar while the form
+   scrolls (display: contents lets the bar stick within the whole form). */
+.savebar { order: 4; position: sticky; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: .75rem;
+	padding: .55rem .65rem; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: 0 10px 26px rgba(0, 0, 0, .22); }
+.savebar__sum { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.savebar__sum span { color: var(--muted); font: 500 var(--fs-xs)/1.3 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.savebar__sum strong { font: 700 1.25rem/1.2 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.savebar .btn { flex: 0 0 auto; width: auto; }
+html { scroll-padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+/* Year switch on phones: the same filled pill the desktop year links use. */
+.yearselect { flex: 0 1 auto; }
+.yearselect select { border-color: var(--chassis-pill); border-radius: 999px; background-color: var(--chassis-pill); color: var(--chassis-on-pill); }
+@media (max-width: 640px) {
+	.yearbar__tools { margin-left: auto; }
+}
+
+@media (min-width: 560px) {
+	.tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+	.seg--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 1024px) {
+	.savebar { bottom: .75rem; }
+	html { scroll-padding-bottom: 6rem; }
+}
+/* Desk: the calculation and the save action sit beside the fields. */
+@media (min-width: 1100px) {
+	.booking { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.25rem; align-items: start; }
+	.booking > :not(.booking__fields):not(.booking__aside) { grid-column: 1 / -1; }
+	.booking__aside { display: flex; flex-direction: column; gap: .75rem; position: sticky; top: 9rem; }
+	.savebar { order: 2; position: static; padding: 0; border: 0; background: none; box-shadow: none; }
+	.savebar__sum { display: none; }
+	.savebar .btn { flex: 1 1 auto; width: 100%; }
+	html { scroll-padding-bottom: 0; }
+}
+@media print {
+	.savebar { position: static; box-shadow: none; }
 }

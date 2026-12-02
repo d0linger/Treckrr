@@ -203,7 +203,9 @@ test("narrow mobile booking keeps all utilities, tabs and account details reacha
 
   const summary = page.locator(".summary-card--booking");
   await expectOpaque(summary);
-  expect(await summary.evaluate(node => getComputedStyle(node).backgroundImage)).toContain("gradient");
+  // The financial header is one flat band green in both themes (DESIGN.md).
+  expect(await summary.evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(31, 77, 56)");
+  expect(await summary.evaluate(node => getComputedStyle(node).backgroundImage)).toBe("none");
   const details = summary.locator(".summary-card__details");
   await expect(details).not.toHaveAttribute("open");
   await expect(details.getByRole("link", { name: "CSV Export", exact: true })).toBeHidden();

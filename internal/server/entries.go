@@ -516,17 +516,24 @@ func (s *Server) handlePricingAPI(w http.ResponseWriter, r *http.Request) {
 	gespanne, _ := s.store.ListGespanne(r.Context(), id)
 	adjustments, _ := s.store.ListFuelAdjustments(r.Context(), id)
 
+	// Names and the factors behind each rate let the booking form show how a
+	// rate is composed; the rate itself stays the server-computed value.
 	type apiTractor struct {
-		ID int64   `json:"id"`
-		PS float64 `json:"ps"`
+		ID   int64   `json:"id"`
+		Name string  `json:"name"`
+		PS   float64 `json:"ps"`
 	}
 	type apiLoad struct {
 		ID   int64   `json:"id"`
+		Name string  `json:"name"`
 		Cost float64 `json:"cost"`
 	}
 	type apiMachine struct {
-		ID   int64   `json:"id"`
-		Rate float64 `json:"rate"`
+		ID        int64   `json:"id"`
+		Name      string  `json:"name"`
+		Width     float64 `json:"width"`
+		CostPerAB float64 `json:"cost_per_ab"`
+		Rate      float64 `json:"rate"`
 	}
 	type apiGespann struct {
 		ID       int64   `json:"id"`
@@ -550,13 +557,16 @@ func (s *Server) handlePricingAPI(w http.ResponseWriter, r *http.Request) {
 	// keeps the JSON numeric for the JS. The authoritative cost is computed
 	// server-side in exact decimals.
 	for _, t := range tractors {
-		out.Tractors = append(out.Tractors, apiTractor{ID: t.ID, PS: t.PS.InexactFloat64()})
+		out.Tractors = append(out.Tractors, apiTractor{ID: t.ID, Name: strings.TrimSpace(t.Ident + " " + t.Name), PS: t.PS.InexactFloat64()})
 	}
 	for _, l := range loads {
-		out.Loads = append(out.Loads, apiLoad{ID: l.ID, Cost: l.CostPerPS.InexactFloat64()})
+		out.Loads = append(out.Loads, apiLoad{ID: l.ID, Name: l.Name, Cost: l.CostPerPS.InexactFloat64()})
 	}
 	for _, m := range machines {
-		out.Machines = append(out.Machines, apiMachine{ID: m.ID, Rate: calc.MachineRate(m).InexactFloat64()})
+		out.Machines = append(out.Machines, apiMachine{
+			ID: m.ID, Name: m.Name, Width: m.WorkingWidth.InexactFloat64(),
+			CostPerAB: m.CostPerAB.InexactFloat64(), Rate: calc.MachineRate(m).InexactFloat64(),
+		})
 	}
 	for _, g := range gespanne {
 		out.Gespanne = append(out.Gespanne, apiGespann{

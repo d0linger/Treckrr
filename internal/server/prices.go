@@ -38,8 +38,14 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The read-only catalog lists active entries only; its badges and empty
+	// states count the same entries.
+	activeTractors, activeMachines := 0, 0
 	var tractorViews []tractorRateView
 	for _, t := range tractors {
+		if t.Active {
+			activeTractors++
+		}
 		var rates []loadRate
 		for _, l := range loads {
 			rates = append(rates, loadRate{Load: l, Rate: calc.TractorRate(t, l)})
@@ -55,6 +61,9 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 	}
 	var machineViews []machineView
 	for _, m := range machines {
+		if m.Active {
+			activeMachines++
+		}
 		proposal, hasProposal := m.CalculatedSelfCost()
 		machineViews = append(machineViews, machineView{
 			Machine: m, Rate: calc.MachineRate(m), Proposal: proposal, HasProposal: hasProposal,
@@ -69,6 +78,8 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 	data["Loads"] = loads
 	data["TractorViews"] = tractorViews
 	data["MachineViews"] = machineViews
+	data["ActiveTractors"] = activeTractors
+	data["ActiveMachines"] = activeMachines
 	data["FuelAdjustments"] = adjustments
 	data["Locked"] = base.Locked
 	data["EditMode"] = r.URL.Query().Get("mode") == "edit"

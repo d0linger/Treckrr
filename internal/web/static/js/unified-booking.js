@@ -90,6 +90,7 @@
 	}
 	/** Disables whole branches, never a single column of the aligned person arrays. */
 	function refreshVisibility() {
+		if (kind.dispatchEvent) kind.dispatchEvent(new CustomEvent("seg:sync"));
 		form.querySelectorAll("[data-booking-panel]").forEach(function (panel) { panel.hidden = panel.dataset.bookingPanel.split(" ").indexOf(key()) === -1; });
 		form.querySelectorAll("[data-mode-panel]").forEach(function (panel) { panel.hidden = kind.value !== "equipment" || panel.dataset.modePanel !== mode.value; });
 		form.querySelector("[data-unit-custom]").hidden = kind.value !== "quantity" || unit.value !== "__custom";
@@ -100,6 +101,7 @@
 		});
 		field("unit_custom").required = !field("unit_custom").disabled && unit.value === "__custom";
 		field("gespann_id").required = kind.value === "equipment" && mode.value === "gespann" && !locked;
+		field("gespann_id").dispatchEvent(new CustomEvent("seg:sync"));
 		field("hours").required = kind.value === "equipment" && !locked;
 		field("hours").step = catalogEquipment() ? "0.001" : "0.0001";
 		field("hours").min = catalogEquipment() ? "0.001" : "0.0001";
@@ -156,6 +158,8 @@
 		if (kind.value === "labor" && !count) valid = false;
 		form.querySelector("[data-person-summary]").textContent = count ? count + (count === 1 ? " Person" : " Personen") : kind.value === "labor" ? "mindestens eine Person" : "optional";
 		preview.replaceChildren();
+		var saveTotal = form.querySelector("[data-save-total]");
+		if (saveTotal) saveTotal.textContent = valid && lines.length ? fmt(total) : "–";
 		if (!valid || !lines.length) { var hint = document.createElement("p"); hint.className = "muted small"; hint.textContent = "Leistung auswählen und positive Stunden oder Beträge eingeben. Die endgültige Berechnung erfolgt beim Speichern."; preview.appendChild(hint); return; }
 		lines.forEach(function (line) { var row = document.createElement("div"); row.className = "booking-preview__line"; var caption = document.createElement("span"); caption.textContent = line.label + " · " + line.qty.toLocaleString("de-DE", { maximumFractionDigits: 4 }) + " × " + fmt(line.price); var amount = document.createElement("strong"); amount.textContent = fmt(line.amount); row.append(caption, amount); preview.appendChild(row); });
 		var result = document.createElement("div"); result.className = "booking-preview__total"; var caption = document.createElement("span"); caption.textContent = direction() === "out" ? "Der Nachbar schuldet mir zusätzlich" : "Ich schulde dem Nachbarn zusätzlich"; var sum = document.createElement("strong"); sum.textContent = fmt(total); result.append(caption, sum); preview.appendChild(result);
