@@ -1,54 +1,136 @@
 {{define "content"}}
 {{with .Statement}}
-<section class="stack statement-share">
-	<header class="card stack stack--tight">
-		<span class="kpi__label">Zwischenstand · Abrechnungsjahr {{.Year}}</span>
-		<h1 class="statement-share__name">{{.Recipient}}</h1>
-		<p class="muted">{{if .Issuer}}{{.Issuer}} · {{end}}Stand {{date .AsOf}}</p>
-		<p class="flash flash--info">Das ist noch keine Rechnung. Offene Leistungen und Beträge können sich bis zur Abrechnung ändern. <a class="link" href="/hilfe#zwischenstand">Was ist ein Zwischenstand?</a></p>
-		<p><a class="link" href="/s/konto/{{$.StatementToken}}/preisblatt.pdf">Preisblatt mit allen Sätzen (PDF)</a></p>
-	</header>
+<section class="stack beleg-page beleg-page--public">
+	<p class="flash flash--info">Das ist noch keine Rechnung. Offene Leistungen und Beträge können sich bis zur Abrechnung ändern. <a class="link" href="/hilfe#zwischenstand">Was ist ein Zwischenstand?</a></p>
 
-	{{with .Account}}
-	<div class="kpigrid" role="group" aria-label="Kontostand {{.Year}}">
-		<div class="kpi card"><span class="kpi__label">Leistungen {{.Year}}</span><span class="kpi__value">{{money .Cost}}</span></div>
-		{{if not .Ledger.IsZero}}<div class="kpi card"><span class="kpi__label">Verrechnung</span><span class="kpi__value">{{money .Ledger}}</span></div>{{end}}
-		<div class="kpi card"><span class="kpi__label">Bezahlt</span><span class="kpi__value">{{money .PaidAmount}}</span></div>
-		<div class="kpi card"><span class="kpi__label">{{if .Credit}}Guthaben{{else}}Offen{{end}}</span><span class="kpi__value">{{if .Credit}}{{money .Remaining.Neg}}{{else}}{{money .Remaining}}{{end}}</span></div>
+	{{/* The public Zwischenstand mirrors the operator's Beleg card but renders
+	     only the whitelisted statementBeleg projection: no calculation paths,
+	     signatures, document history or operator actions. The Kostengrundlage
+	     is always open because the neighbor has no view toggles. */}}
+	{{with .Beleg}}
+	<div class="beleg beleg--grund" id="beleg" data-beleg-name="Zwischenstand_{{$.Statement.Recipient}}_{{$.Statement.Year}}">
+		<div class="beleg__hero">
+			<div class="beleg__hero-top">
+				<h1 class="beleg__who">{{$.Statement.Recipient}}</h1>
+				<span class="beleg__yr">Zwischenstand {{$.Statement.Year}}</span>
+			</div>
+			<div class="beleg__hl">{{if .Credit}}Guthaben{{else if .Payments}}Offener Rest{{else}}Saldo{{end}}</div>
+			<div class="beleg__hv">{{if .Payments}}{{money .Remaining}}{{else}}{{money .Saldo}}{{end}}</div>
+			<div class="beleg__hb">
+				<span>Leistungen netto {{money .TotalCost}}</span>
+				{{if .Ledger}}<span>Verrechnung {{money .LedgerSum}}</span>{{end}}
+				{{if .Payments}}<span>Bezahlt {{money .PaidSum}}</span>{{end}}
+				<span>{{num .TotalHours}} h · {{.Bookings}} Buchung{{if ne .Bookings 1}}en{{end}}</span>
+				{{with $.Statement.Pending}}<span>Noch nicht abgerechnet {{money .Net}}{{if .ShowVAT}} netto{{end}}</span>{{end}}
+			</div>
+		</div>
+
+		<div class="beleg__sec">Leistungen</div>
+		<div class="beleg__items" id="beleg-items">
+			<div class="beleg__lhead"><span>Datum</span><span>Leistung</span><span class="beleg__r">h</span><span class="beleg__r">Betrag</span></div>
+			{{range .Days}}{{$day := .}}
+			{{range $i, $l := .Lines}}
+			<div class="beleg__lrow{{if $i}} beleg__lrow--daycont{{else}} beleg__lrow--dayfirst{{end}}{{if $l.Voided}} beleg__lrow--void{{end}}">
+				<span class="beleg__d">{{if eq $i 0}}{{$day.Date}}{{end}}</span>
+				<span class="beleg__t">{{$l.Label}}{{if $l.Voided}} · storniert{{end}}{{if ne $l.Unit "h"}}<small>{{num $l.Quantity}} {{$l.Unit}} × {{money $l.UnitPrice}}</small>{{end}}{{if $l.PriceTermPct.IsPositive}}<small>abzgl. {{num $l.PriceTermPct}} % {{$l.PriceTermLabel}}</small>{{end}}{{if $l.FieldLabel}}<small>Feld: {{$l.FieldLabel}}</small>{{end}}{{if and $l.Invoiced (not $l.Voided)}}<small>bereits abgerechnet</small>{{end}}</span>
+				<span class="beleg__h beleg__r">{{if $l.Voided}}—{{else if eq $l.Unit "h"}}{{num $l.Hours}}{{else}}—{{end}}</span>
+				<span class="beleg__b beleg__r">{{money $l.Cost}}</span>
+			</div>
+			{{end}}
+			{{else}}
+			<div class="beleg__empty">Keine Buchungen in diesem Jahr.</div>
+			{{end}}
+		</div>
+		<div class="beleg__lsub"><span></span><span>Leistungen</span><span class="beleg__r beleg__lsub-h">{{num .TotalHours}} h</span><span class="beleg__r">{{money .TotalCost}}</span></div>
+
+		{{if .Ledger}}
+		<div class="beleg__sec">Verrechnung</div>
+		{{range .Ledger}}
+		<div class="beleg__lrow beleg__lrow--ver{{if .Voided}} beleg__lrow--void{{end}}">
+			<span class="beleg__d">{{.Date.Format "02.01."}}</span>
+			<span class="beleg__t">{{.Text}}{{if .Voided}} · storniert{{end}}</span>
+			<span class="beleg__h beleg__r"></span>
+			<span class="beleg__b beleg__r{{if .Amount.IsNegative}} beleg__b--neg{{end}}">{{money .Amount}}</span>
+		</div>
+		{{end}}
+		<div class="beleg__lsub beleg__lsub--muted beleg__ver-sum"><span></span><span>Verrechnung</span><span class="beleg__r"></span><span class="beleg__r">{{money .LedgerSum}}</span></div>
+		{{end}}
+
+		{{if .IssuedVAT.IsPositive}}<div class="beleg__lrow"><span></span><span>USt aus festgeschriebenen Rechnungen</span><span></span><span class="beleg__r">{{money .IssuedVAT}}</span></div>{{end}}
+		{{if .Credits}}<div class="beleg__sec">Gutschriften</div>
+		{{range .Credits}}<div class="beleg__lrow"><span class="beleg__d">{{.IssuedOn.Format "02.01."}}</span><span class="beleg__t">Gutschrift {{.Number}}</span><span class="beleg__h"></span><span class="beleg__b beleg__r">{{money .Gross}}</span></div>{{end}}{{end}}
+		{{if not .InvoiceReconciliation.IsZero}}<div class="beleg__lrow"><span></span><span>Abgleich festgeschriebener Beträge / Rundung</span><span></span><span class="beleg__r">{{money .InvoiceReconciliation}}</span></div>{{end}}
+
+		{{if .Payments}}
+		<div class="beleg__sec beleg__pay">Zahlungen</div>
+		{{range .Payments}}
+		<div class="beleg__lrow beleg__lrow--ver beleg__pay">
+			<span class="beleg__d">{{.PaidOn.Format "02.01."}}</span>
+			<span class="beleg__t">{{.Text}}</span>
+			<span class="beleg__h beleg__r"></span>
+			<span class="beleg__b beleg__r{{if not .Reversal}} beleg__b--neg{{end}}">{{if .Reversal}}+{{else}}−{{end}}{{money .Amount}}</span>
+		</div>
+		{{end}}
+		<div class="beleg__lsub beleg__lsub--total beleg__pay" data-beleg-final-total><span></span><span>{{if .Credit}}Guthaben{{else}}Offener Rest{{end}}</span><span class="beleg__r"></span><span class="beleg__r">{{money .Remaining}}</span></div>
+		{{end}}
+		{{if .ShowSaldo}}
+		<div class="beleg__lsub beleg__lsub--total" data-beleg-final-total><span></span><span>{{if .Credit}}Guthaben{{else}}Saldo{{end}}</span><span class="beleg__r"></span><span class="beleg__r">{{money .Saldo}}</span></div>
+		{{end}}
+
+		{{if or .GrundTractors .GrundMachines}}
+		<div class="beleg__grund" id="beleg-grund">
+			<div class="beleg__grund-h"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg>Kostengrundlage{{if .BaseName}} · {{.BaseName}} ({{.BaseYear}}){{end}}</div>
+			<div class="beleg__grund-sub">{{if .GrundCatalogReference}}Aktuelle Katalog-Referenzwerte; gebuchte Verrechnungssätze stehen in den Positionen.{{else}}Nur die {{$.Statement.Year}} verwendeten Sätze.{{end}}</div>
+			{{if .GrundTractors}}
+			<div class="beleg__gt beleg__gt--head"><span class="beleg__ghcap">Traktor</span><span>Belastung</span><span class="beleg__r">€/PS·h</span><span class="beleg__r">€/h</span></div>
+			{{range .GrundTractors}}{{$t := .}}
+			{{range $i, $ld := .Loads}}
+			<div class="beleg__gt{{if $i}} beleg__gt--cont{{else}} beleg__gt--first{{end}}">
+				<span class="beleg__gt-id">{{if eq $i 0}}{{$t.Ident}}<small>{{$t.PS}} PS</small>{{end}}</span>
+				<span class="beleg__gt-bl">{{$ld.Load}}{{if $ld.Machines}}<small>{{range $j, $m := $ld.Machines}}{{if $j}}, {{end}}{{$m}}{{end}}</small>{{end}}</span>
+				<span class="beleg__r beleg__gt-ps">{{$ld.CostPS}}</span>
+				<span class="beleg__r beleg__gt-rt">{{money $ld.Rate}}</span>
+			</div>
+			{{end}}
+			{{end}}
+			{{end}}
+			{{if .GrundMachines}}
+			<div class="beleg__gm beleg__gm--head"><span class="beleg__ghcap">Maschine</span><span class="beleg__r">AB</span><span class="beleg__r">€/AB·h</span><span class="beleg__r">€/h</span></div>
+			{{range .GrundMachines}}
+			<div class="beleg__gm"><span>{{.Name}}</span><span class="beleg__r">{{.Width}}</span><span class="beleg__r">{{.CostAB}}</span><span class="beleg__r">{{money .Rate}}</span></div>
+			{{end}}
+			{{end}}
+		</div>
+		{{end}}
+
+		<div class="beleg__foot">{{if $.Statement.Issuer}}{{$.Statement.Issuer}} · {{end}}Stand {{date $.Statement.AsOf}} · Treckrr</div>
 	</div>
 	{{end}}
 
-	<section class="card stack" aria-labelledby="statement-open-h">
-		<h2 id="statement-open-h">Noch nicht abgerechnete Leistungen</h2>
-		{{with .Pending}}
-		<div class="tablewrap" role="region" aria-label="Noch nicht abgerechnete Leistungen" tabindex="0">
-			<table class="dtable">
-				<thead><tr><th>Datum</th><th>Leistung</th><th class="num">Menge</th><th class="num">Satz</th><th class="num">Betrag</th></tr></thead>
-				<tbody>
-					{{range .Lines}}<tr><td>{{date .Date}}</td><td>{{.Label}}</td><td class="num">{{num .Quantity}} {{.Unit}}</td><td class="num">{{money .UnitPrice}}</td><td class="num">{{money .Cost}}</td></tr>{{end}}
-				</tbody>
-				<tfoot>
-					{{if .ShowVAT}}
-					<tr><th colspan="4">Netto</th><td class="num">{{money .Net}}</td></tr>
-					<tr><th colspan="4">USt {{num .VATRate}} %</th><td class="num">{{money .VATAmount}}</td></tr>
-					{{end}}
-					<tr><th colspan="4">Summe{{if .ShowVAT}} brutto{{end}}</th><td class="num"><strong>{{money .Gross}}</strong></td></tr>
-				</tfoot>
-			</table>
+	<div class="beleg__actions no-print">
+		<div class="beleg__actgroup">
+			<span class="beleg__actlabel">Drucken &amp; speichern</span>
+			<div class="beleg__actrow">
+				<button type="button" class="btn btn--ghost" data-beleg-print>
+					<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="8" rx="1.6"/><path d="M7 17h10v4H7z"/></svg>
+					Drucken / PDF
+				</button>
+				<a class="btn btn--ghost" href="/s/konto/{{$.StatementToken}}/preisblatt.pdf">
+					<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg>
+					Preisblatt mit allen Sätzen (PDF)
+				</a>
+			</div>
 		</div>
-		{{if .TaxNote}}<p class="muted small">{{.TaxNote}}</p>{{end}}
-		{{else}}
-		<p class="muted">Derzeit sind keine Leistungen offen, die noch abgerechnet werden müssen.</p>
-		{{end}}
-	</section>
+	</div>
 
-	<section class="card stack" aria-labelledby="statement-feedback-h">
+	<section class="card stack no-print" aria-labelledby="statement-feedback-h">
 		<h2 id="statement-feedback-h">Rückmeldung</h2>
 		{{if $.FeedbackResult}}<p class="flash flash--success" role="status">Danke, die Rückmeldung wurde gespeichert.</p>{{end}}
+		{{if not .Pending}}<p class="muted">Derzeit sind keine Leistungen offen, die noch abgerechnet werden müssen.</p>{{end}}
 		<form method="post" action="/s/konto/{{$.StatementToken}}/feedback"><input type="hidden" name="status" value="confirmed"><button class="btn btn--primary" type="submit">Stand bestätigen</button></form>
 		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="/s/konto/{{$.StatementToken}}/feedback" class="form">
 			<input type="hidden" name="status" value="disputed">
-			{{with .Pending}}<label class="field"><span>Betroffene Position (optional)</span><select class="select" name="line"><option value="">Gesamter Stand</option>{{range $i, $line := .Lines}}<option value="{{$i}}:{{$line.FeedbackKey}}">{{date $line.Date}} · {{$line.Label}} · {{money $line.Cost}}</option>{{end}}</select></label>{{end}}
+			{{with .Pending}}<label class="field"><span>Betroffene Position (optional, noch nicht abgerechnete Leistungen)</span><select class="select" name="line"><option value="">Gesamter Stand</option>{{range $i, $line := .Lines}}<option value="{{$i}}:{{$line.FeedbackKey}}">{{date $line.Date}} · {{$line.Label}} · {{money $line.Cost}}</option>{{end}}</select></label>{{end}}
 			<label class="field"><span>Einwand</span><textarea class="input" name="message" rows="3" maxlength="500" required></textarea></label>
 			<button class="btn btn--ghost" type="submit">Einwand senden</button>
 		</form></details>

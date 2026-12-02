@@ -954,8 +954,11 @@
 .time-helper__clock { font-family: var(--font-mono); font-weight: 700; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 @media (max-width: 420px) { .time-helper__grid { grid-template-columns: 1fr 1fr; } }
 
-/* Running statement link: public page and the operator's feedback list. */
-.statement-share__name { font-size: clamp(1.35rem, 4vw, 1.8rem); }
+/* Running statement link. The public page is one document, so its notice,
+   actions and feedback share the Beleg card's column instead of the wider
+   desktop main column. Then the operator's feedback list. */
+.beleg-page--public { width: 100%; max-width: var(--maxw); margin-inline: auto; }
+@media print { .beleg-page--public { max-width: none; } }
 .statement-feedback { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
 .statement-feedback li { border-top: 1px solid var(--border); padding-top: .5rem; overflow-wrap: anywhere; }
 
