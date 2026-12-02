@@ -58,7 +58,8 @@ rollback point.
 3. Restore with the Treckrr offline CLI against the **new** database as the app
    role, using the archive's backup key. Use a separate explicit environment
    file/project with the reviewed image; check its rendered configuration before
-   running anything. Follow README's typed-confirmation restore command. The
+   running anything. Follow the typed-confirmation restore command in the
+   [operations guide](../docs/operations.md#restore). The
    restore strips original ownership, clears session/challenge data, reconciles
    restored account credentials and applies pending migrations. Never start
    background workers against this target until validation is complete.
