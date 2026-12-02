@@ -56,7 +56,7 @@ Treckrr ships with:
 - [ ] Configure the built-in backup schedule and persistent backup directory;
       keep encryption-key escrow outside the application host and test a restore.
       For S3, use a dedicated bucket/prefix and least-privilege credentials.
-- [ ] Follow the [restore runbook](README.md) when restoring; stop other writers
+- [ ] Follow the [restore runbook](docs/operations.md#restore) when restoring; stop other writers
       and keep the maintenance gate closed until reconciliation succeeds.
 - [ ] Protect database and log access. Use separate migration/maintenance and
       runtime roles where deployed, and an independently protected audit archive
