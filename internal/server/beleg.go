@@ -529,7 +529,7 @@ func (s *Server) handleNeighborBeleg(w http.ResponseWriter, r *http.Request) {
 	if selected || r.URL.Query().Get("rechnung") == "1" {
 		invoice, err := s.requestInvoice(r, year.ID, neighbor.ID, false)
 		if err == nil {
-			s.renderInvoiceDocument(w, r, neighbor, year, invoice, "", 0)
+			s.renderInvoiceDocument(w, r, neighbor, year, invoice, invoicePublicLink{})
 			return
 		}
 		if selected || !errors.Is(err, store.ErrNotFound) {
@@ -558,13 +558,22 @@ func (s *Server) handleNeighborBeleg(w http.ResponseWriter, r *http.Request) {
 	data["MailEnabled"] = s.cfg.MailEnabled()
 	data["NeighborEmail"] = neighbor.Email
 	data["Feedback"], _ = s.store.ListBelegFeedback(r.Context(), neighbor.ID, year.ID)
-	// A freshly minted share link arrives via the one-time cookie (never a URL);
-	// read-and-clear so the raw token is shown exactly once.
-	if c, err := s.cookie(r, shareOnceCookie); err == nil && c.Value != "" && len(c.Value) <= maxBelegShareTokenLen {
-		s.setCookie(w, r, &http.Cookie{Name: shareOnceCookie, Value: "", MaxAge: -1})
-		data["ShareToken"] = c.Value
-		data["ShareURL"] = s.absoluteURL(r, "/s/portal/"+c.Value)
-		data["ShareQRAvailable"] = true
+	// A freshly minted share link arrives via the one-time cookie (never a URL)
+	// and is shown exactly once, on the page of the account it belongs to.
+	token, err := s.onceCookieToken(w, r, shareOnceCookie, func(token string) (bool, error) {
+		nID, yID, ok, err := s.store.ResolveBelegShare(r.Context(), store.HashToken(token))
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return ok && nID == neighbor.ID && yID == year.ID, err
+	})
+	if err != nil {
+		s.serverError(w, "beleg new share", err)
+		return
+	}
+	if token != "" {
+		data["ShareToken"], data["ShareURL"] = token, s.absoluteURL(r, "/s/portal/"+token)
+		data["ShareQRKey"] = shareQRKey(token)
 	}
 	// Self-service: list the Beleg's active public links (manage/revoke).
 	if view.HasInvoice {
@@ -695,16 +704,16 @@ func (s *Server) handleBelegShareCreate(w http.ResponseWriter, r *http.Request) 
 // handleBelegShareQR renders the freshly created portal link without exposing
 // the raw bearer token in this endpoint's URL or access log.
 func (s *Server) handleBelegShareQR(w http.ResponseWriter, r *http.Request) {
-	c, err := s.cookie(r, shareQRCookie)
-	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+	token, ok := s.shareQRToken(r, shareQRCookie)
+	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	if _, _, ok, err := s.store.ResolveBelegShare(r.Context(), store.HashToken(c.Value)); err != nil || !ok {
+	if _, _, ok, err := s.store.ResolveBelegShare(r.Context(), store.HashToken(token)); err != nil || !ok {
 		s.notFound(w, r)
 		return
 	}
-	png, err := qrPNG(s.absoluteURL(r, "/s/portal/"+c.Value))
+	png, err := qrPNG(s.absoluteURL(r, "/s/portal/"+token))
 	if err != nil {
 		s.serverError(w, "share qr", err)
 		return
@@ -778,7 +787,7 @@ func (s *Server) handleSharedBeleg(w http.ResponseWriter, r *http.Request) {
 	}
 	// Public output contains neither current neighbor fields nor annual data.
 	neighbor := &models.Neighbor{ID: nID, Name: invoice.Content.Recipient.Name}
-	s.renderInvoiceDocument(w, r, neighbor, year, invoice, token, shareID)
+	s.renderInvoiceDocument(w, r, neighbor, year, invoice, invoicePublicLink{Base: "/s/portal/" + token, Feedback: shareID != 0})
 }
 
 // handleBelegPDF serves the festgeschriebene Rechnung as a server-rendered PDF —

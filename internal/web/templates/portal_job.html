@@ -1,0 +1,58 @@
+{{define "content"}}
+{{with .Form}}
+<section class="stack beleg-page beleg-page--public portal">
+	<a class="backlink no-print" href="{{$.PortalBase}}">‹ Nachbarportal</a>
+	<div class="portal-head">
+		<h1>Arbeit anfragen</h1>
+		<p class="muted">Unverbindlich. {{if .Issuer}}{{.Issuer}}{{else}}Der Betrieb{{end}} meldet sich mit einem Termin; erst danach wird etwas gebucht.</p>
+	</div>
+	{{with .Error}}<p class="flash flash--error" role="alert">{{.}}</p>{{end}}
+
+	<form method="post" action="{{$.PortalBase}}/anfrage" class="stack">
+		<fieldset class="fieldset stack stack--tight portal-fieldset">
+			<legend>Was soll gemacht werden?</legend>
+			<div class="portal-choice">
+				{{$picked := index .Values "item"}}
+				{{range .Catalog.Rigs}}
+				<label class="portal-choice__item">
+					<input type="radio" name="item" value="{{.Key}}" required {{if eq .Key $picked}}checked{{end}}>
+					<span class="portal-choice__main"><strong>{{.Label}}</strong>{{with .Parts}}<small>{{.}}</small>{{end}}</span>
+					{{if .Rate.Valid}}<span class="portal-choice__rate">{{money .Rate.Decimal}}/h</span>{{end}}
+				</label>
+				{{end}}
+				<label class="portal-choice__item">
+					<input type="radio" name="item" value="other" required {{if eq $picked "other"}}checked{{end}}>
+					<span class="portal-choice__main"><strong>Sonstige Arbeit</strong><small>Bitte im Hinweis beschreiben. Der Preis wird vorher abgesprochen.</small></span>
+				</label>
+			</div>
+			<p class="muted small">Stundensätze nach dem Preisblatt {{.Catalog.Year.Year}}, ohne Gewähr. Abgerechnet wird die tatsächliche Zeit.</p>
+		</fieldset>
+
+		<fieldset class="fieldset stack stack--tight portal-fieldset">
+			<legend>Wann und wo?</legend>
+			<div class="form__grid">
+				<label class="field"><span>Frühestens</span><input class="input" type="date" name="date_from" required min="{{.MinDate}}" max="{{.MaxDate}}" value="{{index .Values "date_from"}}"></label>
+				<label class="field"><span>Spätestens (optional)</span><input class="input" type="date" name="date_to" min="{{.MinDate}}" max="{{.MaxDate}}" value="{{index .Values "date_to"}}"></label>
+			</div>
+			{{if .Fields}}
+			<label class="field"><span>Feld</span>
+				<select class="select" name="field">
+					<option value="">Anderer Ort (unten eintragen)</option>
+					{{$field := index .Values "field"}}
+					{{range .Fields}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) $field}}selected{{end}}>{{.Label}}</option>{{end}}
+				</select>
+			</label>
+			{{end}}
+			<label class="field"><span>{{if .Fields}}Anderer Ort (optional){{else}}Ort oder Feld (optional){{end}}</span><input class="input" type="text" name="place" maxlength="100" value="{{index .Values "place"}}" autocomplete="off"></label>
+			<label class="field"><span>Geschätzter Umfang in Stunden (optional)</span><input class="input" type="text" inputmode="decimal" name="hours" maxlength="8" placeholder="z. B. 3,5" value="{{index .Values "hours"}}" autocomplete="off"></label>
+		</fieldset>
+
+		<div class="card stack stack--tight">
+			<label class="field"><span>Hinweis{{if .Issuer}} für {{.Issuer}}{{end}} (optional)</span><textarea class="input" name="note" rows="3" maxlength="500">{{index .Values "note"}}</textarea></label>
+			<button class="btn btn--primary" type="submit">Anfrage senden</button>
+			<p class="muted small">Die Anfrage bucht nichts und ändert keine Daten.</p>
+		</div>
+	</form>
+</section>
+{{end}}
+{{end}}

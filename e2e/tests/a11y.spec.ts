@@ -76,6 +76,7 @@ const PAGES: Array<[string, string]> = [
   ["/gespanne?base=1", "rigs"],
   ["/bases", "assessment bases"],
   ["/recurring", "recurring bookings"],
+  ["/anfragen", "portal request inbox"],
   ["/entries/1/edit", "booking edit"],
   ["/entries/1/copy", "booking copy"],
   ["/payments/1/edit", "payment edit"],

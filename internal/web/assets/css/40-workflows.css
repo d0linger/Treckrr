@@ -1036,3 +1036,65 @@
 	.calendar__day, .calendar__day a { height: 3.2rem; min-height: 3.2rem; }
 	.calendar__sum { display: none; }
 }
+
+/* ---- Nachbarportal ------------------------------------------------------
+   Public pages of the neighbor portal and the operator's request inbox. The
+   portal reuses the Beleg hero, cards, action lists and chips; these rules
+   only add what those do not cover. No script: every control is a plain form. */
+/* The Beleg centres itself with auto margins, which shrink-wraps it inside the
+   portal's flex column; the overview hero spans the column like the cards. */
+.portal > .beleg { width: 100%; }
+/* Pages without the app shell have no .main gutter (10-base); the portal's own
+   pages bring one, so headings and forms never touch the screen edge. */
+.portal { padding: 1rem .75rem 2rem; }
+@media print { .portal { padding: 0; } }
+.portal-head { display: grid; gap: .25rem; }
+.portal-head h1 { font-size: var(--fs-xl); letter-spacing: -.02em; }
+.portal-head p { margin: 0; }
+.portal-foot { text-align: center; }
+.portal-year__head { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
+.portal-year__sum { margin-left: auto; font-family: var(--font-mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.portal-docs { list-style: none; margin: 0; padding: 0; display: grid; }
+.portal-docs li { display: flex; align-items: center; gap: .5rem .7rem; flex-wrap: wrap; padding: .6rem 0; border-top: 1px solid var(--border); }
+.portal-docs__main { display: grid; gap: .08rem; flex: 1 1 9rem; min-width: 0; }
+.portal-docs__main small { color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.portal-docs__act { display: flex; gap: .4rem; flex-wrap: wrap; }
+.portal-fieldset { background: var(--surface); padding: .9rem; min-width: 0; }
+/* One tappable row per catalog item: the whole row is the radio's label. */
+.portal-choice { display: grid; gap: .45rem; }
+.portal-choice__item { display: flex; align-items: center; gap: .7rem; min-height: var(--tap); padding: .55rem .7rem;
+	border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
+.portal-choice__item:has(input:checked) { border-color: var(--primary); background: var(--primary-tint); }
+.portal-choice__item:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.portal-choice__item input { flex: 0 0 auto; width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--primary); }
+.portal-choice__main { display: grid; gap: .08rem; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.portal-choice__main small { color: var(--muted); font-size: var(--fs-xs); }
+.portal-choice__rate { flex: 0 0 auto; font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.portal-req { scroll-margin-top: 6rem; }
+.portal-req__head { display: flex; align-items: center; justify-content: space-between; gap: .5rem .8rem; flex-wrap: wrap; }
+.portal-req__head h2, .portal-req__head h3 { font-size: var(--fs-md); min-width: 0; overflow-wrap: anywhere; }
+.portal-facts { display: grid; margin: 0; border-top: 1px solid var(--border); }
+.portal-facts > div { display: grid; grid-template-columns: minmax(5.5rem, 8rem) minmax(0, 1fr); gap: .8rem; padding: .4rem 0; border-bottom: 1px solid var(--border); }
+.portal-facts dt { color: var(--muted); font-size: var(--fs-sm); }
+.portal-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.portal-facts__pre { white-space: pre-line; }
+/* Phone: label above value, so an e-mail address keeps the full line. */
+@media (max-width: 420px) { .portal-facts > div { grid-template-columns: minmax(0, 1fr); gap: .05rem; } }
+.portal-req__quote, .portal-req__answer { display: grid; gap: .15rem; margin: 0; padding: .55rem .7rem; border-radius: var(--radius-sm); overflow-wrap: anywhere; white-space: pre-line; }
+.portal-req__quote { background: var(--surface-2); }
+.portal-req__answer { background: var(--primary-tint); }
+.portal-req__reply, .portal-req__actions { display: grid; gap: .6rem; }
+.portal-req__actions > .btn, .portal-req__reply .btn { justify-self: start; }
+.portal-req__actions form, .portal-req__reply form { margin: 0; }
+.portal-req__actions .disclosure > summary, .portal-req__reply .disclosure > summary { justify-content: flex-start; min-height: var(--tap); color: var(--primary); }
+.portal-diff { display: grid; gap: .5rem; }
+.portal-diff__row { align-items: flex-start; padding: .55rem .7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.portal-diff__row > span { display: grid; gap: .1rem; min-width: 0; overflow-wrap: anywhere; }
+.portal-diff__row small { color: var(--muted); font-size: var(--fs-sm); }
+.portal-filter { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.portal-filter a { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; min-height: var(--tap); padding: .25rem .7rem;
+	border-radius: 5px; color: var(--muted); font: 700 var(--fs-sm)/1.15 var(--font-mono); text-decoration: none; white-space: nowrap; }
+.portal-filter a:hover { color: var(--text); }
+.portal-filter a[aria-current="page"] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line-strong); }
+.drawer__count { margin-left: auto; min-width: 1.35rem; padding: .05rem .4rem; border-radius: 999px; background: var(--signal); color: var(--on-signal);
+	font: 700 var(--fs-xs)/1.4 var(--font-mono); text-align: center; }

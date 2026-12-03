@@ -309,7 +309,7 @@
 						<button type="button" class="btn btn--ghost btn--sm" data-copy-src-btn>Kopieren</button>
 					</div>
 					<p class="sharemenu__once">Link jetzt kopieren — er wird aus Sicherheitsgründen nur einmal angezeigt.</p>
-					{{if .ShareQRAvailable}}<div class="qrwrap"><img class="qr" src="/beleg/share-qr.png" alt="QR-Code zum freigegebenen Nachbarportal" width="180" height="180"><a class="btn btn--ghost btn--sm" href="/beleg/share-qr.png?download=1" download>QR als PNG</a></div>{{end}}
+					{{if .ShareQRKey}}<div class="qrwrap"><img class="qr" src="/beleg/share-qr.png?link={{.ShareQRKey}}" alt="QR-Code zum freigegebenen Nachbarportal" width="180" height="180"><a class="btn btn--ghost btn--sm" href="/beleg/share-qr.png?link={{.ShareQRKey}}&amp;download=1" download>QR als PNG</a></div>{{end}}
 					{{end}}
 					{{range .Shares}}
 					<div class="sharemenu__item">

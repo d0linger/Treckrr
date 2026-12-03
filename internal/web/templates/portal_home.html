@@ -1,0 +1,76 @@
+{{define "content"}}
+{{with .Portal}}
+<section class="stack beleg-page beleg-page--public portal">
+	{{/* The portal overview shows only this neighbor's own figures. Every block
+	     links into a page that already exists for the single-purpose links: the
+	     running statement of a year and the frozen invoice. */}}
+	<div class="beleg">
+		<div class="beleg__hero">
+			<div class="beleg__hero-top">
+				<h1 class="beleg__who">{{.Recipient}}</h1>
+				<span class="beleg__yr">Nachbarportal</span>
+			</div>
+			<div class="beleg__hl">{{if .Remaining.IsNegative}}Guthaben{{else if .Remaining.IsZero}}Ausgeglichen{{else}}Offener Stand{{end}}</div>
+			<div class="beleg__hv">{{if .Remaining.IsNegative}}{{money .CreditAmount}}{{else}}{{money .Remaining}}{{end}}</div>
+			<div class="beleg__hb">
+				<span>Bezahlt {{money .Paid}}</span>
+				<span>Stand {{date .AsOf}}</span>
+				{{if .Issuer}}<span>{{.Issuer}}</span>{{end}}
+			</div>
+		</div>
+	</div>
+
+	{{if .AwaitingMe}}<p class="flash flash--info" role="status">{{if .Issuer}}{{.Issuer}}{{else}}Der Betrieb{{end}} wartet auf {{if eq .AwaitingMe 1}}eine Antwort{{else}}{{.AwaitingMe}} Antworten{{end}} von Ihnen. <a class="link" href="{{$.PortalBase}}/anfragen">Anfragen ansehen</a></p>{{end}}
+
+	{{range .Years}}
+	<section class="card stack stack--tight portal-year" aria-labelledby="portal-year-{{.ID}}">
+		<div class="portal-year__head">
+			<h2 id="portal-year-{{.ID}}">{{.Year}}</h2>
+			{{if .Completed}}<span class="chip2 chip2--void">abgeschlossen</span>{{else}}<span class="chip2 chip2--prog">läuft</span>{{end}}
+			<b class="portal-year__sum">{{if .Remaining.IsNegative}}Guthaben {{money .CreditAmount}}{{else if .Remaining.IsZero}}ausgeglichen{{else}}offen {{money .Remaining}}{{end}}</b>
+		</div>
+		<div class="action-list">
+			<a href="{{$.PortalBase}}/jahr/{{.ID}}"><span><strong>{{if .Completed}}Jahresstand{{else}}Zwischenstand{{end}} {{.Year}}</strong><small>{{with .Pending}}Noch nicht abgerechnet: {{money .Net}}{{if .ShowVAT}} netto{{end}} · kann sich bis zur Rechnung ändern{{else}}Alle Leistungen, Verrechnung und Zahlungen{{end}}</small></span><span aria-hidden="true">›</span></a>
+		</div>
+		{{if .Invoices}}
+		<ul class="portal-docs" aria-label="Rechnungen {{.Year}}">
+			{{range .Invoices}}
+			<li>
+				<span class="portal-docs__main"><strong>Rechnung {{.Number}}</strong><small>{{date .IssuedOn}}{{if .Viewable}} · {{money .Gross}}{{end}}</small></span>
+				{{if .Remaining.IsPositive}}<span class="chip2 chip2--owe">offen {{money .Remaining}}</span>{{else}}<span class="chip2 chip2--paid">bezahlt</span>{{end}}
+				{{if .Viewable}}<span class="portal-docs__act"><a class="btn btn--ghost btn--sm" href="{{$.PortalBase}}/rechnung/{{.ID}}">Ansehen{{if .Remaining.IsPositive}} &amp; bezahlen{{end}}</a><a class="btn btn--ghost btn--sm" href="{{$.PortalBase}}/rechnung/{{.ID}}/invoice.pdf">PDF</a></span>{{end}}
+			</li>
+			{{end}}
+		</ul>
+		{{end}}
+	</section>
+	{{else}}
+	<div class="card empty"><span class="empty__title">Noch keine Leistungen</span><span class="empty__sub">Sobald etwas gebucht ist, erscheint es hier.</span></div>
+	{{end}}
+
+	{{if or .Permissions.Any .HasRequests}}
+	<section class="card stack stack--tight" aria-labelledby="portal-requests-h">
+		<h2 id="portal-requests-h">Anfragen{{if .Issuer}} an {{.Issuer}}{{end}}</h2>
+		<div class="action-list">
+			{{if and .Permissions.Jobs .RequestYear}}<a href="{{$.PortalBase}}/anfrage"><span><strong>Arbeit anfragen</strong><small>Gespann, Zeitraum und Feld. Unverbindlich.</small></span><span aria-hidden="true">›</span></a>{{end}}
+			{{if and .Permissions.Usage .RequestYear}}<a href="{{$.PortalBase}}/meldung"><span><strong>Maschinennutzung melden</strong><small>Für Maschinen, die Sie selbst gefahren haben</small></span><span aria-hidden="true">›</span></a>{{end}}
+			<a href="{{$.PortalBase}}/anfragen"><span><strong>Meine Anfragen</strong><small>{{if eq .AwaitingMe 1}}1 wartet auf Ihre Antwort{{else if .AwaitingMe}}{{.AwaitingMe}} warten auf Ihre Antwort{{else if .Undecided}}{{.Undecided}} in Bearbeitung{{else if .HasRequests}}Verlauf und Antworten{{else}}Noch keine Anfragen{{end}}</small></span><span aria-hidden="true">›</span></a>
+			{{if .Permissions.Contact}}<a href="{{$.PortalBase}}/anfragen#kontakt"><span><strong>Kontaktdaten ändern</strong><small>Neue E-Mail-Adresse oder Anschrift vorschlagen</small></span><span aria-hidden="true">›</span></a>{{end}}
+		</div>
+		<p class="muted small">Eine Anfrage bucht nichts und ändert keine Daten. {{if .Issuer}}{{.Issuer}}{{else}}Der Betrieb{{end}} prüft jede Anfrage und meldet sich hier.</p>
+	</section>
+	{{end}}
+
+	{{if .PriceSheetID}}
+	<section class="card stack stack--tight" aria-labelledby="portal-docs-h">
+		<h2 id="portal-docs-h">Unterlagen</h2>
+		<div class="action-list">
+			<a href="{{$.PortalBase}}/jahr/{{.PriceSheetID}}/preisblatt.pdf"><span><strong>Preisblatt{{with .RequestYear}} {{.Year}}{{end}}</strong><small>Alle Stundensätze als PDF</small></span><span aria-hidden="true">›</span></a>
+		</div>
+	</section>
+	{{end}}
+
+	<p class="muted small portal-foot">Persönlicher Zugang für {{.Recipient}}, gültig bis {{date .ExpiresAt}}. Bitte den Link nicht weitergeben: wer ihn hat, sieht diese Seite. {{if .Issuer}}{{.Issuer}}{{else}}Der Betrieb{{end}} kann ihn jederzeit widerrufen. Daten anderer Nachbarn werden hier nie angezeigt.</p>
+</section>
+{{end}}
+{{end}}

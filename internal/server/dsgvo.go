@@ -27,6 +27,7 @@ type dsgvoExport struct {
 	BillingYears       []dsgvoYear                     `json:"billing_years"`
 	Recurring          []store.NeighborRecurringExport `json:"recurring_rules"`
 	Mail               []store.NeighborMailExport      `json:"mail_outbox"`
+	Portal             *dsgvoPortal                    `json:"neighbor_portal,omitempty"`
 	AdditionalDelivery []string                        `json:"additional_delivery_required"`
 }
 
@@ -62,7 +63,9 @@ type dsgvoYear struct {
 	// Running statement links and what the neighbor answered through them.
 	StatementLinks    []dsgvoShare             `json:"statement_links,omitempty"`
 	StatementFeedback []dsgvoStatementFeedback `json:"statement_feedback,omitempty"`
-	Installments      []dsgvoInstallment       `json:"installments,omitempty"`
+	// What the neighbor answered to an issued invoice through a public link.
+	InvoiceFeedback []dsgvoInvoiceFeedback `json:"invoice_feedback,omitempty"`
+	Installments    []dsgvoInstallment     `json:"installments,omitempty"`
 	// The dunning history is personal data too — arguably the most sensitive
 	// record held about a neighbor: which Mahnstufe went out when, through which
 	// channel, with what fee. An Auskunft omitting it is incomplete.
@@ -138,6 +141,14 @@ type dsgvoStatementFeedback struct {
 	Line       string           `json:"line,omitempty"`
 	LineAmount *decimal.Decimal `json:"line_amount,omitempty"`
 	Message    string           `json:"message,omitempty"`
+}
+
+type dsgvoInvoiceFeedback struct {
+	InvoiceID    int64     `json:"invoice_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	Status       string    `json:"status"`
+	LinePosition *int      `json:"line_position,omitempty"`
+	Message      string    `json:"message,omitempty"`
 }
 
 type dsgvoInstallment struct {
@@ -269,6 +280,11 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	// The portal belongs to the person, not to a billing year.
+	if out.Portal, err = s.dsgvoPortalExport(r.Context(), n.ID); err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
 	for _, y := range years {
 		entries, err := s.store.ListEntries(r.Context(), n.ID, y.ID)
 		if err != nil {
@@ -330,6 +346,11 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
+		invoiceFeedback, err := s.store.ListBelegFeedback(r.Context(), n.ID, y.ID)
+		if err != nil {
+			s.serverError(w, r.URL.Path, err)
+			return
+		}
 		dunning, err := s.store.ListDunningNotices(r.Context(), y.ID, n.ID)
 		if err != nil {
 			s.serverError(w, r.URL.Path, err)
@@ -342,7 +363,7 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 		}
 		if len(entries) == 0 && len(invoices) == 0 && len(payments) == 0 && len(paymentImports) == 0 && len(ledger) == 0 &&
 			len(photos) == 0 && len(sends) == 0 && len(shares) == 0 && len(plans) == 0 && len(dunning) == 0 &&
-			len(statementLinks) == 0 && len(statementFeedback) == 0 && len(signatures) == 0 {
+			len(statementLinks) == 0 && len(statementFeedback) == 0 && len(invoiceFeedback) == 0 && len(signatures) == 0 {
 			continue // a year with no data for this person adds nothing.
 		}
 		dy := dsgvoYear{Year: y.Year, PaymentImports: paymentImports, InvoiceSources: sources}
@@ -396,6 +417,11 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 				item.LineAmount = &amount
 			}
 			dy.StatementFeedback = append(dy.StatementFeedback, item)
+		}
+		for _, f := range invoiceFeedback {
+			dy.InvoiceFeedback = append(dy.InvoiceFeedback, dsgvoInvoiceFeedback{
+				InvoiceID: f.InvoiceID, CreatedAt: f.CreatedAt, Status: f.Status, LinePosition: f.LinePosition, Message: f.Message,
+			})
 		}
 		for _, sig := range signatures {
 			dy.Signatures = append(dy.Signatures, dsgvoSignature{

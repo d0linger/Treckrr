@@ -1,0 +1,79 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/d0linger/treckrr/internal/models"
+)
+
+// PortalAccountInvoice is an active invoice with what is still open on it.
+type PortalAccountInvoice struct {
+	models.Invoice
+	Remaining decimal.Decimal
+}
+
+// PortalAccountYear is one billing year of a neighbor as the portal overview
+// states it. Remaining is the payable balance that settling and carrying
+// forward use.
+type PortalAccountYear struct {
+	NeighborYearHistoryRow
+	Invoices []PortalAccountInvoice // oldest first
+}
+
+// ReadPortalAccount reads what the portal overview says about a neighbor's
+// money in one snapshot: every year with its net, paid and open amount, and
+// every active invoice with its open rest. A payment booked or an invoice
+// issued while the page loads is in all of these figures or in none of them.
+// It changes nothing.
+func (s *Store) ReadPortalAccount(ctx context.Context, neighborID int64) ([]PortalAccountYear, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("portal account: begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // read-only; no-op after Commit
+	rows, err := neighborYearHistory(ctx, tx, neighborID)
+	if err != nil {
+		return nil, fmt.Errorf("portal account: years: %w", err)
+	}
+	years := make([]PortalAccountYear, 0, len(rows))
+	for _, row := range rows {
+		year := PortalAccountYear{NeighborYearHistoryRow: row}
+		if year.Remaining, err = remainingLocked(ctx, tx, row.YearID, neighborID); err != nil {
+			return nil, fmt.Errorf("portal account: balance of year %d: %w", row.YearID, err)
+		}
+		year.Paid, year.Credit = models.BalanceState(year.Remaining)
+		invoices, err := activeInvoices(ctx, tx, row.YearID, neighborID)
+		if err != nil {
+			return nil, fmt.Errorf("portal account: invoices of year %d: %w", row.YearID, err)
+		}
+		if len(invoices) > 0 {
+			accounts, err := invoiceAllocationsTx(ctx, tx, row.YearID, neighborID)
+			if err != nil {
+				return nil, fmt.Errorf("portal account: %w", err)
+			}
+			open := make(map[int64]decimal.Decimal, len(invoices))
+			for _, allocation := range accounts[accountKey{yearID: row.YearID, neighborID: neighborID}].Invoices {
+				open[allocation.InvoiceID] = allocation.Remaining
+			}
+			year.Invoices = make([]PortalAccountInvoice, 0, len(invoices))
+			for _, invoice := range invoices {
+				rest, known := open[invoice.ID]
+				if !known {
+					// Both lists come from the same snapshot; a silent zero
+					// would show an unpaid invoice as paid.
+					return nil, fmt.Errorf("portal account: invoice %d has no allocation", invoice.ID)
+				}
+				year.Invoices = append(year.Invoices, PortalAccountInvoice{Invoice: invoice, Remaining: rest})
+			}
+		}
+		years = append(years, year)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("portal account: finish: %w", err)
+	}
+	return years, nil
+}

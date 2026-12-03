@@ -1,0 +1,54 @@
+{{define "content"}}
+{{with .Form}}
+<section class="stack beleg-page beleg-page--public portal">
+	<a class="backlink no-print" href="{{$.PortalBase}}">‹ Nachbarportal</a>
+	<div class="portal-head">
+		<h1>Maschinennutzung melden</h1>
+		<p class="muted">Für Maschinen{{if .Issuer}} von {{.Issuer}}{{end}}, die Sie selbst gefahren haben. Gebucht wird erst, wenn die Meldung geprüft ist.</p>
+	</div>
+	{{with .Error}}<p class="flash flash--error" role="alert">{{.}}</p>{{end}}
+
+	<form method="post" action="{{$.PortalBase}}/meldung" class="stack">
+		<fieldset class="fieldset stack stack--tight portal-fieldset">
+			<legend>Maschine und Tag</legend>
+			{{$picked := index .Values "item"}}
+			<label class="field"><span>Maschine</span>
+				<select class="select" name="item" required>
+					<option value="">Bitte wählen</option>
+					{{with .Catalog.Rigs}}<optgroup label="Gespanne">{{range .}}<option value="{{.Key}}" {{if eq .Key $picked}}selected{{end}}>{{.Label}}{{if .Rate.Valid}} · {{money .Rate.Decimal}}/h{{end}}</option>{{end}}</optgroup>{{end}}
+					{{with .Catalog.Tractors}}<optgroup label="Traktoren">{{range .}}<option value="{{.Key}}" {{if eq .Key $picked}}selected{{end}}>{{.Label}}</option>{{end}}</optgroup>{{end}}
+					{{with .Catalog.Machines}}<optgroup label="Maschinen">{{range .}}<option value="{{.Key}}" {{if eq .Key $picked}}selected{{end}}>{{.Label}}{{if .Rate.Valid}} · {{money .Rate.Decimal}}/h{{end}}</option>{{end}}</optgroup>{{end}}
+				</select>
+			</label>
+			<label class="field"><span>Tag der Nutzung</span><input class="input" type="date" name="date" required min="{{.MinDate}}" max="{{.MaxDate}}" value="{{index .Values "date"}}"></label>
+			{{if .Fields}}
+			<label class="field"><span>Feld</span>
+				<select class="select" name="field">
+					<option value="">Anderer Ort (unten eintragen)</option>
+					{{$field := index .Values "field"}}
+					{{range .Fields}}<option value="{{.ID}}" {{if eq (printf "%d" .ID) $field}}selected{{end}}>{{.Label}}</option>{{end}}
+				</select>
+			</label>
+			{{end}}
+			<label class="field"><span>{{if .Fields}}Anderer Ort (optional){{else}}Ort oder Feld (optional){{end}}</span><input class="input" type="text" name="place" maxlength="100" value="{{index .Values "place"}}" autocomplete="off"></label>
+		</fieldset>
+
+		<fieldset class="fieldset stack stack--tight portal-fieldset">
+			<legend>Wie lange?</legend>
+			<p class="muted small">Entweder die beiden Stände des Betriebsstundenzählers am Traktor oder die gefahrenen Stunden eintragen. Mit beiden Ständen wird die Differenz gemeldet.</p>
+			<div class="form__grid">
+				<label class="field"><span>Zähler: Anfangsstand</span><input class="input" type="text" inputmode="decimal" name="meter_start" maxlength="12" placeholder="z. B. 1284,5" value="{{index .Values "meter_start"}}" autocomplete="off"></label>
+				<label class="field"><span>Zähler: Endstand</span><input class="input" type="text" inputmode="decimal" name="meter_end" maxlength="12" placeholder="z. B. 1288,0" value="{{index .Values "meter_end"}}" autocomplete="off"></label>
+			</div>
+			<label class="field"><span>Gefahrene Stunden (ohne Zähler)</span><input class="input" type="text" inputmode="decimal" name="hours" maxlength="8" placeholder="z. B. 3,5" value="{{index .Values "hours"}}" autocomplete="off"></label>
+		</fieldset>
+
+		<div class="card stack stack--tight">
+			<label class="field"><span>Hinweis{{if .Issuer}} für {{.Issuer}}{{end}} (optional)</span><textarea class="input" name="note" rows="3" maxlength="500">{{index .Values "note"}}</textarea></label>
+			<button class="btn btn--primary" type="submit">Zur Prüfung senden</button>
+			<p class="muted small">Die Meldung bucht nichts. Nach der Prüfung erscheint die Leistung in Ihrem Zwischenstand; bei Rückfragen steht die Frage unter „Meine Anfragen“.</p>
+		</div>
+	</form>
+</section>
+{{end}}
+{{end}}

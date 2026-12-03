@@ -157,3 +157,23 @@
 
 {{/* "help-link" is a small "?" that opens the glossary entry with this ID. */}}
 {{define "help-link"}}<a class="help-link no-print" href="/hilfe#{{.}}" title="Begriff erklärt" aria-label="Begriff erklärt">?</a>{{end}}
+
+{{/* "portal-request-facts" lists what a neighbor sent through the portal: the
+     item, period, place and extent of a job or usage request, or the proposed
+     contact data. Shared by the neighbor's own list and the operator's inbox. */}}
+{{define "portal-request-facts"}}
+<dl class="portal-facts">
+	{{if eq .Kind "contact"}}
+	{{/* A closed request names per field what was taken over: the operator may
+	     have applied only one of the two. */}}
+	{{with .NewEmail}}<div><dt>Neue E-Mail</dt><dd>{{.}}{{if $.PartlyApplied}} <span class="muted">· {{if $.Applied "email"}}übernommen{{else}}nicht übernommen{{end}}</span>{{end}}</dd></div>{{end}}
+	{{with .NewAddress}}<div><dt>Neue Anschrift</dt><dd><span class="portal-facts__pre">{{.}}</span>{{if $.PartlyApplied}} <span class="muted">· {{if $.Applied "address"}}übernommen{{else}}nicht übernommen{{end}}</span>{{end}}</dd></div>{{end}}
+	{{else}}
+	<div><dt>{{if .GespannID}}Gespann{{else if .TractorID}}Traktor{{else if .MachineID}}Maschine{{else}}Arbeit{{end}}</dt><dd>{{.ItemLabel}}{{if .Rate.Valid}} <span class="muted">· {{money .Rate.Decimal}}/h</span>{{end}}</dd></div>
+	{{if .DateFrom}}<div><dt>{{if eq .Kind "usage"}}Tag{{else}}Zeitraum{{end}}</dt><dd>{{if eq .Kind "usage"}}{{pdate .DateFrom}}{{else}}ab {{pdate .DateFrom}}{{with .DateTo}} bis {{pdate .}}{{end}}{{end}}</dd></div>{{end}}
+	{{with .FieldLabel}}<div><dt>Feld / Ort</dt><dd>{{.}}</dd></div>{{end}}
+	{{if .HasMeter}}<div><dt>Zähler</dt><dd>{{num .MeterStart.Decimal}} → {{num .MeterEnd.Decimal}} = {{num .MeterHours}} h</dd></div>{{end}}
+	{{if .Hours.Valid}}<div><dt>{{if eq .Kind "usage"}}Gemeldet{{else}}Umfang{{end}}</dt><dd>{{if eq .Kind "job"}}ca. {{end}}{{num .Hours.Decimal}} h{{with .Estimate}}{{if .Valid}} <span class="muted">· Richtwert {{money .Decimal}}</span>{{end}}{{end}}</dd></div>{{end}}
+	{{end}}
+</dl>
+{{end}}

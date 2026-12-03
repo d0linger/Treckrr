@@ -7,6 +7,7 @@
 	<input type="hidden" name="booking_form_version" value="{{or .BookingFormVersion "3"}}">
 	<input type="hidden" name="year_id" value="{{.Year.ID}}">
 	<input type="hidden" name="neighbor_id" value="{{.Neighbor.ID}}">
+	{{with .PortalRequest}}<input type="hidden" name="portal_request" value="{{.ID}}">{{end}}
 	{{if and (not .BookingEdit) (not .BookingCopy)}}
 	<input type="hidden" name="continue_booking" value="0">
 	<div class="flash flash--info" data-booking-draft-offer hidden>

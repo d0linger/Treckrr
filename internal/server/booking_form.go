@@ -434,6 +434,11 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 		s.unifiedBookingError(w, r, err)
 		return
 	}
+	// A booking prepared from a portal request closes that request. Only own
+	// work is linked: a counterclaim is not what the neighbor asked for.
+	if draft.Entry != nil && result.MainID > 0 {
+		s.closePortalRequestWithBooking(r, draft.Entry.NeighborID, result.MainID)
+	}
 	if r.Header.Get("X-Offline-Replay") == "1" {
 		w.WriteHeader(http.StatusNoContent)
 		return

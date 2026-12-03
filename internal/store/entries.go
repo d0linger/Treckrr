@@ -81,6 +81,38 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// Before any row lock: a notification refresh that already read the name
+	// finishes first, and what it wrote is deleted below.
+	if err := lockNeighborNotifications(ctx, tx); err != nil {
+		return err
+	}
+	// The lock that creating a link takes (lockPersonalDataNeighbor): from
+	// here on no new link appears. It does not block what a submission through
+	// an existing link inserts.
+	var found bool
+	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM neighbors WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	// The public links go before the neighbor is renamed. A submission holds
+	// its link's row lock until it commits, and what it inserts references
+	// the neighbor. Deleting the links here waits for a submission in flight
+	// while it can still finish, and refuses every later one; the deletes
+	// below then see everything that was written. Renaming first locks the
+	// neighbor's key, and the erasure and the submission would wait for each
+	// other until the database aborts one of them.
+	for _, q := range []string{
+		`DELETE FROM beleg_shares WHERE neighbor_id = $1`,
+		`DELETE FROM statement_shares WHERE neighbor_id = $1`,
+		`DELETE FROM neighbor_portal_shares WHERE neighbor_id = $1`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE neighbors
 		    SET name = 'anonymisiert #' || id,
@@ -126,11 +158,16 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			`UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
 			 WHERE neighbor_id = $1 AND (reference <> '' OR payer_name <> '' OR payer_iban <> '')`,
 			`DELETE FROM mail_outbox WHERE neighbor_id = $1`,
-			`DELETE FROM beleg_shares WHERE neighbor_id = $1`,
+			// What came in through the links deleted above. Portal requests
+			// hold the person's own words and proposed contact data.
 			`DELETE FROM beleg_share_events WHERE neighbor_id = $1`,
 			`DELETE FROM beleg_feedback WHERE neighbor_id = $1`,
-			`DELETE FROM statement_shares WHERE neighbor_id = $1`,
 			`DELETE FROM statement_feedback WHERE neighbor_id = $1`,
+			`DELETE FROM neighbor_portal_requests WHERE neighbor_id = $1`,
+			`DELETE FROM neighbor_portal_events WHERE neighbor_id = $1`,
+			// Notifications repeat the name next to an overdue payment, a
+			// blocked series, an objection or a portal request.
+			`DELETE FROM notifications WHERE neighbor_id = $1`,
 			// Ratenplan notes are operator-typed free text about the person
 			// ("zahlt monatlich, Sohn holt das Geld") — the same class as the
 			// booking notes above.
@@ -143,6 +180,16 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			if _, err := tx.ExecContext(ctx, q, id); err != nil {
 				return err
 			}
+		}
+		// Notifications from before they were linked to a neighbor that the
+		// upgrade could not link, because the series, request or neighbor
+		// they named was gone by then. Nothing tells whom such a text names,
+		// so every erasure removes them: repeating an earlier erasure reaches
+		// its leftovers this way. They pointed at something that no longer
+		// exists, and a new one always carries the link.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notifications
+			WHERE neighbor_id IS NULL AND kind = ANY($1)`, neighborNotificationKinds); err != nil {
+			return err
 		}
 		return tx.Commit()
 	}

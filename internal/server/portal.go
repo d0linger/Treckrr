@@ -3,9 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -18,6 +16,59 @@ func feedbackResult(r *http.Request) string {
 	default:
 		return ""
 	}
+}
+
+// lookupFailed answers a failed store lookup by its cause and reports whether
+// there was one: a row that does not exist is a 404, anything else is logged
+// and answered as a server error. A database fault must not look like a
+// missing page.
+func (s *Server) lookupFailed(w http.ResponseWriter, r *http.Request, what string, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+	default:
+		s.serverError(w, what, err)
+	}
+	return true
+}
+
+// shareQRKey names a freshly created link in the URL of its QR image without
+// revealing it: a prefix of the token's hash.
+func shareQRKey(token string) string { return store.HashToken(token)[:16] }
+
+// shareQRToken returns the link held by a QR cookie, but only to the page
+// that displays this link: the image URL has to name it. A link created in
+// another tab replaces the cookie and must not be drawn beside this page's
+// URL, where it would hand one neighbor's access to another.
+func (s *Server) shareQRToken(r *http.Request, cookie string) (string, bool) {
+	c, err := s.cookie(r, cookie)
+	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+		return "", false
+	}
+	if r.URL.Query().Get("link") != shareQRKey(c.Value) {
+		return "", false
+	}
+	return c.Value, true
+}
+
+// onceCookieToken returns the raw token of a show-once cookie when owns
+// confirms that it belongs to the page being rendered, and only then clears
+// the cookie. Another account's page that happens to load first must not
+// swallow a link that was just created; an unclaimed cookie expires on its own
+// within a minute.
+func (s *Server) onceCookieToken(w http.ResponseWriter, r *http.Request, name string, owns func(token string) (bool, error)) (string, error) {
+	c, err := s.cookie(r, name)
+	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+		return "", nil
+	}
+	ok, err := owns(c.Value)
+	if err != nil || !ok {
+		return "", err
+	}
+	s.setCookie(w, r, &http.Cookie{Name: name, Value: "", MaxAge: -1})
+	return c.Value, nil
 }
 
 // resolvePortalShare applies the same bounded, rate-limited token resolution to
@@ -98,27 +149,8 @@ func (s *Server) handlePortalFeedback(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		s.badRequest(w, "Die Rückmeldung konnte nicht verarbeitet werden.")
-		return
-	}
-	status := r.FormValue("status")
-	if status != "confirmed" && status != "disputed" {
-		s.badRequest(w, "Ungültige Rückmeldung.")
-		return
-	}
-	message := strings.TrimSpace(r.FormValue("message"))
-	if utf8.RuneCountInString(message) > maxNoteLen {
-		s.badRequest(w, "Die Nachricht ist zu lang.")
-		return
-	}
-	if status == "disputed" && message == "" {
-		s.badRequest(w, "Bitte den Einwand kurz beschreiben.")
-		return
-	}
-	rawLine := strings.TrimSpace(r.FormValue("line"))
-	if utf8.RuneCountInString(rawLine) > maxNameLen {
-		s.badRequest(w, "Ungültige Rechnungsposition.")
+	feedback, ok := s.invoiceFeedbackFromForm(w, r)
+	if !ok {
 		return
 	}
 	iv, err := s.store.GetInvoiceDocument(r.Context(), invoiceID)
@@ -126,34 +158,16 @@ func (s *Server) handlePortalFeedback(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	var linePosition *int
-	if rawLine != "" {
-		idx, err := strconv.Atoi(rawLine)
-		if err != nil || idx < 0 || idx >= len(iv.Content.Lines) {
-			s.badRequest(w, "Ungültige Rechnungsposition.")
-			return
-		}
-		position := idx + 1
-		linePosition = &position
-	}
-	if status == "confirmed" {
-		message, linePosition = "", nil
+	position, ok := feedback.linePosition(w, s, iv)
+	if !ok {
+		return
 	}
 	err = s.store.CreateBelegFeedback(r.Context(), shareID, iv.ID, neighborID, yearID,
-		iv.Content.Hash, status, linePosition, message)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		s.notFound(w, r)
-		return
-	case errors.Is(err, store.ErrFeedbackLimit):
-		writeErrorPage(w, http.StatusTooManyRequests, "Zu viele Rückmeldungen",
-			"Über diesen Link wurden heute bereits viele Rückmeldungen gesendet. Bitte morgen erneut versuchen.")
-		return
-	case err != nil:
-		s.serverError(w, "portal feedback", err)
+		iv.Content.Hash, feedback.Status, position, feedback.Message)
+	if !s.feedbackStored(w, r, "portal feedback", err) {
 		return
 	}
-	redirect(w, r, "/s/portal/"+token+"?feedback="+status)
+	redirect(w, r, "/s/portal/"+token+"?feedback="+feedback.Status)
 }
 
 func (s *Server) handleSharedInvoiceEpcQR(w http.ResponseWriter, r *http.Request) {
