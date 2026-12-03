@@ -1,0 +1,102 @@
+{{define "content"}}
+<section class="stack">
+	{{template "readonly-notice" .}}
+	<div class="pagehead">
+		<a class="backbtn" href="/" aria-label="Zurück zur Übersicht">{{template "ic-back"}}</a>
+		<div>
+			<h2 class="pagehead__t">Anfragen aus dem Nachbarportal</h2>
+			<p class="muted small">Nichts davon ist gebucht oder übernommen. Du entscheidest, was daraus wird. {{template "help-link" "nachbarportal"}}</p>
+		</div>
+	</div>
+
+	<nav class="portal-filter" aria-label="Anfragen filtern">
+		<a href="/anfragen" {{if and (not .Filter.Closed) (not .Filter.Kind)}}aria-current="page"{{end}}>Offen · {{.Counts.Undecided}}</a>
+		<a href="/anfragen?art=job" {{if and (not .Filter.Closed) (eq .Filter.Kind "job")}}aria-current="page"{{end}}>Arbeit · {{.Counts.Job}}</a>
+		<a href="/anfragen?art=usage" {{if and (not .Filter.Closed) (eq .Filter.Kind "usage")}}aria-current="page"{{end}}>Nutzung · {{.Counts.Usage}}</a>
+		<a href="/anfragen?art=contact" {{if and (not .Filter.Closed) (eq .Filter.Kind "contact")}}aria-current="page"{{end}}>Kontaktdaten · {{.Counts.Contact}}</a>
+		<a href="/anfragen?ansicht=erledigt" {{if .Filter.Closed}}aria-current="page"{{end}}>Erledigt</a>
+	</nav>
+
+	{{range .Requests}}
+	<article class="card stack stack--tight portal-req" id="anfrage-{{.ID}}">
+		<header class="portal-req__head">
+			<h3>{{if eq .Kind "job"}}Arbeit angefragt{{else if eq .Kind "usage"}}Nutzung gemeldet{{else}}Kontaktdaten{{end}} · <a class="link" href="{{.NeighborURL}}">{{.NeighborName}}</a> <span class="muted small">{{.CreatedAt.Format "02.01.2006 15:04"}}</span></h3>
+			{{if eq .Status "open"}}<span class="chip2 chip2--owe">wartet auf dich</span>
+			{{else if eq .Status "proposed"}}<span class="chip2 chip2--prog">Termin vorgeschlagen</span>
+			{{else if eq .Status "question"}}<span class="chip2 chip2--prog">Rückfrage gestellt</span>
+			{{else if eq .Status "agreed"}}<span class="chip2 chip2--ok">Termin zugesagt</span>
+			{{else if eq .Status "declined"}}<span class="chip2 chip2--void">abgelehnt</span>
+			{{else if eq .Kind "contact"}}<span class="chip2 chip2--paid">{{if .PartlyApplied}}teilweise übernommen{{else}}übernommen{{end}}</span>
+			{{else if .EntryID}}<span class="chip2 chip2--paid">gebucht</span>
+			{{else}}<span class="chip2 chip2--paid">erledigt</span>{{end}}
+		</header>
+
+		{{if and (eq .Kind "contact") (not .Closed)}}
+		{{/* Old and new side by side; the operator ticks what to take over. */}}
+		<form method="post" action="/anfragen/{{.ID}}/kontakt" class="stack stack--tight" id="kontakt-{{.ID}}">
+			<div class="portal-diff">
+				{{if .NewEmail}}<label class="portal-diff__row check"><input type="checkbox" name="apply_email" value="1" checked {{if not $.User.CanWrite}}disabled{{end}}><span><strong>E-Mail</strong><small>bisher: {{if .CurrentEmail}}{{.CurrentEmail}}{{else}}—{{end}}</small><b>{{.NewEmail}}</b></span></label>{{end}}
+				{{if .NewAddress}}<label class="portal-diff__row check"><input type="checkbox" name="apply_address" value="1" checked {{if not $.User.CanWrite}}disabled{{end}}><span><strong>Anschrift</strong><small class="portal-facts__pre">bisher: {{if .CurrentAddress}}{{.CurrentAddress}}{{else}}—{{end}}</small><b class="portal-facts__pre">{{.NewAddress}}</b></span></label>{{end}}
+			</div>
+		</form>
+		{{else}}
+		{{template "portal-request-facts" .}}
+		{{end}}
+
+		{{if and (eq .Kind "usage") .HasMeter .LastMeter.Valid (not .Closed)}}
+		<p class="flash {{if .MeterMatches}}flash--success{{else}}flash--info{{end}}">{{if .MeterMatches}}Passt: Der Anfangsstand {{num .MeterStart.Decimal}} entspricht dem letzten gebuchten Zählerstand.{{else}}Prüfen: Der letzte gebuchte Zählerstand ist {{num .LastMeter.Decimal}}, gemeldet wurde der Anfangsstand {{num .MeterStart.Decimal}}.{{end}}</p>
+		{{end}}
+
+		{{with .Note}}<p class="portal-req__quote"><span class="muted small">Hinweis vom Nachbarn</span>{{.}}</p>{{end}}
+		{{if or .OperatorNote .ProposedAt}}
+		<div class="portal-req__answer">
+			<span class="muted small">Deine Antwort</span>
+			{{with .ProposedAt}}<strong>Termin: {{.Format "02.01.2006, 15:04"}} Uhr</strong>{{end}}
+			{{with .OperatorNote}}<span>{{.}}</span>{{end}}
+		</div>
+		{{end}}
+		{{with .NeighborReply}}<p class="portal-req__quote"><span class="muted small">Antwort vom Nachbarn</span>{{.}}</p>{{end}}
+
+		{{if .Closed}}
+		<p class="muted small">{{if eq .Status "declined"}}Abgelehnt{{else}}Erledigt{{end}}{{with .DecidedBy}} von {{.}}{{end}}{{with .DecidedAt}} am {{.Format "02.01.2006 15:04"}}{{end}}{{if .EntryID}} · <a class="link" href="/entries/{{.EntryID}}/edit">Buchung ansehen</a>{{end}}</p>
+		{{else if $.User.CanWrite}}
+		<div class="portal-req__actions no-print">
+			{{if eq .Kind "contact"}}
+			<button class="btn btn--primary" type="submit" form="kontakt-{{.ID}}">Ausgewählte übernehmen</button>
+			{{else}}
+			<a class="btn btn--primary" href="{{.BookURL}}">{{if eq .Kind "usage"}}Prüfen und als Buchung vorbereiten{{else}}Als Buchung vorbereiten{{end}}</a>
+			{{end}}
+			{{if eq .Kind "job"}}
+			<details class="disclosure disclosure--plain"><summary>Termin vorschlagen</summary>
+				<form method="post" action="/anfragen/{{.ID}}/termin" class="form">
+					<label class="field"><span>Termin</span><input class="input" type="datetime-local" name="proposed_at" required value="{{.ProposeDefault}}"></label>
+					<label class="field"><span>Nachricht (optional)</span><input class="input" type="text" name="note" maxlength="500" autocomplete="off"></label>
+					<button class="btn btn--ghost" type="submit">Termin senden</button>
+				</form>
+			</details>
+			{{end}}
+			<details class="disclosure disclosure--plain"><summary>Rückfrage</summary>
+				<form method="post" action="/anfragen/{{.ID}}/rueckfrage" class="form">
+					<label class="field"><span>Frage an {{.NeighborName}}</span><textarea class="input" name="note" rows="2" maxlength="500" required></textarea></label>
+					<button class="btn btn--ghost" type="submit">Rückfrage senden</button>
+				</form>
+			</details>
+			<details class="disclosure disclosure--plain"><summary>Ablehnen …</summary>
+				<form method="post" action="/anfragen/{{.ID}}/ablehnen" class="form">
+					<label class="field"><span>Grund (der Nachbar sieht ihn im Portal)</span><textarea class="input" name="note" rows="2" maxlength="500" required></textarea></label>
+					<button class="btn btn--danger" type="submit">Ablehnen</button>
+				</form>
+			</details>
+			{{if ne .Kind "contact"}}
+			<form method="post" action="/anfragen/{{.ID}}/erledigt" data-confirm="Anfrage ohne verknüpfte Buchung als erledigt markieren?"><button class="btn btn--ghost btn--sm" type="submit">Ohne Buchung erledigen</button></form>
+			{{end}}
+		</div>
+		{{end}}
+	</article>
+	{{else}}
+	<div class="card empty"><span class="empty__title">{{if .Filter.Closed}}Noch nichts erledigt{{else}}Keine offenen Anfragen{{end}}</span><span class="empty__sub">Anfragen entstehen, wenn ein Nachbar über seinen Portal-Link Arbeit anfragt, eine Nutzung meldet oder neue Kontaktdaten vorschlägt. Den Link erzeugst du auf der Seite des Nachbarn.</span></div>
+	{{end}}
+
+	<p class="muted small">Erledigte Anfragen bleiben unter „Erledigt“ sichtbar und sind im Datenexport des Nachbarn enthalten. Eine Übernahme von Kontaktdaten steht im Audit-Log.</p>
+</section>
+{{end}}

@@ -267,7 +267,7 @@ func TestSharedInvoiceTypedNilUserRemainsPublic(t *testing.T) {
 	t.Parallel()
 	data := invoicePolishData()
 	data["User"] = (*models.User)(nil)
-	data["Shared"], data["PortalFeedbackEnabled"], data["PortalToken"] = true, true, "test-token"
+	data["Shared"], data["PortalFeedbackEnabled"], data["PortalBase"] = true, true, "/s/portal/test-token"
 	page := mainContent(t, execPage(t, "invoice_document", data))
 	for _, want := range []string{`/s/portal/test-token/invoice.pdf`, `action="/s/portal/test-token/feedback"`, "178,20"} {
 		if !strings.Contains(page, want) {

@@ -1,11 +1,8 @@
 package server
 
 import (
-	"errors"
 	"net/http"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -98,27 +95,8 @@ func (s *Server) handlePortalFeedback(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		s.badRequest(w, "Die Rückmeldung konnte nicht verarbeitet werden.")
-		return
-	}
-	status := r.FormValue("status")
-	if status != "confirmed" && status != "disputed" {
-		s.badRequest(w, "Ungültige Rückmeldung.")
-		return
-	}
-	message := strings.TrimSpace(r.FormValue("message"))
-	if utf8.RuneCountInString(message) > maxNoteLen {
-		s.badRequest(w, "Die Nachricht ist zu lang.")
-		return
-	}
-	if status == "disputed" && message == "" {
-		s.badRequest(w, "Bitte den Einwand kurz beschreiben.")
-		return
-	}
-	rawLine := strings.TrimSpace(r.FormValue("line"))
-	if utf8.RuneCountInString(rawLine) > maxNameLen {
-		s.badRequest(w, "Ungültige Rechnungsposition.")
+	feedback, ok := s.invoiceFeedbackFromForm(w, r)
+	if !ok {
 		return
 	}
 	iv, err := s.store.GetInvoiceDocument(r.Context(), invoiceID)
@@ -126,34 +104,16 @@ func (s *Server) handlePortalFeedback(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	var linePosition *int
-	if rawLine != "" {
-		idx, err := strconv.Atoi(rawLine)
-		if err != nil || idx < 0 || idx >= len(iv.Content.Lines) {
-			s.badRequest(w, "Ungültige Rechnungsposition.")
-			return
-		}
-		position := idx + 1
-		linePosition = &position
-	}
-	if status == "confirmed" {
-		message, linePosition = "", nil
+	position, ok := feedback.linePosition(w, s, iv)
+	if !ok {
+		return
 	}
 	err = s.store.CreateBelegFeedback(r.Context(), shareID, iv.ID, neighborID, yearID,
-		iv.Content.Hash, status, linePosition, message)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		s.notFound(w, r)
-		return
-	case errors.Is(err, store.ErrFeedbackLimit):
-		writeErrorPage(w, http.StatusTooManyRequests, "Zu viele Rückmeldungen",
-			"Über diesen Link wurden heute bereits viele Rückmeldungen gesendet. Bitte morgen erneut versuchen.")
-		return
-	case err != nil:
-		s.serverError(w, "portal feedback", err)
+		iv.Content.Hash, feedback.Status, position, feedback.Message)
+	if !s.feedbackStored(w, r, "portal feedback", err) {
 		return
 	}
-	redirect(w, r, "/s/portal/"+token+"?feedback="+status)
+	redirect(w, r, "/s/portal/"+token+"?feedback="+feedback.Status)
 }
 
 func (s *Server) handleSharedInvoiceEpcQR(w http.ResponseWriter, r *http.Request) {

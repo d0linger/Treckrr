@@ -256,7 +256,7 @@ func TestSharedInvoicePreservesPortalFeedback(t *testing.T) {
 	t.Parallel()
 	data := invoicePolishData()
 	delete(data, "User")
-	data["Shared"], data["PortalFeedbackEnabled"], data["PortalToken"] = true, true, "test-token"
+	data["Shared"], data["PortalFeedbackEnabled"], data["PortalBase"] = true, true, "/s/portal/test-token"
 	page := accountPolishContent(t, "invoice_document", data)
 	for _, want := range []string{`/s/portal/test-token/invoice.pdf`, `action="/s/portal/test-token/feedback"`, "Rechnungsstand bestätigen", "Einwand übermitteln", "178,20"} {
 		if !strings.Contains(page, want) {

@@ -1,6 +1,7 @@
 {{define "content"}}
 {{with .Statement}}
 <section class="stack beleg-page beleg-page--public">
+	{{with $.PortalHome}}<a class="backlink no-print" href="{{.}}">‹ Nachbarportal</a>{{end}}
 	<p class="flash flash--info">Das ist noch keine Rechnung. Offene Leistungen und Beträge können sich bis zur Abrechnung ändern. <a class="link" href="/hilfe#zwischenstand">Was ist ein Zwischenstand?</a></p>
 
 	{{/* The public Zwischenstand mirrors the operator's Beleg card but renders
@@ -116,7 +117,7 @@
 					<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="8" rx="1.6"/><path d="M7 17h10v4H7z"/></svg>
 					Drucken / PDF
 				</button>
-				<a class="btn btn--ghost" href="/s/konto/{{$.StatementToken}}/preisblatt.pdf">
+				<a class="btn btn--ghost" href="{{$.StatementBase}}/preisblatt.pdf">
 					<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg>
 					Preisblatt mit allen Sätzen (PDF)
 				</a>
@@ -128,8 +129,8 @@
 		<h2 id="statement-feedback-h">Rückmeldung</h2>
 		{{if $.FeedbackResult}}<p class="flash flash--success" role="status">Danke, die Rückmeldung wurde gespeichert.</p>{{end}}
 		{{if not .Pending}}<p class="muted">Derzeit sind keine Leistungen offen, die noch abgerechnet werden müssen.</p>{{end}}
-		<form method="post" action="/s/konto/{{$.StatementToken}}/feedback"><input type="hidden" name="status" value="confirmed"><button class="btn btn--primary" type="submit">Stand bestätigen</button></form>
-		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="/s/konto/{{$.StatementToken}}/feedback" class="form">
+		<form method="post" action="{{$.StatementBase}}/feedback"><input type="hidden" name="status" value="confirmed"><button class="btn btn--primary" type="submit">Stand bestätigen</button></form>
+		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="{{$.StatementBase}}/feedback" class="form">
 			<input type="hidden" name="status" value="disputed">
 			{{with .Pending}}<label class="field"><span>Betroffene Position (optional, noch nicht abgerechnete Leistungen)</span><select class="select" name="line"><option value="">Gesamter Stand</option>{{range $i, $line := .Lines}}<option value="{{$i}}:{{$line.FeedbackKey}}">{{date $line.Date}} · {{$line.Label}} · {{money $line.Cost}}</option>{{end}}</select></label>{{end}}
 			<label class="field"><span>Einwand</span><textarea class="input" name="message" rows="3" maxlength="500" required></textarea></label>

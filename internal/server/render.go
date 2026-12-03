@@ -39,6 +39,10 @@ func (s *Server) newPage(w http.ResponseWriter, r *http.Request, title, active s
 	// what each role sees (admins get the manage link).
 	if u != nil && u.CanWrite() {
 		p["BackupHealth"] = s.backupHealth()
+		// Requests from the neighbor portal that wait for an answer.
+		if count, err := s.store.OpenPortalRequestCount(r.Context()); err == nil {
+			p["OpenPortalRequests"] = count
+		}
 	}
 	if u != nil {
 		policy, _ := s.securityPolicy(r.Context()) // auth middleware already enforces successful policy reads

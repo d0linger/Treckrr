@@ -66,6 +66,32 @@
 		<ul class="statement-feedback">{{range .}}<li><strong>{{if eq .Status "confirmed"}}Bestätigt{{else}}Einwand{{end}}</strong> <span class="muted small">{{.CreatedAt.Format "02.01.2006 15:04"}}</span>{{with .LineLabel}}<br><span class="small">{{.}}</span>{{end}}{{if .LineAmount.Valid}} <span class="small">· {{money .LineAmount.Decimal}}</span>{{end}}{{with .Message}}<br>{{.}}{{end}}</li>{{end}}</ul>{{end}}
 	</details>
 	{{end}}
+	{{if or .User.CanWrite .PortalRequests}}
+	<details class="card disclosure" id="nachbarportal" {{if .PortalShareToken}}open{{end}}>
+		<summary>Nachbarportal{{if .PortalRequests}} <span class="chip2 chip2--owe">{{.PortalRequests}} offene Anfrage{{if gt .PortalRequests 1}}n{{end}}</span>{{else if .PortalShares}} <span class="muted small">{{len .PortalShares}} aktive{{if eq (len .PortalShares) 1}}r{{end}} Link{{if gt (len .PortalShares) 1}}s{{end}}</span>{{end}}</summary>
+		<p class="muted small">Ein Link für {{.Neighbor.Name}} über alle Jahre {{template "help-link" "nachbarportal"}}: Kontostand, Rechnungen mit PDF und GiroCode, Zwischenstand und Preisblatt. Er ersetzt kein Konto und braucht kein Passwort. Das Portal bucht nie selbst und ändert keine Stammdaten; was der Nachbar sendet, landet unter <a class="link" href="/anfragen">Anfragen</a>.</p>
+		{{if .PortalRequests}}<p><a class="btn btn--ghost btn--sm" href="/anfragen">Anfragen ansehen</a></p>{{end}}
+		{{if .User.CanWrite}}
+		{{if .PortalShareToken}}<label class="field"><span>Portal-Link – jetzt kopieren, nur einmal sichtbar</span><input class="input" readonly value="{{.PortalShareURL}}" data-copy-src></label><button class="btn btn--ghost btn--sm" type="button" data-copy-src-btn>Link kopieren</button><img class="qr" src="/portal/share-qr.png" width="180" height="180" alt="QR-Code zum Nachbarportal-Link">{{end}}
+		{{range .PortalShares}}<div class="btnrow"><span>Gültig bis {{date .ExpiresAt}}{{with .LastUsedAt}} · zuletzt geöffnet {{pdate .}}{{end}}<br><span class="muted small">{{.Rights}}{{with .CreatedBy}} · von {{.}}{{end}}</span></span><form method="post" action="/neighbors/{{$.Neighbor.ID}}/portal/revoke?year={{$.Year.ID}}" data-confirm-danger data-confirm="Diesen Nachbarportal-Link widerrufen? Er ist danach sofort ungültig."><input type="hidden" name="share_id" value="{{.ID}}"><button class="btn btn--danger btn--sm" type="submit">Widerrufen</button></form></div>{{end}}
+		{{if not .Neighbor.Anonymized}}
+		<form method="post" action="/neighbors/{{.Neighbor.ID}}/portal/share?year={{.Year.ID}}" class="form">
+			<fieldset class="fieldset stack stack--tight">
+				<legend>Was darf {{.Neighbor.Name}} zusätzlich?</legend>
+				<p class="muted small">Lesen, Stand bestätigen und Einwand melden gehören immer dazu.</p>
+				<label class="check"><input type="checkbox" name="allow_jobs" value="1" checked><span>Arbeit anfragen</span></label>
+				<label class="check"><input type="checkbox" name="allow_contact" value="1" checked><span>Neue Kontaktdaten vorschlagen</span></label>
+				<label class="check"><input type="checkbox" name="allow_usage" value="1"><span>Selbst gefahrene Maschinenstunden melden</span></label>
+			</fieldset>
+			<label class="field"><span>Linkdauer</span><select class="select" name="days">{{range .PortalDayOptions}}<option value="{{.}}" {{if eq . $.PortalDefaultDays}}selected{{end}}>{{.}} Tage</option>{{end}}</select></label>
+			<button class="btn btn--ghost" type="submit">Portal-Link erzeugen</button>
+		</form>
+		{{end}}
+		{{with .PortalEvents}}<h3>Aktivität</h3>
+		<ul class="statement-feedback">{{range .}}<li><strong>{{.Label}}</strong> <span class="muted small">{{.CreatedAt.Format "02.01.2006 15:04"}}</span></li>{{end}}</ul>{{end}}
+		{{end}}
+	</details>
+	{{end}}
 	{{if or .User.CanWrite .PriceTerms}}
 	<details class="card disclosure" id="konditionen">
 		<summary>Preisvereinbarung{{with .PriceTermToday}} <span class="muted small">heute: {{num .DiscountPct}} % {{.Label}}</span>{{end}}</summary>
@@ -113,6 +139,7 @@
 	{{if and (eq .Section "booking") (not .Completed)}}
 	<h2 class="section-title" id="neue-buchung">Neue Buchung erfassen</h2>
 	{{with .Prefilled}}<div class="flash flash--info"><strong>{{.Name}}</strong> wurde über den {{.KindLabel}}-QR vorausgewählt. Bitte Nachbar, Richtung, Datum und Stunden prüfen; gespeichert wird erst mit „Buchung speichern“.</div>{{end}}
+	{{with .PortalRequest}}<div class="flash flash--info" data-portal-request="{{.ID}}">Vorausgefüllt aus der {{if eq .Kind "usage"}}gemeldeten Nutzung{{else}}Anfrage{{end}} vom {{date .CreatedAt}}: <strong>{{.ItemLabel}}</strong>{{with .FieldLabel}} · {{.}}{{end}}. Bitte Datum, Stunden und Belastung prüfen; gebucht wird erst mit „Buchung speichern“, danach gilt die Anfrage als erledigt. <a class="link" href="/anfragen#anfrage-{{.ID}}">Zur Anfrage</a>{{with .Note}}<br><span class="small">Hinweis vom Nachbarn: {{.}}</span>{{end}}</div>{{end}}
 	{{if .HasInvoice}}<p class="flash flash--info">Neue Leistungen werden getrennt von bereits festgeschriebenen Rechnungen erfasst.</p>{{end}}
 	{{template "booking-form" .}}
 	{{if .User.CanWrite}}

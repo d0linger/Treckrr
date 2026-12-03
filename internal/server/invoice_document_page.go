@@ -13,16 +13,26 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
+// invoicePublicLink describes the public route an invoice page is served
+// under. The zero value is the operator's authenticated page.
+type invoicePublicLink struct {
+	Base     string // route prefix of the PDF, GiroCode and feedback, e.g. "/s/portal/{token}"
+	Home     string // portal overview to link back to; empty for a single-invoice link
+	Feedback bool   // the link can store a confirmation or an objection
+}
+
+func (l invoicePublicLink) shared() bool { return l.Base != "" }
+
 // renderInvoiceDocument is the only HTML adapter for frozen invoices. Public
 // links receive only the selected document and its customer-safe reductions;
 // private annual comparisons and unrelated documents must never be rendered.
 func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
-	neighbor *models.Neighbor, year *models.BillingYear, invoice models.Invoice, token string, shareID int64,
+	neighbor *models.Neighbor, year *models.BillingYear, invoice models.Invoice, public invoicePublicLink,
 ) {
 	var view invoiceDocumentView
 	var err error
 	data := s.newPage(w, r, "Rechnung "+invoice.Number, "dashboard")
-	if token == "" {
+	if !public.shared() {
 		account, accountErr := s.store.ReadAccountSettlement(r.Context(), year.ID, neighbor.ID)
 		if accountErr != nil {
 			s.invoiceRequestError(w, r, accountErr)
@@ -59,7 +69,7 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	data["Doc"], data["Invoice"], data["Neighbor"], data["Year"] = view, invoice, neighbor, year
-	data["Shared"], data["Completed"] = token != "", year.Completed()
+	data["Shared"], data["Completed"] = public.shared(), year.Completed()
 	if view.Active && view.Remaining.IsPositive() {
 		company, err := s.store.GetCompany(r.Context())
 		if err != nil {
@@ -67,7 +77,7 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		termNeighbor := neighbor
-		if token != "" {
+		if public.shared() {
 			// Public document parties stay frozen; use only the current payment
 			// term, matching the existing reminder policy for historical invoices.
 			liveNeighbor, err := s.store.GetNeighbor(r.Context(), neighbor.ID)
@@ -82,7 +92,7 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		data["DueOn"], data["DueDays"] = due, calc.DaysBetween(time.Now(), due)
 	}
 	data["EInvoiceMissing"] = einvoice.MissingFields(invoice)
-	data["PortalToken"], data["PortalFeedbackEnabled"] = token, shareID != 0
+	data["PortalBase"], data["PortalHome"], data["PortalFeedbackEnabled"] = public.Base, public.Home, public.Feedback
 	data["PortalFeedbackResult"] = feedbackResult(r)
 	feedback, err := s.store.ListBelegFeedback(r.Context(), neighbor.ID, year.ID)
 	if err != nil {
@@ -96,7 +106,7 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	data["Feedback"] = selectedFeedback
-	if token == "" {
+	if !public.shared() {
 		documents, err := s.store.ListInvoiceDocuments(r.Context(), year.ID, neighbor.ID)
 		if err != nil {
 			s.serverError(w, "invoice credit history", err)

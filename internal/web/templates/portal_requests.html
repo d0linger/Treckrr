@@ -1,0 +1,73 @@
+{{define "content"}}
+<section class="stack beleg-page beleg-page--public portal">
+	<a class="backlink no-print" href="{{.PortalBase}}">‹ Nachbarportal</a>
+	<div class="portal-head">
+		<h1>Meine Anfragen</h1>
+		<p class="muted">Was Sie gesendet haben und was {{if .Issuer}}{{.Issuer}}{{else}}der Betrieb{{end}} geantwortet hat.</p>
+	</div>
+	{{if eq .PortalSent "job"}}<p class="flash flash--success" role="status">Anfrage gesendet. Sie bucht nichts; die Antwort erscheint hier.</p>
+	{{else if eq .PortalSent "usage"}}<p class="flash flash--success" role="status">Meldung gesendet. Nach der Prüfung erscheint die Leistung in Ihrem Zwischenstand.</p>
+	{{else if eq .PortalSent "contact"}}<p class="flash flash--success" role="status">Änderung gesendet. Ihre Daten bleiben unverändert, bis sie geprüft ist.</p>
+	{{else if eq .PortalSent "antwort"}}<p class="flash flash--success" role="status">Antwort gesendet.</p>{{end}}
+
+	{{range .Requests}}
+	<article class="card stack stack--tight portal-req" id="anfrage-{{.ID}}">
+		<header class="portal-req__head">
+			<h2>{{if eq .Kind "job"}}Arbeit{{else if eq .Kind "usage"}}Maschinennutzung{{else}}Kontaktdaten{{end}} <span class="muted small">{{date .CreatedAt}}</span></h2>
+			{{if eq .Status "open"}}<span class="chip2 chip2--prog">in Prüfung</span>
+			{{else if eq .Status "proposed"}}<span class="chip2 chip2--stale">Termin vorgeschlagen</span>
+			{{else if eq .Status "question"}}<span class="chip2 chip2--stale">Rückfrage</span>
+			{{else if eq .Status "agreed"}}<span class="chip2 chip2--ok">Termin zugesagt</span>
+			{{else if eq .Status "declined"}}<span class="chip2 chip2--void">abgelehnt</span>
+			{{else if eq .Kind "contact"}}<span class="chip2 chip2--paid">{{if .PartlyApplied}}teilweise übernommen{{else}}übernommen{{end}}</span>
+			{{else if .EntryID}}<span class="chip2 chip2--paid">gebucht</span>
+			{{else}}<span class="chip2 chip2--paid">erledigt</span>{{end}}
+		</header>
+		{{template "portal-request-facts" .}}
+		{{with .Note}}<p class="portal-req__quote"><span class="muted small">Ihr Hinweis</span>{{.}}</p>{{end}}
+		{{if or .OperatorNote .ProposedAt}}
+		<div class="portal-req__answer">
+			<span class="muted small">{{if $.Issuer}}{{$.Issuer}}{{else}}Der Betrieb{{end}} schreibt</span>
+			{{with .ProposedAt}}<strong>Termin: {{.Format "02.01.2006, 15:04"}} Uhr</strong>{{end}}
+			{{with .OperatorNote}}<span>{{.}}</span>{{end}}
+		</div>
+		{{end}}
+		{{with .NeighborReply}}<p class="portal-req__quote"><span class="muted small">Ihre Antwort</span>{{.}}</p>{{end}}
+		{{if eq .Status "proposed"}}
+		<div class="portal-req__reply no-print">
+			<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort"><input type="hidden" name="action" value="accept"><button class="btn btn--primary" type="submit">Termin passt</button></form>
+			<details class="disclosure disclosure--plain"><summary>Anderer Termin</summary>
+				<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort" class="form">
+					<input type="hidden" name="action" value="counter">
+					<label class="field"><span>Wann passt es besser?</span><textarea class="input" name="reply" rows="2" maxlength="500" required></textarea></label>
+					<button class="btn btn--ghost" type="submit">Antwort senden</button>
+				</form>
+			</details>
+		</div>
+		{{else if eq .Status "question"}}
+		<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort" class="form no-print">
+			<input type="hidden" name="action" value="answer">
+			<label class="field"><span>Ihre Antwort</span><textarea class="input" name="reply" rows="2" maxlength="500" required></textarea></label>
+			<button class="btn btn--primary" type="submit">Antwort senden</button>
+		</form>
+		{{end}}
+	</article>
+	{{else}}
+	<div class="card empty"><span class="empty__title">Noch keine Anfragen</span><span class="empty__sub">Was Sie über das Portal senden, erscheint hier mit der Antwort.</span></div>
+	{{end}}
+
+	{{if .PortalPermissions.Contact}}
+	<section class="card stack stack--tight" id="kontakt" aria-labelledby="portal-contact-h">
+		<h2 id="portal-contact-h">Kontaktdaten ändern</h2>
+		<p class="muted small">Nur ausfüllen, was sich geändert hat. Ihre Daten bleiben unverändert, bis {{if .Issuer}}{{.Issuer}}{{else}}der Betrieb{{end}} die Änderung geprüft und übernommen hat.</p>
+		{{with .ContactError}}<p class="flash flash--error" role="alert">{{.}}</p>{{end}}
+		<form method="post" action="{{.PortalBase}}/kontakt" class="form">
+			<label class="field"><span>Neue E-Mail-Adresse</span><input class="input" type="email" name="email" maxlength="100" autocomplete="email" value="{{with .Contact}}{{index . "email"}}{{end}}"></label>
+			<label class="field"><span>Neue Anschrift</span><textarea class="input" name="address" rows="3" maxlength="500" autocomplete="street-address">{{with .Contact}}{{index . "address"}}{{end}}</textarea></label>
+			<label class="field"><span>Hinweis (optional)</span><input class="input" type="text" name="note" maxlength="500" value="{{with .Contact}}{{index . "note"}}{{end}}" autocomplete="off"></label>
+			<button class="btn btn--ghost" type="submit">Änderung senden</button>
+		</form>
+	</section>
+	{{end}}
+</section>
+{{end}}

@@ -529,7 +529,7 @@ func (s *Server) handleNeighborBeleg(w http.ResponseWriter, r *http.Request) {
 	if selected || r.URL.Query().Get("rechnung") == "1" {
 		invoice, err := s.requestInvoice(r, year.ID, neighbor.ID, false)
 		if err == nil {
-			s.renderInvoiceDocument(w, r, neighbor, year, invoice, "", 0)
+			s.renderInvoiceDocument(w, r, neighbor, year, invoice, invoicePublicLink{})
 			return
 		}
 		if selected || !errors.Is(err, store.ErrNotFound) {
@@ -778,7 +778,7 @@ func (s *Server) handleSharedBeleg(w http.ResponseWriter, r *http.Request) {
 	}
 	// Public output contains neither current neighbor fields nor annual data.
 	neighbor := &models.Neighbor{ID: nID, Name: invoice.Content.Recipient.Name}
-	s.renderInvoiceDocument(w, r, neighbor, year, invoice, token, shareID)
+	s.renderInvoiceDocument(w, r, neighbor, year, invoice, invoicePublicLink{Base: "/s/portal/" + token, Feedback: shareID != 0})
 }
 
 // handleBelegPDF serves the festgeschriebene Rechnung as a server-rendered PDF —

@@ -26,7 +26,7 @@ func TestInvoiceDocumentTemplateUsesOnlyFrozenValues(t *testing.T) {
 	data := pageData{
 		"Doc": view, "Invoice": invoice, "Year": &models.BillingYear{ID: 7, Year: 2026},
 		"Neighbor": &models.Neighbor{ID: 9, Name: "LIVE NEIGHBOR MUST NOT LEAK"},
-		"Shared":   true, "PortalToken": "synthetic-token",
+		"Shared":   true, "PortalBase": "/s/portal/synthetic-token",
 		"Ledger": []models.LedgerEntry{{Description: "ANNUAL PRIVATE NOTE"}},
 		"AccountReconciliation": store.InvoiceAccountReconciliation{
 			OpenInvoices: decimal.NewFromInt(777), AnnualRemaining: decimal.NewFromInt(888),

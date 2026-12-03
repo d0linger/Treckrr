@@ -105,7 +105,7 @@ func validateNotificationSource(source NotificationSource) error {
 		return errors.New("notification source has invalid dedupe key")
 	}
 	switch source.Kind {
-	case "due", "recurring", "import", "mail", "backup", "feedback", "security", "update", "privacy":
+	case "due", "recurring", "import", "mail", "backup", "feedback", "security", "update", "privacy", "request":
 	default:
 		return fmt.Errorf("notification source has invalid kind %q", source.Kind)
 	}
@@ -239,6 +239,12 @@ func (s *Store) notificationSources(ctx context.Context) ([]NotificationSource, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+
+	requests, err := s.portalRequestSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sources = append(sources, requests...)
 
 	rows, err = s.db.QueryContext(ctx, `SELECT id,status FROM mail_outbox
 		WHERE status IN ('failed','ambiguous','held') AND redacted_at IS NULL`)

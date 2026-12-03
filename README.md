@@ -117,6 +117,7 @@ without a tractor, for work the customer's own tractor pulls.
 **For the neighbours**
 
 - Expiring, revocable receipt links. The portal shares the running statement before invoicing and collects feedback.
+- A neighbour portal: one link per neighbour across all years with balance, invoices (PDF, GiroCode), running statement and price sheet. Optionally the neighbour can ask for a job, report hours on a machine they drove themselves, or propose new contact data. Nothing is booked or changed until the operator decides in the request inbox.
 - An account statement across all years, as a page, a PDF or an e-mail.
 - Due dates as a subscribable ICS calendar feed.
 

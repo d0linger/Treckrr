@@ -27,6 +27,7 @@ type dsgvoExport struct {
 	BillingYears       []dsgvoYear                     `json:"billing_years"`
 	Recurring          []store.NeighborRecurringExport `json:"recurring_rules"`
 	Mail               []store.NeighborMailExport      `json:"mail_outbox"`
+	Portal             *dsgvoPortal                    `json:"neighbor_portal,omitempty"`
 	AdditionalDelivery []string                        `json:"additional_delivery_required"`
 }
 
@@ -266,6 +267,11 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 	}
 	out.Mail, err = s.store.ListNeighborMailExport(r.Context(), n.ID)
 	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	// The portal belongs to the person, not to a billing year.
+	if out.Portal, err = s.dsgvoPortalExport(r.Context(), n.ID); err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}

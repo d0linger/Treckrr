@@ -52,6 +52,7 @@ func (s *Server) registerDocumentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /s/konto/{token}", s.handleSharedStatement)
 	mux.HandleFunc("GET /s/konto/{token}/preisblatt.pdf", s.handleSharedPriceSheet)
 	mux.HandleFunc("POST /s/konto/{token}/feedback", s.handleStatementFeedback)
+	s.registerNeighborPortalRoutes(mux)
 	mux.Handle("GET /years/{id}/issue-all", s.auth(s.handleBatchIssuePreview))
 	mux.Handle("POST /years/{id}/issue-all", s.auth(s.handleBatchIssueCommit))
 	mux.Handle("GET /neighbors/{id}/invoice/confirm", s.auth(s.handleInvoiceConfirm))
@@ -62,6 +63,36 @@ func (s *Server) registerDocumentRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /beleg/share-qr.png", s.auth(s.handleBelegShareQR))
 	mux.Handle("POST /documents/{id}/storno", s.auth(s.handleDocumentStorno))
 	mux.Handle("GET /documents/{id}/ebinterface.xml", s.auth(s.handleEInvoiceXML))
+}
+
+// registerNeighborPortalRoutes registers the neighbor's portal (one link per
+// neighbor across all years), its operator-side link management and the
+// operator's inbox for what neighbors send through it.
+func (s *Server) registerNeighborPortalRoutes(mux *http.ServeMux) {
+	mux.Handle("POST /neighbors/{id}/portal/share", s.auth(s.handlePortalShareCreate))
+	mux.Handle("POST /neighbors/{id}/portal/revoke", s.auth(s.handlePortalShareRevoke))
+	mux.Handle("GET /portal/share-qr.png", s.auth(s.handlePortalShareQR))
+	mux.HandleFunc("GET /s/nachbar/{token}", s.handleNeighborPortal)
+	mux.HandleFunc("GET /s/nachbar/{token}/jahr/{year}", s.handlePortalStatement)
+	mux.HandleFunc("POST /s/nachbar/{token}/jahr/{year}/feedback", s.handlePortalStatementFeedback)
+	mux.HandleFunc("GET /s/nachbar/{token}/jahr/{year}/preisblatt.pdf", s.handlePortalPriceSheet)
+	mux.HandleFunc("GET /s/nachbar/{token}/rechnung/{invoice}", s.handlePortalInvoice)
+	mux.HandleFunc("GET /s/nachbar/{token}/rechnung/{invoice}/invoice.pdf", s.handlePortalInvoicePDF)
+	mux.HandleFunc("GET /s/nachbar/{token}/rechnung/{invoice}/epc-qr.png", s.handlePortalInvoiceEpcQR)
+	mux.HandleFunc("POST /s/nachbar/{token}/rechnung/{invoice}/feedback", s.handlePortalInvoiceFeedback)
+	mux.HandleFunc("GET /s/nachbar/{token}/anfrage", s.handlePortalJobForm)
+	mux.HandleFunc("POST /s/nachbar/{token}/anfrage", s.handlePortalJobCreate)
+	mux.HandleFunc("GET /s/nachbar/{token}/meldung", s.handlePortalUsageForm)
+	mux.HandleFunc("POST /s/nachbar/{token}/meldung", s.handlePortalUsageCreate)
+	mux.HandleFunc("GET /s/nachbar/{token}/anfragen", s.handlePortalRequests)
+	mux.HandleFunc("POST /s/nachbar/{token}/kontakt", s.handlePortalContactCreate)
+	mux.HandleFunc("POST /s/nachbar/{token}/anfragen/{id}/antwort", s.handlePortalRequestReply)
+	mux.Handle("GET /anfragen", s.auth(s.handlePortalInbox))
+	mux.Handle("POST /anfragen/{id}/termin", s.auth(s.handlePortalInboxPropose))
+	mux.Handle("POST /anfragen/{id}/rueckfrage", s.auth(s.handlePortalInboxAsk))
+	mux.Handle("POST /anfragen/{id}/ablehnen", s.auth(s.handlePortalInboxDecline))
+	mux.Handle("POST /anfragen/{id}/erledigt", s.auth(s.handlePortalInboxDone))
+	mux.Handle("POST /anfragen/{id}/kontakt", s.auth(s.handlePortalInboxContact))
 }
 
 // registerBookingRoutes registers booking mutation, attachment, and list routes.

@@ -286,10 +286,16 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A request from the neighbor's portal pre-fills the same form; saving it
+	// is still the operator's own booking.
+	portalRequest := s.portalBookingPrefill(r, &view, bookingValues)
 	view.BookingValues = bookingValues
 	view.BookingLocked = year.Completed()
 	view.BookingAction = "/entries"
 	view.bind(data)
+	if portalRequest != nil {
+		data["PortalRequest"] = portalRequest
+	}
 	if err := s.priceTermsData(r.Context(), data, neighbor.ID); err != nil {
 		s.serverError(w, "neighbor: price terms", err)
 		return
@@ -305,6 +311,10 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 	if view.Section == "overview" {
 		if err := s.statementShareData(w, r, data, neighbor.ID, year.ID); err != nil {
 			s.serverError(w, "neighbor: statement links", err)
+			return
+		}
+		if err := s.portalShareData(w, r, data, neighbor.ID); err != nil {
+			s.serverError(w, "neighbor: portal links", err)
 			return
 		}
 	}

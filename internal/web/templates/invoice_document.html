@@ -1,6 +1,7 @@
 {{define "content"}}
 <section class="stack beleg-page">
 	{{if not .Shared}}{{template "readonly-notice" .}}{{end}}
+	{{with .PortalHome}}<a class="backlink no-print" href="{{.}}">‹ Nachbarportal</a>{{end}}
 	{{if not .Shared}}<a class="backlink no-print" href="/neighbors/{{.Neighbor.ID}}/beleg?year={{.Year.ID}}">‹ Jahresübersicht {{.Year.Year}} · {{.Invoice.Content.Recipient.Name}}</a>{{end}}
 	<article class="beleg beleg--rechnung beleg--document" id="beleg" data-beleg-name="Rechnung_{{.Invoice.Number}}">
 		<header class="beleg__invoice">
@@ -41,7 +42,7 @@
 				{{with .DueOn}}<span class="beleg__inv-due">Fällig am {{date .}} · {{if $.Invoice.Content.PaymentTermFrozen}}vereinbartes{{else}}aktuelles{{end}} Zahlungsziel{{if gt $.DueDays 0}} (in {{$.DueDays}} Tagen){{else if eq $.DueDays 0}} (heute){{end}}</span>{{end}}
 				{{if .Doc.Remaining.IsPositive}}<span>Referenz: {{.Doc.PaymentReference}}</span>{{with .Invoice.Content.Issuer.IBAN}}<span>IBAN: {{.}}</span>{{end}}{{else}}<span>Diese Rechnung ist ausgeglichen.</span>{{end}}
 			</div>
-			{{if .Doc.HasEpcQR}}<img class="beleg__epcqr" src="{{if .Shared}}/s/portal/{{.PortalToken}}/epc-qr.png{{else}}/neighbors/{{.Neighbor.ID}}/invoice/epc-qr.png?year={{.Year.ID}}&amp;invoice_id={{.Invoice.ID}}{{end}}" width="118" height="118" alt="QR-Code zum Bezahlen des offenen Rechnungsbetrags">{{end}}
+			{{if .Doc.HasEpcQR}}<img class="beleg__epcqr" src="{{if .Shared}}{{.PortalBase}}/epc-qr.png{{else}}/neighbors/{{.Neighbor.ID}}/invoice/epc-qr.png?year={{.Year.ID}}&amp;invoice_id={{.Invoice.ID}}{{end}}" width="118" height="118" alt="QR-Code zum Bezahlen des offenen Rechnungsbetrags">{{end}}
 		</div>
 		{{else}}<p class="flash flash--info">Diese Rechnung wurde storniert. Keine Zahlungsaufforderung.</p>{{end}}
 		<p class="muted small">Der Rechnungsinhalt ist unveränderlich. Verrechnung und Zahlungen werden gesondert aktualisiert.</p>
@@ -64,7 +65,7 @@
 		<section class="document-actions__group" aria-labelledby="invoice-primary-actions">
 			<h2 id="invoice-primary-actions">Rechnung und Zahlung</h2>
 			<div class="btnrow">
-				<a class="btn btn--primary" href="{{if .Shared}}/s/portal/{{.PortalToken}}/invoice.pdf{{else}}/neighbors/{{.Neighbor.ID}}/beleg.pdf?year={{.Year.ID}}&amp;invoice_id={{.Invoice.ID}}{{end}}">Rechnung als PDF</a>
+				<a class="btn btn--primary" href="{{if .Shared}}{{.PortalBase}}/invoice.pdf{{else}}/neighbors/{{.Neighbor.ID}}/beleg.pdf?year={{.Year.ID}}&amp;invoice_id={{.Invoice.ID}}{{end}}">Rechnung als PDF</a>
 				{{if and (not .Shared) .User.CanWrite .Doc.Active .Doc.Remaining.IsPositive}}<a class="btn btn--ghost" href="/neighbors/{{.Neighbor.ID}}?year={{.Year.ID}}&amp;view=payments&amp;invoice_id={{.Invoice.ID}}#zahlung-erfassen">Zahlung verbuchen</a>{{end}}
 			</div>
 		</section>
@@ -110,8 +111,8 @@
 	<section class="card stack no-print">
 		<h2>Rückmeldung zur Rechnung</h2>
 		{{if .PortalFeedbackResult}}<p class="flash flash--success">Die Rückmeldung wurde gespeichert.</p>{{end}}
-		<form method="post" action="/s/portal/{{.PortalToken}}/feedback"><input type="hidden" name="status" value="confirmed"><button class="btn btn--primary" type="submit">Rechnungsstand bestätigen</button></form>
-		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="/s/portal/{{.PortalToken}}/feedback" class="form">
+		<form method="post" action="{{.PortalBase}}/feedback"><input type="hidden" name="status" value="confirmed"><button class="btn btn--primary" type="submit">Rechnungsstand bestätigen</button></form>
+		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="{{.PortalBase}}/feedback" class="form">
 			<input type="hidden" name="status" value="disputed">
 			<label class="field"><span>Betroffene Position (optional)</span><select class="select" name="line"><option value="">Gesamtrechnung</option>{{range $i, $line := .Invoice.Content.Lines}}<option value="{{$i}}">{{$line.Label}} · {{date $line.Date}}</option>{{end}}</select></label>
 			<label class="field"><span>Einwand</span><textarea class="input" name="message" rows="3" maxlength="1000" required></textarea></label>

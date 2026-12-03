@@ -33,7 +33,7 @@ func statementBelegData(extra map[string]any) map[string]any {
 func TestStatementShareEmptyState(t *testing.T) {
 	t.Parallel()
 	page := execPage(t, "statement_share", map[string]any{
-		"User": nil, "Title": "Zwischenstand 2026", "StatementToken": "tok",
+		"User": nil, "Title": "Zwischenstand 2026", "StatementBase": "/s/konto/tok",
 		"Statement": map[string]any{
 			"Issuer": "Übungshof", "Recipient": "Hof <Gruber>", "Year": 2026,
 			"AsOf": time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC), "Pending": nil,
@@ -71,7 +71,7 @@ func TestStatementShareBelegLines(t *testing.T) {
 		}
 	}
 	page := execPage(t, "statement_share", map[string]any{
-		"User": nil, "Title": "Zwischenstand 2026", "StatementToken": "tok",
+		"User": nil, "Title": "Zwischenstand 2026", "StatementBase": "/s/konto/tok",
 		"Statement": map[string]any{
 			"Issuer": "Übungshof", "Recipient": "Hof Gruber", "Year": 2026,
 			"AsOf":    time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC),

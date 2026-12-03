@@ -6,14 +6,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/auth"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
-	"github.com/d0linger/treckrr/internal/web"
 )
 
 // Statement links ("Zwischenstand teilen") show a neighbor the year's work that
@@ -267,7 +263,7 @@ func (s *Server) handleSharedStatement(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	data := pageData{
 		"Title": "Zwischenstand " + strconv.Itoa(view.Year), "Theme": s.themeFromCookie(r),
-		"Statement": view, "StatementToken": token, "FeedbackResult": feedbackResult(r),
+		"Statement": view, "StatementBase": "/s/konto/" + token, "FeedbackResult": feedbackResult(r),
 	}
 	s.render(w, r, "statement_share", data)
 }
@@ -279,64 +275,14 @@ func (s *Server) handleStatementFeedback(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		s.badRequest(w, "Die Rückmeldung konnte nicht verarbeitet werden.")
+	feedback, ok := s.statementFeedbackFromForm(w, r, neighborID, yearID)
+	if !ok {
 		return
 	}
-	status := r.FormValue("status")
-	if status != "confirmed" && status != "disputed" {
-		s.badRequest(w, "Ungültige Rückmeldung.")
+	err := s.store.CreateStatementFeedback(r.Context(), shareID, neighborID, yearID,
+		feedback.Status, feedback.Label, feedback.Amount, feedback.Message)
+	if !s.feedbackStored(w, r, "statement feedback", err) {
 		return
 	}
-	message := strings.TrimSpace(r.FormValue("message"))
-	if utf8.RuneCountInString(message) > maxNoteLen {
-		s.badRequest(w, "Die Nachricht ist zu lang.")
-		return
-	}
-	if status == "disputed" && message == "" {
-		s.badRequest(w, "Bitte den Einwand kurz beschreiben.")
-		return
-	}
-	var label string
-	var amount decimal.NullDecimal
-	if raw := strings.TrimSpace(r.FormValue("line")); raw != "" && status == "disputed" {
-		index, key, keyed := strings.Cut(raw, ":")
-		idx, err := strconv.Atoi(index)
-		if err != nil || idx < 0 || len(index) > 6 || !keyed || len(key) != 64 {
-			s.badRequest(w, "Ungültige Position.")
-			return
-		}
-		content, err := s.store.BuildPendingInvoiceContent(r.Context(), yearID, neighborID)
-		if err != nil && !errors.Is(err, store.ErrNoPendingEntries) {
-			s.serverError(w, "statement feedback: lines", err)
-			return
-		}
-		if err != nil || idx >= len(content.Lines) || content.Lines[idx].FeedbackKey() != key {
-			s.badRequest(w, "Die Positionen haben sich inzwischen geändert. Bitte die Seite neu laden und den Einwand erneut senden.")
-			return
-		}
-		line := content.Lines[idx]
-		label = web.Date(line.Date) + " · " + line.Label
-		if utf8.RuneCountInString(label) > 300 {
-			label = string([]rune(label)[:300])
-		}
-		amount = decimal.NullDecimal{Decimal: line.Cost, Valid: true}
-	}
-	if status == "confirmed" {
-		message = ""
-	}
-	err := s.store.CreateStatementFeedback(r.Context(), shareID, neighborID, yearID, status, label, amount, message)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		s.notFound(w, r)
-		return
-	case errors.Is(err, store.ErrFeedbackLimit):
-		writeErrorPage(w, http.StatusTooManyRequests, "Zu viele Rückmeldungen",
-			"Über diesen Link wurden heute bereits viele Rückmeldungen gesendet. Bitte morgen erneut versuchen.")
-		return
-	case err != nil:
-		s.serverError(w, "statement feedback", err)
-		return
-	}
-	redirect(w, r, "/s/konto/"+token+"?feedback="+status)
+	redirect(w, r, "/s/konto/"+token+"?feedback="+feedback.Status)
 }
