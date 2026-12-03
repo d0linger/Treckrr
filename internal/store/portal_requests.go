@@ -124,6 +124,10 @@ func (r PortalRequest) PartlyApplied() bool {
 	return (r.NewEmail != "" && !r.Applied("email")) || (r.NewAddress != "" && !r.Applied("address"))
 }
 
+// Revision identifies the state a reply refers to. It changes with every
+// action of either side, so an answer sent from a stale page is recognized.
+func (r PortalRequest) Revision() int64 { return r.UpdatedAt.UnixMicro() }
+
 // HasMeter reports whether the request carries hour-meter readings.
 func (r PortalRequest) HasMeter() bool { return r.MeterStart.Valid && r.MeterEnd.Valid }
 
@@ -210,35 +214,27 @@ func (s *Store) CreatePortalRequest(ctx context.Context, shareID, neighborID int
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	var perms PortalPermissions
-	err = tx.QueryRowContext(ctx, `
-		SELECT sh.allow_jobs, sh.allow_contact, sh.allow_usage
-		  FROM neighbor_portal_shares sh JOIN neighbors n ON n.id = sh.neighbor_id
-		 WHERE sh.id = $1 AND sh.neighbor_id = $2 AND sh.expires_at > now() AND NOT n.anonymized
-		 FOR UPDATE OF sh`, shareID, neighborID).Scan(&perms.Jobs, &perms.Contact, &perms.Usage)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
-	}
-	if err != nil {
-		return 0, err
-	}
 	switch req.Kind {
-	case PortalKindJob:
-		if !perms.Jobs {
-			return 0, ErrNotFound
-		}
-	case PortalKindContact:
-		if !perms.Contact {
-			return 0, ErrNotFound
-		}
-	case PortalKindUsage:
-		if !perms.Usage {
-			return 0, ErrNotFound
-		}
+	case PortalKindJob, PortalKindContact, PortalKindUsage:
 	default:
 		return 0, fmt.Errorf("create portal request: unsupported kind %q", req.Kind)
 	}
-	// Count after acquiring the link lock, with a fresh READ COMMITTED snapshot.
+	perms, err := lockPortalShare(ctx, tx, shareID, neighborID)
+	if err != nil {
+		return 0, err
+	}
+	if !perms.Allows(req.Kind) {
+		return 0, ErrNotFound
+	}
+	// The link lock covers the daily allowance of this link. The undecided
+	// limit counts across all links of the neighbor, so writers through
+	// different links queue on the neighbor as well; always after the link
+	// lock, which keeps the order the same everywhere.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 2))`,
+		fmt.Sprintf("portal-requests:%d", neighborID)); err != nil {
+		return 0, err
+	}
+	// Count after acquiring both locks, with a fresh READ COMMITTED snapshot.
 	var today, undecided int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT (SELECT count(*) FROM neighbor_portal_requests
@@ -273,26 +269,39 @@ func (s *Store) CreatePortalRequest(ctx context.Context, shareID, neighborID int
 }
 
 // ReplyPortalRequest records the neighbor's answer through a still-active
-// link: accepting a proposed appointment, asking for another one, or
-// answering a question. Any other state yields ErrPortalRequestState.
-func (s *Store) ReplyPortalRequest(ctx context.Context, shareID, neighborID, requestID int64, action, reply string) error {
+// link that allows the request's kind: accepting a proposed appointment,
+// asking for another one, or answering a question. revision is the
+// PortalRequest.Revision the answer was written against: when the operator
+// has changed the request since (another appointment, another question), or
+// the request is in any other state, the reply is refused with
+// ErrPortalRequestState and nothing changes.
+func (s *Store) ReplyPortalRequest(ctx context.Context, shareID, neighborID, requestID, revision int64, action, reply string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	if err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
+	perms, err := lockPortalShare(ctx, tx, shareID, neighborID)
+	if err != nil {
 		return err
 	}
-	var status string
+	var status, kind string
+	var current int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT status FROM neighbor_portal_requests WHERE id = $1 AND neighbor_id = $2 FOR UPDATE`,
-		requestID, neighborID).Scan(&status)
+		SELECT status, kind, (extract(epoch FROM updated_at) * 1000000)::bigint
+		  FROM neighbor_portal_requests WHERE id = $1 AND neighbor_id = $2 FOR UPDATE`,
+		requestID, neighborID).Scan(&status, &kind, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if !perms.Allows(kind) {
+		return ErrNotFound
+	}
+	if current != revision {
+		return ErrPortalRequestState
 	}
 	var next string
 	switch {
@@ -537,14 +546,15 @@ func (s *Store) OpenPortalRequestCount(ctx context.Context) (int, error) {
 }
 
 // portalRequestSources offers every request that waits for the operator as a
-// notification for writers. The key carries the last change, so a neighbor's
-// reply to a proposal or question notifies again.
+// notification for writers: new ones, answered ones and accepted
+// appointments. The key carries the last change, so a neighbor's reply to a
+// proposal or question notifies again.
 func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.kind, n.name, r.item_label, r.neighbor_reply <> '',
+		SELECT r.id, r.kind, n.name, r.item_label, r.neighbor_reply <> '', r.status = 'agreed',
 		       (extract(epoch FROM r.updated_at) * 1000000)::bigint
 		  FROM neighbor_portal_requests r JOIN neighbors n ON n.id = r.neighbor_id
-		 WHERE r.status = 'open' AND r.updated_at > now() - interval '60 days' AND NOT n.anonymized
+		 WHERE r.status IN ('open', 'agreed') AND r.updated_at > now() - interval '60 days' AND NOT n.anonymized
 		 ORDER BY r.id`)
 	if err != nil {
 		return nil, err
@@ -554,8 +564,8 @@ func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource,
 	for rows.Next() {
 		var id, changed int64
 		var kind, name, item string
-		var replied bool
-		if err := rows.Scan(&id, &kind, &name, &item, &replied, &changed); err != nil {
+		var replied, agreed bool
+		if err := rows.Scan(&id, &kind, &name, &item, &replied, &agreed, &changed); err != nil {
 			return nil, err
 		}
 		source := NotificationSource{
@@ -566,6 +576,8 @@ func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource,
 			Href: "/anfragen?anfrage=" + strconv.FormatInt(id, 10), WriterOnly: true,
 		}
 		switch {
+		case agreed:
+			source.Title = "Termin zugesagt"
 		case replied:
 			source.Title = "Antwort aus dem Nachbarportal"
 		case kind == PortalKindContact:

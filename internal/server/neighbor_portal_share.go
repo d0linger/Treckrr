@@ -195,11 +195,13 @@ func (s *Server) portalShareData(w http.ResponseWriter, r *http.Request, data pa
 		eventViews = append(eventViews, portalEventView{Label: portalEventLabel(event.Event), CreatedAt: event.CreatedAt})
 	}
 	data["PortalEvents"] = eventViews
-	if c, err := s.cookie(r, portalOnceCookie); err == nil && c.Value != "" && len(c.Value) <= maxBelegShareTokenLen {
-		s.setCookie(w, r, &http.Cookie{Name: portalOnceCookie, Value: "", MaxAge: -1})
-		if owner, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(c.Value)); err == nil && ok && owner == neighborID {
-			data["PortalShareToken"], data["PortalShareURL"] = c.Value, s.absoluteURL(r, "/s/nachbar/"+c.Value)
-		}
+	// Best-effort: without the lookup the page renders without the new link.
+	token, _ := s.onceCookieToken(w, r, portalOnceCookie, func(token string) (bool, error) {
+		owner, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(token))
+		return ok && owner == neighborID, err
+	})
+	if token != "" {
+		data["PortalShareToken"], data["PortalShareURL"] = token, s.absoluteURL(r, "/s/nachbar/"+token)
 	}
 	return nil
 }

@@ -136,16 +136,19 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		}
 		data["Shares"] = selectedShares
 		data["ShareDayOptions"], data["ShareDefaultDays"] = belegShareDayOptions, belegShareDefaultDays
-		if c, err := s.cookie(r, shareOnceCookie); err == nil && c.Value != "" && len(c.Value) <= maxBelegShareTokenLen {
-			s.setCookie(w, r, &http.Cookie{Name: shareOnceCookie, Value: "", MaxAge: -1})
-			_, nID, yID, iID, ok, err := s.store.ResolveInvoiceBelegShareAccess(r.Context(), store.HashToken(c.Value))
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				s.serverError(w, "invoice new share", err)
-				return
+		token, err := s.onceCookieToken(w, r, shareOnceCookie, func(token string) (bool, error) {
+			_, nID, yID, iID, ok, err := s.store.ResolveInvoiceBelegShareAccess(r.Context(), store.HashToken(token))
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
 			}
-			if ok && nID == neighbor.ID && yID == year.ID && iID == invoice.ID {
-				data["ShareToken"], data["ShareURL"] = c.Value, s.absoluteURL(r, "/s/portal/"+c.Value)
-			}
+			return ok && nID == neighbor.ID && yID == year.ID && iID == invoice.ID, err
+		})
+		if err != nil {
+			s.serverError(w, "invoice new share", err)
+			return
+		}
+		if token != "" {
+			data["ShareToken"], data["ShareURL"] = token, s.absoluteURL(r, "/s/portal/"+token)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

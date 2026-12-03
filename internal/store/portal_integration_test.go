@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,16 +194,44 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 		t.Fatalf("proposal = %+v err=%v", req, err)
 	}
 
-	if err := st.ReplyPortalRequest(ctx, share, neighborID+1, id, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrNotFound) {
+	// rev is the state a reply form would carry right now.
+	rev := func() int64 {
+		t.Helper()
+		current, err := st.GetPortalRequest(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current.Revision()
+	}
+	// The operator replaces the appointment while the neighbor still has the
+	// first one on screen: accepting from that page must not agree to the new one.
+	stale := req.Revision()
+	if req, err = st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionPropose, ProposedAt: "2027-03-12 08:00", By: "op"}); err != nil || req.Revision() == stale {
+		t.Fatalf("replaced proposal = %+v err=%v", req, err)
+	}
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, stale, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
+		t.Fatalf("acceptance of a replaced appointment: err=%v, want ErrPortalRequestState", err)
+	}
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, 0, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
+		t.Fatalf("acceptance without a revision: err=%v, want ErrPortalRequestState", err)
+	}
+	if req, err = st.GetPortalRequest(ctx, id); err != nil || req.Status != store.PortalProposed || req.ProposedAt.Format("2006-01-02") != "2027-03-12" {
+		t.Fatalf("after the refused acceptance: %+v err=%v", req, err)
+	}
+	if err := st.ReplyPortalRequest(ctx, share, neighborID+1, id, rev(), store.PortalReplyAccept, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("reply as another neighbor: err=%v, want ErrNotFound", err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyAnswer, "Ja"); !errors.Is(err, store.ErrPortalRequestState) {
+	// A link that may not ask for work may not agree to an appointment either.
+	if err := st.ReplyPortalRequest(ctx, readOnly, neighborID, id, rev(), store.PortalReplyAccept, ""); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("reply through a link without the right: err=%v, want ErrNotFound", err)
+	}
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAnswer, "Ja"); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("answer to a proposal: err=%v", err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyCounter, ""); !errors.Is(err, store.ErrPortalRequestState) {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyCounter, ""); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("empty counter-proposal: err=%v", err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyCounter, "Lieber Donnerstag"); err != nil {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyCounter, "Lieber Donnerstag"); err != nil {
 		t.Fatal(err)
 	}
 	if req, err = st.GetPortalRequest(ctx, id); err != nil || req.Status != store.PortalOpen || req.NeighborReply != "Lieber Donnerstag" {
@@ -218,20 +247,28 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 	if _, err := st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionAsk, Note: "Vormittag oder Nachmittag?"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("accepting a question: err=%v", err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyAnswer, "Vormittag"); err != nil {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAnswer, "Vormittag"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionPropose, ProposedAt: "2027-03-11 08:00"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyAccept, "ignored"); err != nil {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAccept, "ignored"); err != nil {
 		t.Fatal(err)
 	}
 	if req, err = st.GetPortalRequest(ctx, id); err != nil || req.Status != store.PortalAgreed || req.NeighborReply != "" || req.Closed() {
 		t.Fatalf("after the acceptance: %+v err=%v", req, err)
+	}
+	// An accepted appointment is the operator's turn again and says so.
+	if err := st.RefreshNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notes, err = st.ListNotifications(ctx, editorID, 100)
+	if err != nil || len(notes) != 3 || !slices.ContainsFunc(notes, func(n store.Notification) bool { return n.Title == "Termin zugesagt" }) {
+		t.Fatalf("notifications after the acceptance: %+v err=%v, want 3 with the acceptance", notes, err)
 	}
 
 	// A booking of another neighbor is never linked to the request.
@@ -254,7 +291,7 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 	if _, err := st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionDecline, Note: "zu spät"}); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("deciding a closed request: err=%v", err)
 	}
-	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
+	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("reply to a closed request: err=%v", err)
 	}
 	if _, err := st.DecidePortalRequest(ctx, 1<<40, store.PortalDecision{Action: store.PortalActionDone}); !errors.Is(err, store.ErrNotFound) {

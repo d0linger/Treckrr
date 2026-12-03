@@ -8,7 +8,8 @@
 	{{if eq .PortalSent "job"}}<p class="flash flash--success" role="status">Anfrage gesendet. Sie bucht nichts; die Antwort erscheint hier.</p>
 	{{else if eq .PortalSent "usage"}}<p class="flash flash--success" role="status">Meldung gesendet. Nach der Prüfung erscheint die Leistung in Ihrem Zwischenstand.</p>
 	{{else if eq .PortalSent "contact"}}<p class="flash flash--success" role="status">Änderung gesendet. Ihre Daten bleiben unverändert, bis sie geprüft ist.</p>
-	{{else if eq .PortalSent "antwort"}}<p class="flash flash--success" role="status">Antwort gesendet.</p>{{end}}
+	{{else if eq .PortalSent "antwort"}}<p class="flash flash--success" role="status">Antwort gesendet.</p>
+	{{else if eq .PortalSent "geaendert"}}<p class="flash flash--error" role="alert">Diese Anfrage hat sich inzwischen geändert. Ihre Antwort wurde nicht gesendet – bitte den aktuellen Stand prüfen und erneut antworten.</p>{{end}}
 
 	{{range .Requests}}
 	<article class="card stack stack--tight portal-req" id="anfrage-{{.ID}}">
@@ -33,12 +34,15 @@
 		</div>
 		{{end}}
 		{{with .NeighborReply}}<p class="portal-req__quote"><span class="muted small">Ihre Antwort</span>{{.}}</p>{{end}}
-		{{if eq .Status "proposed"}}
+		{{if and .AwaitsNeighbor (not ($.PortalPermissions.Allows .Kind))}}
+		<p class="muted small">Antworten ist über diesen Link nicht möglich.</p>
+		{{else if eq .Status "proposed"}}
 		<div class="portal-req__reply no-print">
-			<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort"><input type="hidden" name="action" value="accept"><button class="btn btn--primary" type="submit">Termin passt</button></form>
+			<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort"><input type="hidden" name="action" value="accept"><input type="hidden" name="rev" value="{{.Revision}}"><button class="btn btn--primary" type="submit">Termin passt</button></form>
 			<details class="disclosure disclosure--plain"><summary>Anderer Termin</summary>
 				<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort" class="form">
 					<input type="hidden" name="action" value="counter">
+					<input type="hidden" name="rev" value="{{.Revision}}">
 					<label class="field"><span>Wann passt es besser?</span><textarea class="input" name="reply" rows="2" maxlength="500" required></textarea></label>
 					<button class="btn btn--ghost" type="submit">Antwort senden</button>
 				</form>
@@ -47,6 +51,7 @@
 		{{else if eq .Status "question"}}
 		<form method="post" action="{{$.PortalBase}}/anfragen/{{.ID}}/antwort" class="form no-print">
 			<input type="hidden" name="action" value="answer">
+			<input type="hidden" name="rev" value="{{.Revision}}">
 			<label class="field"><span>Ihre Antwort</span><textarea class="input" name="reply" rows="2" maxlength="500" required></textarea></label>
 			<button class="btn btn--primary" type="submit">Antwort senden</button>
 		</form>

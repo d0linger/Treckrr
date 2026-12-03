@@ -38,11 +38,13 @@ func (i portalInboxItem) MeterMatches() bool {
 }
 
 // portalProposeDefault is the appointment the proposal form starts with: the
-// one already proposed, else 08:00 on the first day the neighbor asked for, or
-// tomorrow when that day is not ahead (a past default would be refused).
+// one already proposed while its day has not passed, else 08:00 on the first
+// day the neighbor asked for, or tomorrow when that day is not ahead (a past
+// default would be refused).
 func portalProposeDefault(req store.PortalRequest, tomorrow time.Time) string {
 	const day = "2006-01-02"
-	if req.ProposedAt != nil {
+	// An appointment whose day has passed would be refused when sent again.
+	if req.ProposedAt != nil && req.ProposedAt.Format(day) >= tomorrow.AddDate(0, 0, -1).Format(day) {
 		return req.ProposedAt.Format(day + "T15:04")
 	}
 	start := tomorrow.Format(day)
@@ -61,26 +63,36 @@ func portalBookURL(req store.PortalRequest) string {
 	return target
 }
 
-// handlePortalInbox lists the requests from all neighbors.
+// handlePortalInbox lists the requests from all neighbors, or shows the one
+// request a notification names.
 func (s *Server) handlePortalInbox(w http.ResponseWriter, r *http.Request) {
-	// A notification names one request: show the list it is in, at its anchor.
-	if id, err := strconv.ParseInt(r.URL.Query().Get("anfrage"), 10, 64); err == nil && id > 0 {
-		target := "/anfragen"
-		if req, err := s.store.GetPortalRequest(r.Context(), id); err == nil && req.Closed() {
-			target += "?ansicht=erledigt"
-		}
-		redirect(w, r, target+"#anfrage-"+itoa64(id))
-		return
-	}
 	filter := store.PortalRequestFilter{Limit: portalInboxLimit, Closed: r.URL.Query().Get("ansicht") == "erledigt"}
 	switch kind := r.URL.Query().Get("art"); kind {
 	case store.PortalKindJob, store.PortalKindContact, store.PortalKindUsage:
 		filter.Kind = kind
 	}
-	requests, err := s.store.ListPortalRequests(r.Context(), filter)
-	if err != nil {
-		s.serverError(w, "portal inbox: list", err)
-		return
+	var requests []store.PortalRequest
+	single := false
+	if id, perr := strconv.ParseInt(r.URL.Query().Get("anfrage"), 10, 64); perr == nil && id > 0 {
+		// Shown on its own, so the request is found however long the lists
+		// have grown since the notification was written.
+		req, err := s.store.GetPortalRequest(r.Context(), id)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			redirect(w, r, "/anfragen")
+			return
+		case err != nil:
+			s.serverError(w, "portal inbox: request", err)
+			return
+		}
+		requests, single = []store.PortalRequest{req}, true
+		filter = store.PortalRequestFilter{Closed: req.Closed()}
+	} else {
+		var err error
+		if requests, err = s.store.ListPortalRequests(r.Context(), filter); err != nil {
+			s.serverError(w, "portal inbox: list", err)
+			return
+		}
 	}
 	counts, err := s.store.CountPortalRequests(r.Context())
 	if err != nil {
@@ -129,7 +141,7 @@ func (s *Server) handlePortalInbox(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	data := s.newPage(w, r, "Anfragen", "requests")
-	data["Requests"], data["Counts"], data["Filter"] = items, counts, filter
+	data["Requests"], data["Counts"], data["Filter"], data["Single"] = items, counts, filter, single
 	s.render(w, r, "portal_inbox", data)
 }
 

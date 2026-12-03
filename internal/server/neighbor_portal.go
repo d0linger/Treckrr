@@ -212,24 +212,33 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 	}
 	for _, h := range statement.Years {
 		year := portalYear{ID: h.YearID, Year: h.Year, Completed: h.Status == models.YearCompleted, Net: h.Net, Paid: h.PaidAmount}
-		if year.Remaining, err = s.store.AccountRemaining(ctx, h.YearID, access.Neighbor.ID); err != nil {
-			return home, err
-		}
 		invoices, err := s.store.ListActiveInvoices(ctx, h.YearID, access.Neighbor.ID)
 		if err != nil {
 			return home, err
 		}
-		if len(invoices) > 0 {
-			settlement, err := s.store.ReadAccountSettlement(ctx, h.YearID, access.Neighbor.ID)
+		if len(invoices) == 0 {
+			if year.Remaining, err = s.store.AccountRemaining(ctx, h.YearID, access.Neighbor.ID); err != nil {
+				return home, err
+			}
+		} else {
+			// The year's balance and the open rest of its invoices come from
+			// one snapshot: a payment booked in between cannot make the year
+			// say one amount and its only invoice another.
+			account, err := s.store.ReadInvoiceAccountReconciliation(ctx, h.YearID, access.Neighbor.ID)
 			if err != nil {
 				return home, err
 			}
-			open := make(map[int64]decimal.Decimal, len(settlement.Allocations.Invoices))
-			for _, allocation := range settlement.Allocations.Invoices {
+			year.Remaining = account.AnnualRemaining
+			open := make(map[int64]decimal.Decimal, len(account.Allocations.Invoices))
+			for _, allocation := range account.Allocations.Invoices {
 				open[allocation.InvoiceID] = allocation.Remaining
 			}
 			for _, invoice := range invoices {
-				row := portalInvoice{ID: invoice.ID, Number: invoice.Number, IssuedOn: invoice.IssuedOn, Remaining: open[invoice.ID]}
+				rest, known := open[invoice.ID]
+				if !known {
+					continue // issued after the snapshot: listed on the next load
+				}
+				row := portalInvoice{ID: invoice.ID, Number: invoice.Number, IssuedOn: invoice.IssuedOn, Remaining: rest}
 				if invoice.Content != nil {
 					row.Gross, row.Viewable = invoice.Content.Gross, true
 				}
@@ -266,7 +275,7 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 	home.HasRequests = len(requests) > 0
 	for _, req := range requests {
 		switch {
-		case req.AwaitsNeighbor():
+		case req.AwaitsNeighbor() && home.Permissions.Allows(req.Kind):
 			home.AwaitingMe++
 		case !req.Closed():
 			home.Undecided++
@@ -287,7 +296,8 @@ func (s *Server) portalRequestYear(r *http.Request, years []store.NeighborYearHi
 		if err != nil {
 			return nil, err
 		}
-		if year.Base == nil {
+		// The year may have been completed since the history was read.
+		if year.Base == nil || year.Completed() {
 			continue
 		}
 		return year, nil
@@ -315,10 +325,14 @@ func (s *Server) handleNeighborPortal(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "portal_home", data)
 }
 
+// portalSentChanged is the notice for an answer that was written against an
+// older state of the request and therefore not stored.
+const portalSentChanged = "geaendert"
+
 // portalSentNotice accepts only the notices the portal's own forms produce.
 func portalSentNotice(r *http.Request) string {
 	switch sent := r.URL.Query().Get("gesendet"); sent {
-	case store.PortalKindJob, store.PortalKindContact, store.PortalKindUsage, "antwort":
+	case store.PortalKindJob, store.PortalKindContact, store.PortalKindUsage, "antwort", portalSentChanged:
 		return sent
 	default:
 		return ""

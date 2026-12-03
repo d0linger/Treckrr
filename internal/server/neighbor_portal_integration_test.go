@@ -15,7 +15,10 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
-var portalLinkRe = regexp.MustCompile(`/s/nachbar/([A-Za-z0-9_-]+)`)
+var (
+	portalLinkRe = regexp.MustCompile(`/s/nachbar/([A-Za-z0-9_-]+)`)
+	portalRevRe  = regexp.MustCompile(`name="rev" value="(\d+)"`)
+)
 
 // portalClient is an anonymous browser: no session, no followed redirects.
 type portalClient struct {
@@ -43,7 +46,10 @@ func (c portalClient) do(method, path string, form url.Values) (int, http.Header
 		c.t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.t.Fatalf("%s %s: reading the body: %v", method, path, err)
+	}
 	return resp.StatusCode, resp.Header, string(body)
 }
 
@@ -73,6 +79,50 @@ func (e *itEnv) createPortalLink(nid int64, rights ...string) string {
 		e.t.Fatal("created portal link was not revealed on the account page")
 	}
 	return match[1]
+}
+
+// replyRevision reads, from the neighbor's request list, the state the reply
+// forms were rendered for. Only one request may await an answer at a time.
+func (c portalClient) replyRevision(base string) string {
+	c.t.Helper()
+	status, page := c.get(base + "/anfragen")
+	matches := portalRevRe.FindAllStringSubmatch(page, -1)
+	if status != http.StatusOK || len(matches) == 0 {
+		c.t.Fatalf("request list: status %d, %d reply forms", status, len(matches))
+	}
+	for _, match := range matches[1:] {
+		if match[1] != matches[0][1] {
+			c.t.Fatalf("reply forms of more than one request: %v", matches)
+		}
+	}
+	return matches[0][1]
+}
+
+// otherBillingYear creates a billing year the fixture neighbor is not part of.
+func (e *itEnv) otherBillingYear() int64 {
+	e.t.Helper()
+	baseID, err := e.st.CreateEmptyBase(e.ctx, e.year+1, "Portal-Fremdjahr "+e.uname)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	yearID, err := e.st.CreateBillingYear(e.ctx, e.year+1, baseID, "Portal-Fremdjahr "+e.uname)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() {
+		for _, query := range []string{
+			`DELETE FROM billing_year_neighbors WHERE billing_year_id=$1`,
+			`DELETE FROM billing_years WHERE id=$1`,
+		} {
+			if _, err := e.pool.ExecContext(e.ctx, query, yearID); err != nil {
+				e.t.Error(err)
+			}
+		}
+		if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, baseID); err != nil {
+			e.t.Error(err)
+		}
+	})
+	return yearID
 }
 
 // TestNeighborPortalReadIntegration follows a portal link through everything
@@ -152,8 +202,18 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 	if strings.Contains(statement, "PRIVATE NOTIZ") || strings.Contains(statement, "/s/konto/") {
 		t.Error("portal statement leaks a note or links to the single-purpose route")
 	}
-	if status, _ := public.get(base + "/jahr/" + itoa64(yid+1_000_000)); status != http.StatusNotFound {
-		t.Fatalf("foreign year: status %d, want 404", status)
+	// A year that exists, but without this neighbor, is as absent as an unknown one.
+	otherYear := e.otherBillingYear()
+	for _, path := range []string{"/jahr/" + itoa64(otherYear), "/jahr/" + itoa64(otherYear) + "/preisblatt.pdf", "/jahr/" + itoa64(yid+1_000_000)} {
+		if status, _ := public.get(base + path); status != http.StatusNotFound {
+			t.Fatalf("year without the neighbor %s: status %d, want 404", path, status)
+		}
+	}
+	if status, _, _ := public.post(base+"/jahr/"+itoa64(otherYear)+"/feedback", url.Values{"status": {"confirmed"}}); status != http.StatusNotFound {
+		t.Fatalf("feedback on a year without the neighbor: status %d, want 404", status)
+	}
+	if strings.Contains(home, "/jahr/"+itoa64(otherYear)) {
+		t.Error("portal home links a year the neighbor is not part of")
 	}
 	if status, header, _ := public.do(http.MethodGet, base+"/jahr/"+itoa64(yid)+"/preisblatt.pdf", nil); status != http.StatusOK || header.Get("Content-Type") != "application/pdf" {
 		t.Fatalf("price sheet: status %d type %q", status, header.Get("Content-Type"))
@@ -317,8 +377,14 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		WHERE u.username=$1 AND n.kind='request' AND n.href=$2`, e.uname, "/anfragen?anfrage="+itoa64(job.ID)).Scan(&notices); err != nil || notices != 1 {
 		t.Fatalf("request notifications = %d err=%v, want 1", notices, err)
 	}
-	if status, _ := e.status(http.MethodGet, "/anfragen?anfrage="+itoa64(job.ID), nil); status != http.StatusOK {
-		t.Fatalf("notification target: status %d", status)
+	// The notification opens that one request, whatever the lists hold by then.
+	if single := e.get("/anfragen?anfrage=" + itoa64(job.ID)); !strings.Contains(single, "Nur die Anfrage aus dem Hinweis") || !strings.Contains(single, "Tor ist offen") {
+		t.Fatal("notification target does not show its request on its own")
+	}
+	// A request that is gone by then falls back to the whole list.
+	if status, list := e.status(http.MethodGet, "/anfragen?anfrage=999999999", nil); status != http.StatusOK ||
+		strings.Contains(list, "Nur die Anfrage aus dem Hinweis") || !strings.Contains(list, "Tor ist offen") {
+		t.Fatalf("notification for a deleted request: status %d", status)
 	}
 
 	// Appointment: proposed by the operator, answered only by the same neighbor.
@@ -333,20 +399,57 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		t.Fatal("neighbor does not see the proposed appointment")
 	}
 	reply := "/anfragen/" + itoa64(job.ID) + "/antwort"
-	if status, _, _ := public.post(foreignBase+reply, url.Values{"action": {"accept"}}); status != http.StatusNotFound {
+	changed := base + "/anfragen?gesendet=geaendert#anfrage-" + itoa64(job.ID)
+	stale := public.replyRevision(base)
+	if status, _, _ := public.post(foreignBase+reply, url.Values{"action": {"accept"}, "rev": {stale}}); status != http.StatusNotFound {
 		t.Fatalf("answer through another neighbor's link: status %d, want 404", status)
 	}
-	if status, _, _ := public.post(base+reply, url.Values{"action": {"counter"}}); status != http.StatusBadRequest {
+	if status, _, _ := public.post(base+reply, url.Values{"action": {"counter"}, "rev": {stale}}); status != http.StatusBadRequest {
 		t.Fatalf("empty counter-proposal: status %d, want 400", status)
 	}
-	if status, _, _ := public.post(base+reply, url.Values{"action": {"delete"}}); status != http.StatusBadRequest {
+	if status, _, _ := public.post(base+reply, url.Values{"action": {"delete"}, "rev": {stale}}); status != http.StatusBadRequest {
 		t.Fatalf("unknown reply action: status %d, want 400", status)
 	}
-	if status, location, _ := public.post(base+reply, url.Values{"action": {"accept"}}); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=antwort" {
+	// A link for the same neighbor without the right to ask for work reads
+	// the request but cannot answer it.
+	readOnlyBase := "/s/nachbar/" + e.createPortalLink(nid)
+	if status, page := public.get(readOnlyBase + "/anfragen"); status != http.StatusOK || !strings.Contains(page, "Passt das?") ||
+		!strings.Contains(page, "Antworten ist über diesen Link nicht möglich.") || strings.Contains(page, `name="rev"`) {
+		t.Fatalf("read-only link on a proposed appointment: status %d", status)
+	}
+	if status, _, _ := public.post(readOnlyBase+reply, url.Values{"action": {"accept"}, "rev": {stale}}); status != http.StatusNotFound {
+		t.Fatalf("answer through a link without the right: status %d, want 404", status)
+	}
+	// The operator moves the appointment while the neighbor still has the old
+	// one on screen: agreeing to it must not agree to the new one unseen.
+	later := time.Now().AddDate(0, 0, 4).Format("2006-01-02") + "T09:30"
+	if page := e.post("/anfragen/"+itoa64(job.ID)+"/termin", url.Values{"proposed_at": {later}, "note": {"Doch einen Tag später"}}); !strings.Contains(page, "Termin vorgeschlagen") {
+		t.Fatal("second proposal was not stored")
+	}
+	for name, rev := range map[string]url.Values{"an outdated": {"rev": {stale}}, "no": {}, "a malformed": {"rev": {"x"}}} {
+		rev.Set("action", "accept")
+		if status, location, _ := public.post(base+reply, rev); status != http.StatusSeeOther || location != changed {
+			t.Fatalf("acceptance with %s revision: status %d location %q, want %q", name, status, location, changed)
+		}
+	}
+	if req, err := e.st.GetPortalRequest(e.ctx, job.ID); err != nil || req.Status != store.PortalProposed {
+		t.Fatalf("an outdated acceptance changed the request: %+v err=%v", req, err)
+	}
+	if _, mine = public.get(base + "/anfragen?gesendet=geaendert"); !strings.Contains(mine, "hat sich inzwischen geändert") || !strings.Contains(mine, "Doch einen Tag später") {
+		t.Fatal("neighbor is not told that the request changed")
+	}
+	current := public.replyRevision(base)
+	if current == stale {
+		t.Fatal("a new proposal kept the revision of the old one")
+	}
+	if status, location, _ := public.post(base+reply, url.Values{"action": {"accept"}, "rev": {current}}); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=antwort" {
 		t.Fatalf("acceptance: status %d location %q", status, location)
 	}
-	if status, _, _ := public.post(base+reply, url.Values{"action": {"accept"}}); status != http.StatusBadRequest {
-		t.Fatalf("second acceptance: status %d, want 400", status)
+	if status, location, _ := public.post(base+reply, url.Values{"action": {"accept"}, "rev": {current}}); status != http.StatusSeeOther || location != changed {
+		t.Fatalf("second acceptance: status %d location %q, want %q", status, location, changed)
+	}
+	if req, err := e.st.GetPortalRequest(e.ctx, job.ID); err != nil || req.Status != store.PortalAgreed {
+		t.Fatalf("request after the acceptance: %+v err=%v", req, err)
 	}
 
 	// The booking form is pre-filled; nothing is booked by opening it.
@@ -430,8 +533,9 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	if _, mine = public.get(base + "/anfragen"); !strings.Contains(mine, "Welcher Acker?") || !strings.Contains(mine, `value="answer"`) {
 		t.Fatal("neighbor does not see the question")
 	}
-	if status, _, _ := public.post(base+"/anfragen/"+itoa64(report.ID)+"/antwort", url.Values{"action": {"answer"}, "reply": {"Hofacker"}}); status != http.StatusSeeOther {
-		t.Fatalf("answer: status %d", status)
+	if status, location, _ := public.post(base+"/anfragen/"+itoa64(report.ID)+"/antwort",
+		url.Values{"action": {"answer"}, "reply": {"Hofacker"}, "rev": {public.replyRevision(base)}}); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=antwort" {
+		t.Fatalf("answer: status %d location %q", status, location)
 	}
 	if inbox = e.get("/anfragen"); !strings.Contains(inbox, "Antwort vom Nachbarn") || !strings.Contains(inbox, "Hofacker") {
 		t.Error("inbox does not show the neighbor's answer")

@@ -21,6 +21,20 @@ type PortalPermissions struct {
 // Any reports whether the link allows at least one kind of request.
 func (p PortalPermissions) Any() bool { return p.Jobs || p.Contact || p.Usage }
 
+// Allows reports whether the link may file and answer requests of a kind.
+func (p PortalPermissions) Allows(kind string) bool {
+	switch kind {
+	case PortalKindJob:
+		return p.Jobs
+	case PortalKindContact:
+		return p.Contact
+	case PortalKindUsage:
+		return p.Usage
+	default:
+		return false
+	}
+}
+
 // PortalShare is one revocable public link to a neighbor's portal across all
 // billing years. Only the hash of its bearer token is stored.
 type PortalShare struct {
@@ -166,7 +180,7 @@ func (s *Store) RecordPortalEvent(ctx context.Context, shareID, neighborID int64
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	// Lock the link first so concurrent views cannot each pass the hourly
 	// check; the check then runs with a fresh READ COMMITTED snapshot.
-	if err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
+	if _, err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
 		return err
 	}
 	var recent bool
@@ -205,18 +219,20 @@ func (s *Store) ListPortalEvents(ctx context.Context, neighborID int64, limit in
 }
 
 // lockPortalShare locks a still-active link of the given neighbor for the
-// rest of the transaction. A revoked or expired link and one of an anonymized
-// neighbor yield ErrNotFound.
-func lockPortalShare(ctx context.Context, tx *sql.Tx, shareID, neighborID int64) error {
-	var id int64
+// rest of the transaction and returns what it allows. A revoked or expired
+// link and one of an anonymized neighbor yield ErrNotFound. Expiry is judged
+// at the start of the transaction, that is when the request arrived.
+func lockPortalShare(ctx context.Context, tx *sql.Tx, shareID, neighborID int64) (PortalPermissions, error) {
+	var perms PortalPermissions
 	err := tx.QueryRowContext(ctx, `
-		SELECT sh.id FROM neighbor_portal_shares sh JOIN neighbors n ON n.id = sh.neighbor_id
+		SELECT sh.allow_jobs, sh.allow_contact, sh.allow_usage
+		  FROM neighbor_portal_shares sh JOIN neighbors n ON n.id = sh.neighbor_id
 		 WHERE sh.id = $1 AND sh.neighbor_id = $2 AND sh.expires_at > now() AND NOT n.anonymized
-		 FOR UPDATE OF sh`, shareID, neighborID).Scan(&id)
+		 FOR UPDATE OF sh`, shareID, neighborID).Scan(&perms.Jobs, &perms.Contact, &perms.Usage)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+		return perms, ErrNotFound
 	}
-	return err
+	return perms, err
 }
 
 func insertPortalEvent(ctx context.Context, tx *sql.Tx, shareID, neighborID int64, event string) error {
@@ -264,7 +280,7 @@ func (s *Store) CreatePortalStatementFeedback(ctx context.Context, shareID, neig
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	if err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
+	if _, err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
 		return err
 	}
 	if err := portalFeedbackAllowance(ctx, tx, shareID); err != nil {
@@ -301,7 +317,7 @@ func (s *Store) CreatePortalInvoiceFeedback(ctx context.Context, shareID, invoic
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	if err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
+	if _, err := lockPortalShare(ctx, tx, shareID, neighborID); err != nil {
 		return err
 	}
 	if err := portalFeedbackAllowance(ctx, tx, shareID); err != nil {

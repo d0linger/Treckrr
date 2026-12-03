@@ -541,7 +541,15 @@ func (s *Server) handlePortalRequestReply(w http.ResponseWriter, r *http.Request
 		s.badRequest(w, "Bitte eine kurze Antwort eintragen.")
 		return
 	}
-	err = s.store.ReplyPortalRequest(r.Context(), access.Share.ID, access.Neighbor.ID, requestID, action, reply)
+	// The form carries the state it was rendered for. An answer to an
+	// appointment or question the operator has replaced since is not stored:
+	// the neighbor sees the current state instead of agreeing to it unseen.
+	revision, _ := strconv.ParseInt(trimmed(r, "rev"), 10, 64)
+	err = s.store.ReplyPortalRequest(r.Context(), access.Share.ID, access.Neighbor.ID, requestID, revision, action, reply)
+	if errors.Is(err, store.ErrPortalRequestState) {
+		redirect(w, r, access.Base+"/anfragen?gesendet="+portalSentChanged+"#anfrage-"+itoa64(requestID))
+		return
+	}
 	if !s.portalRequestStored(w, r, "neighbor portal: reply", err) {
 		return
 	}

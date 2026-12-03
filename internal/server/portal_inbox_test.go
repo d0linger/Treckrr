@@ -16,6 +16,8 @@ func TestPortalProposeDefault(t *testing.T) {
 		return &v
 	}
 	proposed := time.Date(2026, 12, 9, 14, 15, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	passed := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name string
 		req  store.PortalRequest
@@ -26,6 +28,9 @@ func TestPortalProposeDefault(t *testing.T) {
 		{"wish is tomorrow", store.PortalRequest{DateFrom: day(2026, 12, 4)}, "2026-12-04T08:00"},
 		{"wish is ahead", store.PortalRequest{DateFrom: day(2026, 12, 20)}, "2026-12-20T08:00"},
 		{"already proposed", store.PortalRequest{DateFrom: day(2026, 12, 20), ProposedAt: &proposed}, "2026-12-09T14:15"},
+		{"proposed for today", store.PortalRequest{ProposedAt: &today}, "2026-12-03T10:00"},
+		{"proposal has passed", store.PortalRequest{ProposedAt: &passed}, "2026-12-04T08:00"},
+		{"proposal has passed, wish is ahead", store.PortalRequest{DateFrom: day(2026, 12, 20), ProposedAt: &passed}, "2026-12-20T08:00"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

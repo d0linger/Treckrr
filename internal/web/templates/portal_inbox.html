@@ -10,12 +10,13 @@
 	</div>
 
 	<nav class="portal-filter" aria-label="Anfragen filtern">
-		<a href="/anfragen" {{if and (not .Filter.Closed) (not .Filter.Kind)}}aria-current="page"{{end}}>Offen · {{.Counts.Undecided}}</a>
-		<a href="/anfragen?art=job" {{if and (not .Filter.Closed) (eq .Filter.Kind "job")}}aria-current="page"{{end}}>Arbeit · {{.Counts.Job}}</a>
-		<a href="/anfragen?art=usage" {{if and (not .Filter.Closed) (eq .Filter.Kind "usage")}}aria-current="page"{{end}}>Nutzung · {{.Counts.Usage}}</a>
-		<a href="/anfragen?art=contact" {{if and (not .Filter.Closed) (eq .Filter.Kind "contact")}}aria-current="page"{{end}}>Kontaktdaten · {{.Counts.Contact}}</a>
-		<a href="/anfragen?ansicht=erledigt" {{if .Filter.Closed}}aria-current="page"{{end}}>Erledigt</a>
+		<a href="/anfragen" {{if and (not .Single) (not .Filter.Closed) (not .Filter.Kind)}}aria-current="page"{{end}}>Offen · {{.Counts.Undecided}}</a>
+		<a href="/anfragen?art=job" {{if and (not .Single) (not .Filter.Closed) (eq .Filter.Kind "job")}}aria-current="page"{{end}}>Arbeit · {{.Counts.Job}}</a>
+		<a href="/anfragen?art=usage" {{if and (not .Single) (not .Filter.Closed) (eq .Filter.Kind "usage")}}aria-current="page"{{end}}>Nutzung · {{.Counts.Usage}}</a>
+		<a href="/anfragen?art=contact" {{if and (not .Single) (not .Filter.Closed) (eq .Filter.Kind "contact")}}aria-current="page"{{end}}>Kontaktdaten · {{.Counts.Contact}}</a>
+		<a href="/anfragen?ansicht=erledigt" {{if and (not .Single) .Filter.Closed}}aria-current="page"{{end}}>Erledigt</a>
 	</nav>
+	{{if .Single}}<p class="muted small">Nur die Anfrage aus dem Hinweis. <a class="link" href="/anfragen{{if .Filter.Closed}}?ansicht=erledigt{{end}}">Alle {{if .Filter.Closed}}erledigten{{else}}offenen{{end}} Anfragen anzeigen</a></p>{{end}}
 
 	{{range .Requests}}
 	<article class="card stack stack--tight portal-req" id="anfrage-{{.ID}}">

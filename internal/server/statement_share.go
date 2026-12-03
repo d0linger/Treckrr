@@ -168,11 +168,13 @@ func (s *Server) statementShareData(w http.ResponseWriter, r *http.Request, data
 	}
 	data["StatementShares"] = shares
 	data["ShareDayOptions"], data["ShareDefaultDays"] = belegShareDayOptions, belegShareDefaultDays
-	if c, err := s.cookie(r, statementOnceCookie); err == nil && c.Value != "" && len(c.Value) <= maxBelegShareTokenLen {
-		s.setCookie(w, r, &http.Cookie{Name: statementOnceCookie, Value: "", MaxAge: -1})
-		if _, nID, yID, ok, err := s.store.ResolveStatementShare(r.Context(), store.HashToken(c.Value)); err == nil && ok && nID == neighborID && yID == yearID {
-			data["StatementShareToken"], data["StatementShareURL"] = c.Value, s.absoluteURL(r, "/s/konto/"+c.Value)
-		}
+	// Best-effort: without the lookup the page renders without the new link.
+	token, _ := s.onceCookieToken(w, r, statementOnceCookie, func(token string) (bool, error) {
+		_, nID, yID, ok, err := s.store.ResolveStatementShare(r.Context(), store.HashToken(token))
+		return ok && nID == neighborID && yID == yearID, err
+	})
+	if token != "" {
+		data["StatementShareToken"], data["StatementShareURL"] = token, s.absoluteURL(r, "/s/konto/"+token)
 	}
 	return nil
 }

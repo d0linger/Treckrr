@@ -17,6 +17,24 @@ func feedbackResult(r *http.Request) string {
 	}
 }
 
+// onceCookieToken returns the raw token of a show-once cookie when owns
+// confirms that it belongs to the page being rendered, and only then clears
+// the cookie. Another account's page that happens to load first must not
+// swallow a link that was just created; an unclaimed cookie expires on its own
+// within a minute.
+func (s *Server) onceCookieToken(w http.ResponseWriter, r *http.Request, name string, owns func(token string) (bool, error)) (string, error) {
+	c, err := s.cookie(r, name)
+	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+		return "", nil
+	}
+	ok, err := owns(c.Value)
+	if err != nil || !ok {
+		return "", err
+	}
+	s.setCookie(w, r, &http.Cookie{Name: name, Value: "", MaxAge: -1})
+	return c.Value, nil
+}
+
 // resolvePortalShare applies the same bounded, rate-limited token resolution to
 // every public portal action. Only token hashes ever reach the store.
 func (s *Server) resolvePortalShare(w http.ResponseWriter, r *http.Request) (shareID, neighborID, yearID, invoiceID int64, token string, ok bool) {
