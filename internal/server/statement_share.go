@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -27,16 +26,17 @@ const (
 	statementQRCookie   = "treckrr_statement_qr"
 )
 
-// statementShareView is the public, read-only projection behind a link. It
-// holds the would-be invoice lines and the account totals, never notes,
-// photos or other neighbors.
+// statementShareView is the public, read-only projection behind a link: the
+// year's Beleg as the neighbor would receive it, plus the would-be invoice
+// lines that an objection can point at. It never holds calculation paths,
+// photos, signatures or other neighbors.
 type statementShareView struct {
 	Issuer    string
 	Recipient string
 	Year      int
 	AsOf      time.Time
+	Beleg     statementBeleg
 	Pending   *models.InvoiceContent
-	Account   *store.NeighborYearHistoryRow
 }
 
 // explicitYear reads the mandatory year of a statement-link mutation. Unlike
@@ -208,10 +208,12 @@ func (s *Server) resolveStatementShare(w http.ResponseWriter, r *http.Request) (
 	return
 }
 
-// loadStatementShareView assembles the public projection. Work that is not
-// invoiced yet comes from the same builder as the Festschreibung preview, so
-// the lines read exactly as the later invoice would.
-func (s *Server) loadStatementShareView(ctx context.Context, neighborID, yearID int64) (statementShareView, error) {
+// loadStatementShareView assembles the public projection. The Beleg comes from
+// the same builder as the operator's Beleg page, so both show the same lines and
+// totals; the pending lines come from the Festschreibung builder, so an
+// objection names a line exactly as the later invoice would.
+func (s *Server) loadStatementShareView(r *http.Request, neighborID, yearID int64) (statementShareView, error) {
+	ctx := r.Context()
 	view := statementShareView{AsOf: time.Now()}
 	year, err := s.store.GetBillingYear(ctx, yearID)
 	if err != nil {
@@ -228,6 +230,13 @@ func (s *Server) loadStatementShareView(ctx context.Context, neighborID, yearID 
 		return view, err
 	}
 	view.Recipient = neighbor.Name
+	// The projection drops every query-driven view mode (bundling, invoice and
+	// Grundlage toggles), so the public URL cannot switch the document.
+	beleg, err := s.buildBelegView(r, neighbor, year)
+	if err != nil {
+		return view, err
+	}
+	view.Beleg = newStatementBeleg(beleg, year)
 	content, err := s.store.BuildPendingInvoiceContent(ctx, yearID, neighborID)
 	switch {
 	case errors.Is(err, store.ErrNoPendingEntries):
@@ -235,16 +244,6 @@ func (s *Server) loadStatementShareView(ctx context.Context, neighborID, yearID 
 		return view, err
 	default:
 		view.Pending = &content
-	}
-	history, err := s.store.NeighborYearHistory(ctx, neighborID)
-	if err != nil {
-		return view, err
-	}
-	for i := range history {
-		if history[i].YearID == yearID {
-			view.Account = &history[i]
-			break
-		}
 	}
 	return view, nil
 }
@@ -255,7 +254,7 @@ func (s *Server) handleSharedStatement(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, err := s.loadStatementShareView(r.Context(), neighborID, yearID)
+	view, err := s.loadStatementShareView(r, neighborID, yearID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.notFound(w, r)
 		return

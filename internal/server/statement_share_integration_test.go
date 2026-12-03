@@ -61,12 +61,16 @@ func TestStatementShareIntegration(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("public statement: status %d", status)
 	}
-	for _, want := range []string{"Zwischenstand", "SICHTBARE LEISTUNG", "Noch nicht abgerechnete Leistungen", "120,00", "Das ist noch keine Rechnung"} {
+	for _, want := range []string{"Zwischenstand", `id="beleg"`, "SICHTBARE LEISTUNG", "Leistungen netto", "Noch nicht abgerechnet 120,00",
+		"120,00", "Das ist noch keine Rechnung", "/s/konto/" + token + "/preisblatt.pdf", "Preisblatt mit allen Sätzen (PDF)"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("public statement lacks %q", want)
 		}
 	}
-	for _, forbidden := range []string{"PRIVATE NOTIZ", "Abmelden", "/entries/"} {
+	// The public Beleg is a projection: calculation paths, document history and
+	// every operator control of the authenticated Beleg stay behind the login.
+	for _, forbidden := range []string{"PRIVATE NOTIZ", "Abmelden", "/entries/", "Rechenweg", "beleg__calc",
+		"Belegverlauf", "data-beleg-share", "data-beleg-grund", "/neighbors/"} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("public statement leaks %q", forbidden)
 		}
