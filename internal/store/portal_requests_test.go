@@ -1,6 +1,36 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+// A question asked after a proposal withdraws the proposal: the earlier
+// appointment must not be shown as the current answer next to the question.
+func TestPortalRequestAppointment(t *testing.T) {
+	when := time.Date(2027, 3, 10, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		status string
+		shown  bool
+	}{
+		{PortalOpen, true}, // after "another day, please": the context of that reply
+		{PortalProposed, true},
+		{PortalAgreed, true},
+		{PortalQuestion, false},
+		{PortalDone, true},
+		{PortalDeclined, true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			got := PortalRequest{Status: tc.status, ProposedAt: &when}.Appointment()
+			if (got != nil) != tc.shown {
+				t.Errorf("Appointment() shown = %v, want %v", got != nil, tc.shown)
+			}
+			if none := (PortalRequest{Status: tc.status}).Appointment(); none != nil {
+				t.Errorf("Appointment() without a proposal = %v, want nil", none)
+			}
+		})
+	}
+}
 
 // A contact request can be closed with only one of its two proposed fields
 // taken over; the pages name that per field.

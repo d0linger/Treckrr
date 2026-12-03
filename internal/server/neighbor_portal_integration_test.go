@@ -105,10 +105,16 @@ func (e *itEnv) otherBillingYear() int64 {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	e.t.Cleanup(func() {
+		if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, baseID); err != nil {
+			e.t.Error(err)
+		}
+	})
 	yearID, err := e.st.CreateBillingYear(e.ctx, e.year+1, baseID, "Portal-Fremdjahr "+e.uname)
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	// Registered last, so the year goes before the basis it refers to.
 	e.t.Cleanup(func() {
 		for _, query := range []string{
 			`DELETE FROM billing_year_neighbors WHERE billing_year_id=$1`,
@@ -117,9 +123,6 @@ func (e *itEnv) otherBillingYear() int64 {
 			if _, err := e.pool.ExecContext(e.ctx, query, yearID); err != nil {
 				e.t.Error(err)
 			}
-		}
-		if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, baseID); err != nil {
-			e.t.Error(err)
 		}
 	})
 	return yearID
@@ -167,6 +170,8 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 		t.Fatalf("QR of the fresh link: status %d", status)
 	}
 
+	// Exists before the overview is read, so its absence there means something.
+	otherYear := e.otherBillingYear()
 	public := newPortalClient(t, e)
 	status, header, home := public.do(http.MethodGet, base, nil)
 	if status != http.StatusOK || header.Get("Cache-Control") != "no-store" || header.Get("Referrer-Policy") != "no-referrer" {
@@ -203,7 +208,6 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 		t.Error("portal statement leaks a note or links to the single-purpose route")
 	}
 	// A year that exists, but without this neighbor, is as absent as an unknown one.
-	otherYear := e.otherBillingYear()
 	for _, path := range []string{"/jahr/" + itoa64(otherYear), "/jahr/" + itoa64(otherYear) + "/preisblatt.pdf", "/jahr/" + itoa64(yid+1_000_000)} {
 		if status, _ := public.get(base + path); status != http.StatusNotFound {
 			t.Fatalf("year without the neighbor %s: status %d, want 404", path, status)
@@ -419,6 +423,15 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	}
 	if status, _, _ := public.post(readOnlyBase+reply, url.Values{"action": {"accept"}, "rev": {stale}}); status != http.StatusNotFound {
 		t.Fatalf("answer through a link without the right: status %d, want 404", status)
+	}
+	// A question asked now withdraws the proposal: neither side is shown the
+	// earlier appointment as the answer that stands.
+	e.post("/anfragen/"+itoa64(job.ID)+"/rueckfrage", url.Values{"note": {"Vormittag oder Nachmittag?"}})
+	if _, mine = public.get(base + "/anfragen"); !strings.Contains(mine, "Vormittag oder Nachmittag?") || strings.Contains(mine, "Termin: ") {
+		t.Fatal("neighbor still sees the withdrawn appointment next to the question")
+	}
+	if single := e.get("/anfragen?anfrage=" + itoa64(job.ID)); !strings.Contains(single, "Vormittag oder Nachmittag?") || strings.Contains(single, "Termin: ") {
+		t.Fatal("inbox still shows the withdrawn appointment next to the question")
 	}
 	// The operator moves the appointment while the neighbor still has the old
 	// one on screen: agreeing to it must not agree to the new one unseen.

@@ -49,10 +49,10 @@
 		{{end}}
 
 		{{with .Note}}<p class="portal-req__quote"><span class="muted small">Hinweis vom Nachbarn</span>{{.}}</p>{{end}}
-		{{if or .OperatorNote .ProposedAt}}
+		{{if or .OperatorNote .Appointment}}
 		<div class="portal-req__answer">
 			<span class="muted small">Deine Antwort</span>
-			{{with .ProposedAt}}<strong>Termin: {{.Format "02.01.2006, 15:04"}} Uhr</strong>{{end}}
+			{{with .Appointment}}<strong>Termin: {{.Format "02.01.2006, 15:04"}} Uhr</strong>{{end}}
 			{{with .OperatorNote}}<span>{{.}}</span>{{end}}
 		</div>
 		{{end}}
