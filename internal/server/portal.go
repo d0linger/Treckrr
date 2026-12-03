@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -15,6 +16,22 @@ func feedbackResult(r *http.Request) string {
 	default:
 		return ""
 	}
+}
+
+// lookupFailed answers a failed store lookup by its cause and reports whether
+// there was one: a row that does not exist is a 404, anything else is logged
+// and answered as a server error. A database fault must not look like a
+// missing page.
+func (s *Server) lookupFailed(w http.ResponseWriter, r *http.Request, what string, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+	default:
+		s.serverError(w, what, err)
+	}
+	return true
 }
 
 // onceCookieToken returns the raw token of a show-once cookie when owns

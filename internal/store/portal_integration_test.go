@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,67 @@ import (
 )
 
 var portalAll = store.PortalPermissions{Jobs: true, Contact: true, Usage: true}
+
+// TestReadPortalAccountIntegration pins the figures of the portal overview:
+// the paid total, the year's balance and the open rest of every invoice
+// belong to one account state, payments settle the oldest invoice first, work
+// booked after the last invoice is part of the balance but of no invoice, and
+// the read changes nothing.
+func TestReadPortalAccountIntegration(t *testing.T) {
+	f := newMultiAllocationFixture(t) // invoices over 100 and 200
+	yearOf := func(neighborID int64) store.PortalAccountYear {
+		t.Helper()
+		years, err := f.store.ReadPortalAccount(t.Context(), neighborID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, year := range years {
+			if year.YearID == f.yearID {
+				return year
+			}
+		}
+		t.Fatalf("portal account lacks year %d: %+v", f.yearID, years)
+		return store.PortalAccountYear{}
+	}
+	open := yearOf(f.neighborID)
+	if !open.PaidAmount.IsZero() || !open.Remaining.Equal(dec("300")) || open.Paid || open.Credit ||
+		len(open.Invoices) != 2 || !open.Invoices[0].Remaining.Equal(dec("100")) || !open.Invoices[1].Remaining.Equal(dec("200")) {
+		t.Fatalf("unpaid account = %+v", open)
+	}
+
+	addMultiAllocationWork(t, f.store, f.yearID, f.neighborID, "50")
+	if err := f.store.AddPayment(t.Context(), f.yearID, f.neighborID, dec("150"), day(2026, 9, 11), "", "bank"); err != nil {
+		t.Fatal(err)
+	}
+	before := invoiceSourceState(t, f.pool)
+	part := yearOf(f.neighborID)
+	if !part.PaidAmount.Equal(dec("150")) || !part.Remaining.Equal(dec("200")) || part.Paid || part.Credit {
+		t.Fatalf("partly paid year: paid=%s remaining=%s paid flag=%v credit=%v", part.PaidAmount, part.Remaining, part.Paid, part.Credit)
+	}
+	if len(part.Invoices) != 2 || part.Invoices[0].ID != f.first.ID || !part.Invoices[0].Remaining.IsZero() ||
+		part.Invoices[1].ID != f.second.ID || !part.Invoices[1].Remaining.Equal(dec("150")) {
+		t.Fatalf("partly paid invoices = %+v", part.Invoices)
+	}
+	if remaining, err := f.store.AccountRemaining(t.Context(), f.yearID, f.neighborID); err != nil || !remaining.Equal(part.Remaining) {
+		t.Fatalf("portal balance %s differs from the settling balance %s (err=%v)", part.Remaining, remaining, err)
+	}
+	if after := invoiceSourceState(t, f.pool); !reflect.DeepEqual(before, after) {
+		t.Fatal("reading the portal account changed financial rows")
+	}
+
+	if err := f.store.AddPayment(t.Context(), f.yearID, f.neighborID, dec("250"), day(2026, 9, 12), "", "bank"); err != nil {
+		t.Fatal(err)
+	}
+	credit := yearOf(f.neighborID)
+	if !credit.Remaining.Equal(dec("-50")) || credit.Paid || !credit.Credit ||
+		!credit.Invoices[0].Remaining.IsZero() || !credit.Invoices[1].Remaining.IsZero() {
+		t.Fatalf("overpaid account = %+v", credit)
+	}
+
+	if years, err := f.store.ReadPortalAccount(t.Context(), -1); err != nil || len(years) != 0 {
+		t.Fatalf("account of an unknown neighbor = %+v, %v", years, err)
+	}
+}
 
 // TestPortalShareGuardsIntegration pins the store-side guards of the portal
 // link: an expired link resolves to nothing, the operator's own look at a new
@@ -201,12 +263,12 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return current.Revision()
+		return current.Revision
 	}
 	// The operator replaces the appointment while the neighbor still has the
 	// first one on screen: accepting from that page must not agree to the new one.
-	stale := req.Revision()
-	if req, err = st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionPropose, ProposedAt: "2027-03-12 08:00", By: "op"}); err != nil || req.Revision() == stale {
+	stale := req.Revision
+	if req, err = st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionPropose, ProposedAt: "2027-03-12 08:00", By: "op"}); err != nil || req.Revision != stale+1 {
 		t.Fatalf("replaced proposal = %+v err=%v", req, err)
 	}
 	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, stale, store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
@@ -244,8 +306,9 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 	if notes, err := st.ListNotifications(ctx, editorID, 100); err != nil || len(notes) != 2 {
 		t.Fatalf("notifications after the reply = %d err=%v, want 2", len(notes), err)
 	}
-	if _, err := st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionAsk, Note: "Vormittag oder Nachmittag?"}); err != nil {
-		t.Fatal(err)
+	// A question withdraws the appointment that was on the table.
+	if req, err = st.DecidePortalRequest(ctx, id, store.PortalDecision{Action: store.PortalActionAsk, Note: "Vormittag oder Nachmittag?"}); err != nil || req.ProposedAt != nil {
+		t.Fatalf("question after a proposal: %+v err=%v, want no appointment left", req, err)
 	}
 	if err := st.ReplyPortalRequest(ctx, share, neighborID, id, rev(), store.PortalReplyAccept, ""); !errors.Is(err, store.ErrPortalRequestState) {
 		t.Fatalf("accepting a question: err=%v", err)

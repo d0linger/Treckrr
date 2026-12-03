@@ -20,7 +20,13 @@ var ErrNoPendingEntries = errors.New("no pending entries to invoice")
 
 // ListActiveInvoices returns every active invoice in stable FIFO order.
 func (s *Store) ListActiveInvoices(ctx context.Context, yearID, neighborID int64) ([]models.Invoice, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return activeInvoices(ctx, s.db, yearID, neighborID)
+}
+
+// activeInvoices implements ListActiveInvoices on any queryer, so a snapshot
+// transaction can read the list together with its balances.
+func activeInvoices(ctx context.Context, q statementQueryer, yearID, neighborID int64) ([]models.Invoice, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+invoiceCols+` FROM invoices
 		 WHERE billing_year_id=$1 AND neighbor_id=$2 AND kind='invoice' AND status='issued'
 		 ORDER BY issued_on,id`, yearID, neighborID)

@@ -114,8 +114,7 @@ func (s *Server) resolveNeighborPortal(w http.ResponseWriter, r *http.Request) (
 		return portalAccess{}, false
 	}
 	neighbor, err := s.store.GetNeighbor(r.Context(), share.NeighborID)
-	if err != nil {
-		s.notFound(w, r)
+	if s.lookupFailed(w, r, "neighbor portal: neighbor", err) {
 		return portalAccess{}, false
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -160,7 +159,10 @@ func (s *Server) portalInvoiceAccess(w http.ResponseWriter, r *http.Request) (po
 		return access, models.Invoice{}, false
 	}
 	invoice, err := s.store.GetInvoiceDocument(r.Context(), invoiceID)
-	if err != nil || invoice.NeighborID != access.Neighbor.ID || invoice.Kind != "invoice" ||
+	if s.lookupFailed(w, r, "neighbor portal: invoice", err) {
+		return access, models.Invoice{}, false
+	}
+	if invoice.NeighborID != access.Neighbor.ID || invoice.Kind != "invoice" ||
 		invoice.Status != "issued" || invoice.Content == nil {
 		s.notFound(w, r)
 		return access, models.Invoice{}, false
@@ -206,44 +208,26 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 		return home, err
 	}
 	home.Issuer = company.Name
-	statement, err := s.store.ReadNeighborStatement(ctx, access.Neighbor.ID)
+	// Paid, balance, the list of invoices and their open rests come from one
+	// snapshot: a payment booked or an invoice issued while the page loads
+	// cannot make these figures disagree with each other.
+	account, err := s.store.ReadPortalAccount(ctx, access.Neighbor.ID)
 	if err != nil {
 		return home, err
 	}
-	for _, h := range statement.Years {
-		year := portalYear{ID: h.YearID, Year: h.Year, Completed: h.Status == models.YearCompleted, Net: h.Net, Paid: h.PaidAmount}
-		invoices, err := s.store.ListActiveInvoices(ctx, h.YearID, access.Neighbor.ID)
-		if err != nil {
-			return home, err
+	history := make([]store.NeighborYearHistoryRow, 0, len(account))
+	for _, h := range account {
+		history = append(history, h.NeighborYearHistoryRow)
+		year := portalYear{
+			ID: h.YearID, Year: h.Year, Completed: h.Status == models.YearCompleted,
+			Net: h.Net, Paid: h.PaidAmount, Remaining: h.Remaining,
 		}
-		if len(invoices) == 0 {
-			if year.Remaining, err = s.store.AccountRemaining(ctx, h.YearID, access.Neighbor.ID); err != nil {
-				return home, err
+		for _, invoice := range h.Invoices {
+			row := portalInvoice{ID: invoice.ID, Number: invoice.Number, IssuedOn: invoice.IssuedOn, Remaining: invoice.Remaining}
+			if invoice.Content != nil {
+				row.Gross, row.Viewable = invoice.Content.Gross, true
 			}
-		} else {
-			// The year's balance and the open rest of its invoices come from
-			// one snapshot: a payment booked in between cannot make the year
-			// say one amount and its only invoice another.
-			account, err := s.store.ReadInvoiceAccountReconciliation(ctx, h.YearID, access.Neighbor.ID)
-			if err != nil {
-				return home, err
-			}
-			year.Remaining = account.AnnualRemaining
-			open := make(map[int64]decimal.Decimal, len(account.Allocations.Invoices))
-			for _, allocation := range account.Allocations.Invoices {
-				open[allocation.InvoiceID] = allocation.Remaining
-			}
-			for _, invoice := range invoices {
-				rest, known := open[invoice.ID]
-				if !known {
-					continue // issued after the snapshot: listed on the next load
-				}
-				row := portalInvoice{ID: invoice.ID, Number: invoice.Number, IssuedOn: invoice.IssuedOn, Remaining: rest}
-				if invoice.Content != nil {
-					row.Gross, row.Viewable = invoice.Content.Gross, true
-				}
-				year.Invoices = append(year.Invoices, row)
-			}
+			year.Invoices = append(year.Invoices, row)
 		}
 		if !year.Completed {
 			content, err := s.store.BuildPendingInvoiceContent(ctx, h.YearID, access.Neighbor.ID)
@@ -262,7 +246,7 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 			home.PriceSheetID = year.ID // newest year first
 		}
 	}
-	if home.RequestYear, err = s.portalRequestYear(r, statement.Years); err != nil {
+	if home.RequestYear, err = s.portalRequestYear(r, history); err != nil {
 		return home, err
 	}
 	if home.RequestYear != nil {
@@ -371,7 +355,10 @@ func (s *Server) handlePortalPriceSheet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	year, err := s.store.GetBillingYear(r.Context(), yearID)
-	if err != nil || year.Base == nil {
+	if s.lookupFailed(w, r, "neighbor portal: price sheet year", err) {
+		return
+	}
+	if year.Base == nil {
 		s.notFound(w, r)
 		return
 	}
@@ -407,8 +394,7 @@ func (s *Server) handlePortalInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	year, err := s.store.GetBillingYear(r.Context(), invoice.BillingYearID)
-	if err != nil {
-		s.notFound(w, r)
+	if s.lookupFailed(w, r, "neighbor portal: invoice year", err) {
 		return
 	}
 	if !s.recordPortalEvent(w, r, access, "access") {

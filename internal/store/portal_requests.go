@@ -94,6 +94,10 @@ type PortalRequest struct {
 	DecidedAt     *time.Time
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// Revision counts the actions of either side, starting at 1. A reply
+	// names the revision it was written against, so an answer sent from a
+	// page that is no longer current is recognized; zero matches nothing.
+	Revision int64
 }
 
 // Closed reports whether the request is decided for good.
@@ -123,24 +127,6 @@ func (r PortalRequest) PartlyApplied() bool {
 	}
 	return (r.NewEmail != "" && !r.Applied("email")) || (r.NewAddress != "" && !r.Applied("address"))
 }
-
-// Appointment is the appointment that is on the table, agreed or was worked
-// to. A question asked after a proposal withdraws that proposal: the neighbor
-// can no longer accept it, so neither side is shown it as the current answer.
-func (r PortalRequest) Appointment() *time.Time {
-	if r.Status == PortalQuestion {
-		return nil
-	}
-	return r.ProposedAt
-}
-
-// Revision identifies the state a reply refers to. It changes with every
-// action of either side, so an answer sent from a stale page is recognized.
-// Every write stamps updated_at with clock_timestamp() while it holds the row
-// lock, so the value only moves forward: now() is the start of the
-// transaction and would let a writer that waited for the lock store an older
-// time than the change it waited for.
-func (r PortalRequest) Revision() int64 { return r.UpdatedAt.UnixMicro() }
 
 // HasMeter reports whether the request carries hour-meter readings.
 func (r PortalRequest) HasMeter() bool { return r.MeterStart.Valid && r.MeterEnd.Valid }
@@ -198,11 +184,17 @@ type PortalRequestCounts struct {
 	Usage     int
 }
 
+// portalRequestTouched is what every write to a request sets besides its own
+// columns: the next revision, and the time of the write rather than of the
+// transaction's start, so a writer that waited for the row lock does not sort
+// before the change it waited for.
+const portalRequestTouched = ` revision = revision + 1, updated_at = clock_timestamp()`
+
 const portalRequestCols = `r.id, r.neighbor_id, r.billing_year_id, r.kind, r.status,
 	r.gespann_id, r.tractor_id, r.machine_id, r.item_label, r.rate, r.date_from, r.date_to,
 	r.field_id, r.field_label, r.hours, r.meter_start, r.meter_end, r.new_email, r.new_address,
 	r.note, r.operator_note, r.neighbor_reply, r.proposed_at, r.applied_fields, r.entry_id,
-	r.decided_by, r.decided_at, r.created_at, r.updated_at`
+	r.decided_by, r.decided_at, r.created_at, r.updated_at, r.revision`
 
 func scanPortalRequest(row rowScanner, extra ...any) (PortalRequest, error) {
 	var r PortalRequest
@@ -210,7 +202,7 @@ func scanPortalRequest(row rowScanner, extra ...any) (PortalRequest, error) {
 		&r.GespannID, &r.TractorID, &r.MachineID, &r.ItemLabel, &r.Rate, &r.DateFrom, &r.DateTo,
 		&r.FieldID, &r.FieldLabel, &r.Hours, &r.MeterStart, &r.MeterEnd, &r.NewEmail, &r.NewAddress,
 		&r.Note, &r.OperatorNote, &r.NeighborReply, &r.ProposedAt, &r.AppliedFields, &r.EntryID,
-		&r.DecidedBy, &r.DecidedAt, &r.CreatedAt, &r.UpdatedAt}
+		&r.DecidedBy, &r.DecidedAt, &r.CreatedAt, &r.UpdatedAt, &r.Revision}
 	if len(extra) == 0 {
 		return r, row.Scan(dest...)
 	}
@@ -302,7 +294,7 @@ func (s *Store) ReplyPortalRequest(ctx context.Context, shareID, neighborID, req
 	var status, kind string
 	var current int64
 	err = tx.QueryRowContext(ctx, `
-		SELECT status, kind, (extract(epoch FROM updated_at) * 1000000)::bigint
+		SELECT status, kind, revision
 		  FROM neighbor_portal_requests WHERE id = $1 AND neighbor_id = $2 FOR UPDATE`,
 		requestID, neighborID).Scan(&status, &kind, &current)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -338,7 +330,7 @@ func (s *Store) ReplyPortalRequest(ctx context.Context, shareID, neighborID, req
 		return ErrPortalRequestLimit
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE neighbor_portal_requests SET status = $2, neighbor_reply = $3, updated_at = clock_timestamp() WHERE id = $1`,
+		UPDATE neighbor_portal_requests SET status = $2, neighbor_reply = $3,`+portalRequestTouched+` WHERE id = $1`,
 		requestID, next, reply); err != nil {
 		return err
 	}
@@ -377,24 +369,27 @@ func (s *Store) DecidePortalRequest(ctx context.Context, id int64, d PortalDecis
 			return PortalRequest{}, ErrPortalRequestState
 		}
 		query = `UPDATE neighbor_portal_requests SET status = 'proposed', operator_note = $2,
-			proposed_at = $3::timestamp, neighbor_reply = '', updated_at = clock_timestamp() WHERE id = $1`
+			proposed_at = $3::timestamp, neighbor_reply = '',` + portalRequestTouched + ` WHERE id = $1`
 		args = append(args, d.ProposedAt)
 	case PortalActionAsk:
 		if d.Note == "" {
 			return PortalRequest{}, ErrPortalRequestState
 		}
+		// A question withdraws an appointment that was on the table: the
+		// neighbor can no longer accept it, and it must not reappear as the
+		// operator's answer once the question is answered.
 		query = `UPDATE neighbor_portal_requests SET status = 'question', operator_note = $2,
-			neighbor_reply = '', updated_at = clock_timestamp() WHERE id = $1`
+			proposed_at = NULL, neighbor_reply = '',` + portalRequestTouched + ` WHERE id = $1`
 	case PortalActionDecline:
 		if d.Note == "" {
 			return PortalRequest{}, ErrPortalRequestState
 		}
 		query = `UPDATE neighbor_portal_requests SET status = 'declined', operator_note = $2,
-			decided_by = $3, decided_at = now(), updated_at = clock_timestamp() WHERE id = $1`
+			decided_by = $3, decided_at = now(),` + portalRequestTouched + ` WHERE id = $1`
 		args = append(args, d.By)
 	case PortalActionDone:
 		query = `UPDATE neighbor_portal_requests SET status = 'done', operator_note = $2,
-			decided_by = $3, decided_at = now(), updated_at = clock_timestamp(),
+			decided_by = $3, decided_at = now(),` + portalRequestTouched + `,
 			entry_id = (SELECT e.id FROM entries e WHERE e.id = $4 AND e.neighbor_id = neighbor_portal_requests.neighbor_id)
 			WHERE id = $1`
 		args = append(args, d.By, d.EntryID)
@@ -472,7 +467,7 @@ func (s *Store) ApplyPortalContact(ctx context.Context, id int64, email, address
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE neighbor_portal_requests SET status = 'done', applied_fields = $2,
-		       decided_by = $3, decided_at = now(), updated_at = clock_timestamp() WHERE id = $1`,
+		       decided_by = $3, decided_at = now(),`+portalRequestTouched+` WHERE id = $1`,
 		id, strings.Join(applied, ","), by); err != nil {
 		return change, err
 	}
@@ -565,8 +560,7 @@ func (s *Store) OpenPortalRequestCount(ctx context.Context) (int, error) {
 // proposal or question notifies again.
 func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.kind, n.name, r.item_label, r.neighbor_reply <> '', r.status = 'agreed',
-		       (extract(epoch FROM r.updated_at) * 1000000)::bigint
+		SELECT r.id, r.kind, n.name, r.item_label, r.neighbor_reply <> '', r.status = 'agreed', r.revision
 		  FROM neighbor_portal_requests r JOIN neighbors n ON n.id = r.neighbor_id
 		 WHERE r.status IN ('open', 'agreed') AND r.updated_at > now() - interval '60 days' AND NOT n.anonymized
 		 ORDER BY r.id`)

@@ -358,8 +358,8 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(mine, "Anfrage gesendet") || !strings.Contains(mine, "in Prüfung") || !strings.Contains(mine, "Tor ist offen") || !strings.Contains(mine, "Richtwert") {
 		t.Fatalf("my requests after filing: status %d", status)
 	}
-	if _, others := public.get(foreignBase + "/anfragen"); strings.Contains(others, "Tor ist offen") {
-		t.Fatal("another neighbor's portal lists the request")
+	if status, others := public.get(foreignBase + "/anfragen"); status != http.StatusOK || strings.Contains(others, "Tor ist offen") {
+		t.Fatalf("another neighbor's request list: status %d, lists the request=%v", status, strings.Contains(others, "Tor ist offen"))
 	}
 
 	// The operator sees it in the inbox, in the menu and as a notification.
@@ -427,12 +427,22 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	// A question asked now withdraws the proposal: neither side is shown the
 	// earlier appointment as the answer that stands.
 	e.post("/anfragen/"+itoa64(job.ID)+"/rueckfrage", url.Values{"note": {"Vormittag oder Nachmittag?"}})
-	if _, mine = public.get(base + "/anfragen"); !strings.Contains(mine, "Vormittag oder Nachmittag?") || strings.Contains(mine, "Termin: ") {
-		t.Fatal("neighbor still sees the withdrawn appointment next to the question")
+	// The appointment stays gone when the question is answered.
+	withdrawn := func(who, page string) {
+		t.Helper()
+		if !strings.Contains(page, "Vormittag oder Nachmittag?") || strings.Contains(page, "Termin: ") {
+			t.Fatalf("%s still shows the withdrawn appointment next to the question", who)
+		}
 	}
-	if single := e.get("/anfragen?anfrage=" + itoa64(job.ID)); !strings.Contains(single, "Vormittag oder Nachmittag?") || strings.Contains(single, "Termin: ") {
-		t.Fatal("inbox still shows the withdrawn appointment next to the question")
+	_, mine = public.get(base + "/anfragen")
+	withdrawn("neighbor", mine)
+	withdrawn("inbox", e.get("/anfragen?anfrage="+itoa64(job.ID)))
+	if status, location, _ := public.post(base+reply, url.Values{"action": {"answer"}, "reply": {"Vormittag"}, "rev": {public.replyRevision(base)}}); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=antwort" {
+		t.Fatalf("answer to the question: status %d location %q", status, location)
 	}
+	_, mine = public.get(base + "/anfragen")
+	withdrawn("neighbor after answering", mine)
+	withdrawn("inbox after the answer", e.get("/anfragen?anfrage="+itoa64(job.ID)))
 	// The operator moves the appointment while the neighbor still has the old
 	// one on screen: agreeing to it must not agree to the new one unseen.
 	later := time.Now().AddDate(0, 0, 4).Format("2006-01-02") + "T09:30"

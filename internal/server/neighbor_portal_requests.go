@@ -544,6 +544,7 @@ func (s *Server) handlePortalRequestReply(w http.ResponseWriter, r *http.Request
 	// The form carries the state it was rendered for. An answer to an
 	// appointment or question the operator has replaced since is not stored:
 	// the neighbor sees the current state instead of agreeing to it unseen.
+	// A missing or malformed value is 0, which no request ever has.
 	revision, _ := strconv.ParseInt(trimmed(r, "rev"), 10, 64)
 	err = s.store.ReplyPortalRequest(r.Context(), access.Share.ID, access.Neighbor.ID, requestID, revision, action, reply)
 	if errors.Is(err, store.ErrPortalRequestState) {

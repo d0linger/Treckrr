@@ -76,6 +76,10 @@ CREATE TABLE neighbor_portal_requests (
     decided_at      TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Counts every action of either side. A reply names the revision it was
+    -- written against, so an answer to a replaced appointment is recognized
+    -- without relying on a clock. Zero is never a valid revision.
+    revision        BIGINT NOT NULL DEFAULT 1 CHECK (revision >= 1),
     CONSTRAINT neighbor_portal_requests_dates CHECK (date_from IS NULL OR date_to IS NULL OR date_to >= date_from),
     CONSTRAINT neighbor_portal_requests_meter CHECK (
         (meter_start IS NULL AND meter_end IS NULL)

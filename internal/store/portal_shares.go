@@ -101,7 +101,10 @@ func (s *Store) ResolvePortalShare(ctx context.Context, tokenHash string) (Porta
 		return PortalShare{}, false, err
 	}
 	if !usedToday {
-		_, _ = s.db.ExecContext(ctx, `UPDATE neighbor_portal_shares SET last_used_at = now() WHERE id = $1`, share.ID) // best-effort
+		// The date test is repeated in the write, so page loads arriving
+		// together stamp the day once.
+		_, _ = s.db.ExecContext(ctx, `UPDATE neighbor_portal_shares SET last_used_at = now()
+			WHERE id = $1 AND (last_used_at IS NULL OR last_used_at::date < CURRENT_DATE)`, share.ID) // best-effort
 	}
 	return share, true, nil
 }

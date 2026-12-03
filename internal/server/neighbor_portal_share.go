@@ -66,8 +66,7 @@ func (s *Server) handlePortalShareCreate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	neighbor, err := s.store.GetNeighbor(r.Context(), id)
-	if err != nil {
-		s.notFound(w, r)
+	if s.lookupFailed(w, r, "portal share: neighbor", err) {
 		return
 	}
 	days := portalDays(trimmed(r, "days"))
@@ -137,7 +136,12 @@ func (s *Server) handlePortalShareQR(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	if _, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(c.Value)); err != nil || !ok {
+	_, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(c.Value))
+	if err != nil {
+		s.serverError(w, "portal share qr: link", err)
+		return
+	}
+	if !ok {
 		s.notFound(w, r)
 		return
 	}

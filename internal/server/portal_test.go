@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,30 @@ import (
 	"github.com/d0linger/treckrr/internal/config"
 	"github.com/d0linger/treckrr/internal/store"
 )
+
+// TestLookupFailedSeparatesMissingFromBroken pins the status of a failed
+// lookup on the public pages: only a row that does not exist is a 404.
+func TestLookupFailedSeparatesMissingFromBroken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		failed bool
+		status int
+	}{
+		{name: "found", status: http.StatusOK},
+		{name: "missing", err: fmt.Errorf("neighbor: %w", store.ErrNotFound), failed: true, status: http.StatusNotFound},
+		{name: "database fault", err: errors.New("connection refused"), failed: true, status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/s/nachbar/token", nil)
+			if failed := (&Server{}).lookupFailed(rr, r, "test lookup", tc.err); failed != tc.failed || rr.Code != tc.status {
+				t.Fatalf("lookupFailed = %v with status %d, want %v with status %d", failed, rr.Code, tc.failed, tc.status)
+			}
+		})
+	}
+}
 
 func TestFeedbackResult(t *testing.T) {
 	t.Parallel()
