@@ -575,6 +575,17 @@ func TestAnonymizeRemovesNeighborNotificationsIntegration(t *testing.T) {
 	if total, _ := linked(keptID); total != 1 {
 		t.Fatalf("before the erasure: %d notifications of the other neighbor, want 1", total)
 	}
+	// Left over from before notifications were linked: a blocked series that
+	// is gone, naming someone erased earlier. A notice about the installation
+	// is unlinked too, and names nobody.
+	if _, err := pool.ExecContext(ctx, `INSERT INTO notifications (user_id, dedupe_key, kind, tone, title, detail, href)
+		SELECT u.id, v.key, v.kind, 'warn', v.title, v.detail, v.href
+		  FROM users u,
+		       (VALUES ('recurring:999999:1', 'recurring', 'Serie blockiert', 'Früher Gelöschter · Fehler', '/recurring'),
+		               ('backup:unlinked', 'backup', 'Backup prüfen', '', '/admin/backup')) AS v(key, kind, title, detail, href)
+		 WHERE u.username = 'erasure-editor'`); err != nil {
+		t.Fatal(err)
+	}
 
 	// An erasure and a refresh that both wait: whichever runs first, the name
 	// is in no notification once both are done.
@@ -597,6 +608,14 @@ func TestAnonymizeRemovesNeighborNotificationsIntegration(t *testing.T) {
 	}
 	if total, _ := linked(keptID); total != 1 {
 		t.Fatalf("after the erasure: %d notifications of the other neighbor, want 1", total)
+	}
+	var leftover, installation int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE kind = 'recurring'), count(*) FILTER (WHERE kind = 'backup')
+		FROM notifications WHERE neighbor_id IS NULL`).Scan(&leftover, &installation); err != nil {
+		t.Fatal(err)
+	}
+	if leftover != 0 || installation != 1 {
+		t.Fatalf("after the erasure: %d unlinked series notifications (want 0), %d about the installation (want 1)", leftover, installation)
 	}
 	if err := st.RefreshNotifications(ctx); err != nil {
 		t.Fatal(err)

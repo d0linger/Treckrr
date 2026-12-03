@@ -105,4 +105,11 @@ func TestNotificationsIntegration(t *testing.T) {
 	if err := st.RefreshNotifications(ctx, &bad); err == nil {
 		t.Fatal("unsafe notification target must be rejected")
 	}
+	// A notification that names a neighbor has to link the neighbor, or an
+	// erasure could not find it.
+	unlinked := *source
+	unlinked.DedupeKey, unlinked.Kind = "due:1:1:unlinked", "due"
+	if err := st.RefreshNotifications(ctx, &unlinked); err == nil {
+		t.Fatal("a notification that names a neighbor without linking it must be rejected")
+	}
 }

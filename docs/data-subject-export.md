@@ -16,9 +16,9 @@ to the operator and recipient.
 | `payments` | Retained active **and soft-deleted** records, stable ID, amounts, date, method, note, invoice reference, creation/deletion timestamps |
 | `neighbor_ledger` | Amount/date/description and void state/reason |
 | `entry_photos` | Metadata and authenticated retrieval URLs; files require accompanying delivery |
-| `beleg_sends`, `beleg_shares` | Delivery and share-link metadata, **not bearer tokens or token hashes** |
+| `beleg_sends`, `beleg_shares`, `beleg_feedback` | Delivery and share-link metadata, **not bearer tokens or token hashes**, and under `invoice_feedback` the neighbour's confirmations/objections to an issued invoice with the invoice and line position they referred to |
 | `statement_shares`, `statement_feedback` | Running-statement link metadata (no tokens or hashes) and the neighbour's confirmations/objections with the line they referred to |
-| `neighbor_portal_shares`, `neighbor_portal_events`, `neighbor_portal_requests` | Under `neighbor_portal`, independent of billing years: portal link metadata with its permissions (no tokens or hashes), the access log, and every job request, machine-use report and contact-change proposal with the operator's answer, the neighbour's reply and the decision. Feedback filed through the portal is part of `statement_feedback` and the invoice feedback of its year |
+| `neighbor_portal_shares`, `neighbor_portal_events`, `neighbor_portal_requests` | Under `neighbor_portal`, independent of billing years: portal link metadata with its permissions (no tokens or hashes), the access log, and every job request, machine-use report and contact-change proposal with the operator's answer, the neighbour's reply and the decision. Feedback filed through the portal is part of `statement_feedback` and `invoice_feedback` of its year |
 | `payment_plans`, `dunning_notices` | Installment notes/amounts/dates and recorded reminder details |
 | `recurring_entries` | Subject-scoped templates, cadence, next/last run, active state and creation time, independent of billing-year membership |
 | `mail_outbox` | Subject-scoped pending/failed/sent correspondence, status/timing and attachment name/type/byte count, including messages without a billing year |
@@ -68,7 +68,8 @@ The same applies to in-app notifications. A notification about an overdue
 payment, a blocked series, an objection or a portal request repeats the
 neighbor's name; erasure now removes these notifications for every user. For a
 neighbor anonymized before this was in place, repeat the erasure action: the
-upgrade links existing notifications to their neighbor but deletes none. A
-"Serie blockiert" notification whose series was already deleted cannot be linked
-and is not removed by the repeat. Weekly digest mails that were already sent are
-outside the application.
+upgrade links existing notifications to their neighbor but deletes none. An
+older notification that could not be linked, because the series, request or
+neighbor it named no longer existed, may name anyone. Every erasure, a repeated
+one included, removes all of these. Weekly digest mails that were already sent
+are outside the application.

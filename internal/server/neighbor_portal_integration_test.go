@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -297,6 +298,28 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 	if !strings.Contains(export, `"neighbor_portal"`) || !strings.Contains(export, `"allow_jobs": false`) ||
 		strings.Contains(export, token) || strings.Contains(export, store.HashToken(token)) {
 		t.Error("data export lacks the portal link or exposes its token")
+	}
+	// It holds what the neighbor answered through the link, about the
+	// statement and about the invoice.
+	var exported struct {
+		Years []struct {
+			InvoiceFeedback []struct {
+				InvoiceID int64  `json:"invoice_id"`
+				Status    string `json:"status"`
+			} `json:"invoice_feedback"`
+		} `json:"billing_years"`
+	}
+	if err := json.Unmarshal([]byte(export), &exported); err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for _, year := range exported.Years {
+		for _, f := range year.InvoiceFeedback {
+			answered = answered || (f.InvoiceID == invoice.ID && f.Status == "confirmed")
+		}
+	}
+	if !answered || !strings.Contains(export, "Nur eine Stunde") {
+		t.Errorf("data export: invoice confirmation present=%v, statement objection present=%v", answered, strings.Contains(export, "Nur eine Stunde"))
 	}
 
 	links, err := e.st.ListPortalShares(e.ctx, nid)

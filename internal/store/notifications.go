@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -130,8 +131,17 @@ func validateNotificationSource(source NotificationSource) error {
 	if !strings.HasPrefix(source.Href, "/") || strings.HasPrefix(source.Href, "//") || strings.Contains(source.Href, `\`) {
 		return errors.New("notification source has invalid target")
 	}
+	if slices.Contains(neighborNotificationKinds, source.Kind) && source.NeighborID <= 0 {
+		return fmt.Errorf("notification source of kind %q does not link its neighbor", source.Kind)
+	}
 	return nil
 }
+
+// neighborNotificationKinds are the kinds whose text names a neighbor. A
+// source of such a kind has to link the neighbor, which is what lets an
+// erasure find the notification; a stored one without the link predates the
+// link and is removed by the next erasure (AnonymizeNeighbor).
+var neighborNotificationKinds = []string{"due", "recurring", "feedback", "request"}
 
 // notificationSources reads the durable domain states that currently need an
 // operator decision; it does not mutate those states.

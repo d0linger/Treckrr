@@ -181,6 +181,16 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 				return err
 			}
 		}
+		// Notifications from before they were linked to a neighbor that the
+		// upgrade could not link, because the series, request or neighbor
+		// they named was gone by then. Nothing tells whom such a text names,
+		// so every erasure removes them: repeating an earlier erasure reaches
+		// its leftovers this way. They pointed at something that no longer
+		// exists, and a new one always carries the link.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notifications
+			WHERE neighbor_id IS NULL AND kind = ANY($1)`, neighborNotificationKinds); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	return ErrNotFound
