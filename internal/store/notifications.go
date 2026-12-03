@@ -34,6 +34,10 @@ type NotificationSource struct {
 	Href       string
 	AdminOnly  bool
 	WriterOnly bool
+	// NeighborID is the neighbor whose name the text carries, 0 for none. An
+	// erasure removes that neighbor's stored notifications, so every source
+	// that names a neighbor must set it.
+	NeighborID int64
 }
 
 // NotificationPreferences are intentionally small: in-app notifications are
@@ -45,7 +49,20 @@ type NotificationPreferences struct {
 // RefreshNotifications snapshots current operational signals into per-user,
 // deduplicated notifications. Repeated maintenance ticks cannot duplicate an
 // event because (user_id, dedupe_key) is unique.
+//
+// The sources are read while the transaction holds the lock that an erasure
+// takes first. An erasure therefore either waits for this commit and then
+// removes what was written here, or has finished before a name is read: a
+// name read before an erasure is never stored after it.
 func (s *Store) RefreshNotifications(ctx context.Context, extra ...*NotificationSource) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockNeighborNotifications(ctx, tx); err != nil {
+		return err
+	}
 	sources, err := s.notificationSources(ctx)
 	if err != nil {
 		return err
@@ -55,11 +72,6 @@ func (s *Store) RefreshNotifications(ctx context.Context, extra ...*Notification
 			sources = append(sources, *source)
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	for _, source := range sources {
 		source.Title = truncateNotificationText(source.Title, 200)
 		source.Detail = truncateNotificationText(source.Detail, 1000)
@@ -74,10 +86,10 @@ func (s *Store) RefreshNotifications(ctx context.Context, extra ...*Notification
 			roleClause += ` AND role IN ('admin','editor')`
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO notifications
-			(user_id,dedupe_key,kind,tone,title,detail,href)
-			SELECT id,$1,$2,$3,$4,$5,$6 FROM users WHERE `+roleClause+`
+			(user_id,dedupe_key,kind,tone,title,detail,href,neighbor_id)
+			SELECT id,$1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0) FROM users WHERE `+roleClause+`
 			ON CONFLICT (user_id,dedupe_key) DO NOTHING`,
-			source.DedupeKey, source.Kind, source.Tone, source.Title, source.Detail, source.Href)
+			source.DedupeKey, source.Kind, source.Tone, source.Title, source.Detail, source.Href, source.NeighborID)
 		if err != nil {
 			return err
 		}
@@ -138,27 +150,27 @@ func (s *Store) notificationSources(ctx context.Context) ([]NotificationSource, 
 			DedupeKey: "due:" + strconv.FormatInt(row.YearID, 10) + ":" + strconv.FormatInt(row.NeighborID, 10) + ":" + row.InvoiceNo,
 			Kind:      "due", Tone: "warn", Title: "Zahlung überfällig · " + row.InvoiceNo,
 			Detail: row.Name + " · " + strconv.Itoa(row.DaysOverdue) + " Tage · " + strings.Replace(row.Open.StringFixed(2), ".", ",", 1) + " €",
-			Href:   "/mahnwesen?year=" + strconv.FormatInt(row.YearID, 10), WriterOnly: true,
+			Href:   "/mahnwesen?year=" + strconv.FormatInt(row.YearID, 10), WriterOnly: true, NeighborID: row.NeighborID,
 		})
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,n.name,r.last_error,r.last_error_at
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.neighbor_id,n.name,r.last_error,r.last_error_at
 		FROM recurring_entries r JOIN neighbors n ON n.id=r.neighbor_id
 		WHERE r.active AND r.last_error<>'' AND r.last_error_at IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var id int64
+		var id, neighborID int64
 		var name, message string
 		var at time.Time
-		if err := rows.Scan(&id, &name, &message, &at); err != nil {
+		if err := rows.Scan(&id, &neighborID, &name, &message, &at); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		sources = append(sources, NotificationSource{
 			DedupeKey: fmt.Sprintf("recurring:%d:%d", id, at.UnixNano()), Kind: "recurring", Tone: "warn",
-			Title: "Serie blockiert", Detail: name + " · " + message, Href: "/recurring", WriterOnly: true,
+			Title: "Serie blockiert", Detail: name + " · " + message, Href: "/recurring", WriterOnly: true, NeighborID: neighborID,
 		})
 	}
 	if err := rows.Close(); err != nil {
@@ -221,7 +233,7 @@ func (s *Store) notificationSources(ctx context.Context) ([]NotificationSource, 
 		account := "/neighbors/" + strconv.FormatInt(neighborID, 10) + "?year=" + strconv.FormatInt(yearID, 10)
 		notice := NotificationSource{
 			DedupeKey: fmt.Sprintf("feedback:%s:%d", source, id), Kind: "feedback", Tone: "warn",
-			Title: "Einwand zum Zwischenstand", Detail: name, Href: account, WriterOnly: true,
+			Title: "Einwand zum Zwischenstand", Detail: name, Href: account, WriterOnly: true, NeighborID: neighborID,
 		}
 		if label != "" {
 			notice.Detail = name + " · " + label

@@ -63,3 +63,12 @@ neighbor, an authorized operator must repeat that neighbor's erasure action afte
 review. The repeat now scrubs those live fields; financial amounts and frozen
 invoice snapshots remain untouched. New personal-data writes and reactivation are
 rejected for anonymized neighbors.
+
+The same applies to in-app notifications. A notification about an overdue
+payment, a blocked series, an objection or a portal request repeats the
+neighbor's name; erasure now removes these notifications for every user. For a
+neighbor anonymized before this was in place, repeat the erasure action: the
+upgrade links existing notifications to their neighbor but deletes none. A
+"Serie blockiert" notification whose series was already deleted cannot be linked
+and is not removed by the repeat. Weekly digest mails that were already sent are
+outside the application.

@@ -166,8 +166,16 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 	if links, err := e.st.ListPortalShares(e.ctx, nid); err != nil || len(links) != 1 || links[0].LastUsedAt != nil {
 		t.Fatalf("links after creation: %+v err=%v", links, err)
 	}
-	if status, _ := e.status(http.MethodGet, "/portal/share-qr.png", nil); status != http.StatusOK {
+	// The QR image belongs to the link the page displays: it is drawn only
+	// for the request that names this link.
+	qr := "/portal/share-qr.png?link=" + store.HashToken(token)[:16]
+	if status, _ := e.status(http.MethodGet, qr, nil); status != http.StatusOK {
 		t.Fatalf("QR of the fresh link: status %d", status)
+	}
+	for _, other := range []string{"/portal/share-qr.png", "/portal/share-qr.png?link=0000000000000000"} {
+		if status, _ := e.status(http.MethodGet, other, nil); status != http.StatusNotFound {
+			t.Fatalf("QR without the displayed link's key (%s): status %d, want 404", other, status)
+		}
 	}
 
 	// Exists before the overview is read, so its absence there means something.
@@ -321,6 +329,11 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	public := newPortalClient(t, e)
 	foreign := e.secondNeighbor("Portal-Fremd")
 	foreignBase := "/s/nachbar/" + e.createPortalLink(foreign, "allow_jobs", "allow_contact", "allow_usage")
+	// The other neighbor's link now sits in the QR cookie. The page of the
+	// first link must not get that code beside its own URL.
+	if status, _ := e.status(http.MethodGet, "/portal/share-qr.png?link="+store.HashToken(token)[:16], nil); status != http.StatusNotFound {
+		t.Fatalf("QR for the first link after another link was created: status %d, want 404", status)
+	}
 	entriesBefore := e.countEntries("neighbor_id=$1", nid)
 
 	status, form := public.get(base + "/anfrage")
@@ -525,17 +538,19 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		return v
 	}
 	for name, bad := range map[string]url.Values{
-		"no extent":         usage(nil),
-		"one reading":       usage(url.Values{"meter_start": {"100"}}),
-		"end below start":   usage(url.Values{"meter_start": {"100"}, "meter_end": {"90"}}),
-		"day in the future": usage(url.Values{"date": {time.Now().AddDate(0, 0, 2).Format("2006-01-02")}, "hours": {"2"}}),
-		"unknown machine":   usage(url.Values{"item": {"m:999999999"}, "hours": {"2"}}),
+		"no extent":       usage(nil),
+		"one reading":     usage(url.Values{"meter_start": {"100"}}),
+		"end below start": usage(url.Values{"meter_start": {"100"}, "meter_end": {"90"}}),
+		"hours not the difference of the readings": usage(url.Values{"meter_start": {"100"}, "meter_end": {"103"}, "hours": {"2"}}),
+		"day in the future":                        usage(url.Values{"date": {time.Now().AddDate(0, 0, 2).Format("2006-01-02")}, "hours": {"2"}}),
+		"unknown machine":                          usage(url.Values{"item": {"m:999999999"}, "hours": {"2"}}),
 	} {
 		if status, _, _ := public.post(base+"/meldung", bad); status != http.StatusBadRequest {
 			t.Errorf("usage report with %s: status %d, want 400", name, status)
 		}
 	}
-	if status, location, _ := public.post(base+"/meldung", usage(url.Values{"meter_start": {"1284,5"}, "meter_end": {"1288"}})); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=usage" {
+	// Hours that repeat the difference of the readings are the same report.
+	if status, location, _ := public.post(base+"/meldung", usage(url.Values{"meter_start": {"1284,5"}, "meter_end": {"1288"}, "hours": {"3,5"}})); status != http.StatusSeeOther || location != base+"/anfragen?gesendet=usage" {
 		t.Fatalf("usage report: status %d location %q", status, location)
 	}
 	requests, err = e.st.ListPortalRequests(e.ctx, store.PortalRequestFilter{Kind: store.PortalKindUsage, NeighborID: nid})

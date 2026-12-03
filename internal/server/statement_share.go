@@ -131,16 +131,16 @@ func (s *Server) handleStatementShareRevoke(w http.ResponseWriter, r *http.Reque
 // handleStatementShareQR renders the freshly created link as a QR code without
 // the raw token appearing in this endpoint's URL or access log.
 func (s *Server) handleStatementShareQR(w http.ResponseWriter, r *http.Request) {
-	c, err := s.cookie(r, statementQRCookie)
-	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+	token, ok := s.shareQRToken(r, statementQRCookie)
+	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	if _, _, _, ok, err := s.store.ResolveStatementShare(r.Context(), store.HashToken(c.Value)); err != nil || !ok {
+	if _, _, _, ok, err := s.store.ResolveStatementShare(r.Context(), store.HashToken(token)); err != nil || !ok {
 		s.notFound(w, r)
 		return
 	}
-	png, err := qrPNG(s.absoluteURL(r, "/s/konto/"+c.Value))
+	png, err := qrPNG(s.absoluteURL(r, "/s/konto/"+token))
 	if err != nil {
 		s.serverError(w, "statement share qr", err)
 		return
@@ -168,13 +168,17 @@ func (s *Server) statementShareData(w http.ResponseWriter, r *http.Request, data
 	}
 	data["StatementShares"] = shares
 	data["ShareDayOptions"], data["ShareDefaultDays"] = belegShareDayOptions, belegShareDefaultDays
-	// Best-effort: without the lookup the page renders without the new link.
-	token, _ := s.onceCookieToken(w, r, statementOnceCookie, func(token string) (bool, error) {
+	// A failed lookup keeps the cookie, so reloading shows the link.
+	token, err := s.onceCookieToken(w, r, statementOnceCookie, func(token string) (bool, error) {
 		_, nID, yID, ok, err := s.store.ResolveStatementShare(r.Context(), store.HashToken(token))
 		return ok && nID == neighborID && yID == yearID, err
 	})
+	if err != nil {
+		return err
+	}
 	if token != "" {
 		data["StatementShareToken"], data["StatementShareURL"] = token, s.absoluteURL(r, "/s/konto/"+token)
+		data["StatementShareQRKey"] = shareQRKey(token)
 	}
 	return nil
 }

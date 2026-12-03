@@ -415,9 +415,16 @@ func (s *Server) handlePortalUsageCreate(w http.ResponseWriter, r *http.Request)
 		reject(msg)
 		return
 	}
-	if !req.Hours.Valid && req.HasMeter() {
-		// Without typed hours the readings are the report.
-		if diff := req.MeterEnd.Decimal.Sub(req.MeterStart.Decimal); diff.IsPositive() && diff.LessThanOrEqual(decimal.NewFromInt(maxPortalHours)) {
+	if req.HasMeter() {
+		// With both readings their difference is the report, as the form
+		// says. Typed hours may repeat it but not contradict it.
+		diff := req.MeterEnd.Decimal.Sub(req.MeterStart.Decimal)
+		if req.Hours.Valid && !req.Hours.Decimal.Equal(diff) {
+			reject("Die Stunden passen nicht zu den Zählerständen. Bitte entweder beide Zählerstände oder die gefahrenen Stunden eintragen.")
+			return
+		}
+		req.Hours = decimal.NullDecimal{}
+		if diff.IsPositive() && diff.LessThanOrEqual(decimal.NewFromInt(maxPortalHours)) {
 			req.Hours = decimal.NewNullDecimal(diff)
 		}
 	}

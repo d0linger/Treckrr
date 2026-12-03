@@ -149,6 +149,7 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		}
 		if token != "" {
 			data["ShareToken"], data["ShareURL"] = token, s.absoluteURL(r, "/s/portal/"+token)
+			data["ShareQRKey"] = shareQRKey(token)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

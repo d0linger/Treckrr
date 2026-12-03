@@ -3,10 +3,14 @@
 package store_test
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -335,7 +339,14 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 	}
 
 	// A booking of another neighbor is never linked to the request.
-	foreignEntry := int64(1 << 40)
+	stranger, err := st.CreateNeighbor(ctx, "Other portal neighbor", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddNeighborToYear(ctx, yearID, stranger); err != nil {
+		t.Fatal(err)
+	}
+	foreignEntry := addMultiAllocationWork(t, st, yearID, stranger, "40")
 	other, err := st.CreatePortalRequest(ctx, share, neighborID, store.PortalRequest{Kind: store.PortalKindUsage, ItemLabel: "Grubber",
 		MeterStart: decimal.NewNullDecimal(decimal.RequireFromString("1284.5")), MeterEnd: decimal.NewNullDecimal(decimal.RequireFromString("1288")),
 		Hours: decimal.NewNullDecimal(decimal.RequireFromString("3.5"))})
@@ -390,6 +401,208 @@ func TestPortalRequestLifecycleIntegration(t *testing.T) {
 	}
 	if seen["request"] != 2 || seen["reply"] != 3 {
 		t.Fatalf("events = %v, want 2 requests and 3 replies", seen)
+	}
+}
+
+// portalJob is a job request as the public form files it.
+func portalJob(yearID int64, note string) store.PortalRequest {
+	from := time.Now().AddDate(0, 0, 3).Truncate(24 * time.Hour)
+	return store.PortalRequest{Kind: store.PortalKindJob, YearID: &yearID, ItemLabel: "Kreiselegge", DateFrom: &from, Note: note}
+}
+
+// holdAdvisoryLock takes a session-level advisory lock on its own connection
+// and returns that backend's pid and the release. The key and seed are those
+// of the transaction-level lock a store method takes, so the method waits.
+func holdAdvisoryLock(t *testing.T, ctx context.Context, pool *sql.DB, key string, seed int64) (int, func()) {
+	t.Helper()
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`)
+			_ = conn.Close()
+		})
+	}
+	t.Cleanup(release)
+	var pid int
+	if err := conn.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtextextended($1, $2))`, key, seed); err != nil {
+		t.Fatal(err)
+	}
+	return pid, release
+}
+
+// blockedBackends waits until want backends wait for a lock that blocker
+// holds and returns their pids.
+func blockedBackends(t *testing.T, ctx context.Context, pool *sql.DB, blocker, want int) []int {
+	t.Helper()
+	for {
+		rows, err := pool.QueryContext(ctx, `SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, blocker)
+		if err != nil {
+			t.Fatalf("blocked backends: %v", err)
+		}
+		var pids []int
+		for rows.Next() {
+			var pid int
+			if err := rows.Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			pids = append(pids, pid)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if len(pids) >= want {
+			return pids
+		}
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatalf("%d of %d backends blocked by %d: %v", len(pids), want, blocker, ctx.Err())
+		}
+	}
+}
+
+// TestAnonymizeWaitsForPortalSubmissionIntegration pins how an erasure meets a
+// request that is being filed at that moment: it waits for the submission at
+// the link, both finish, and nothing the submission wrote is left. Renaming
+// the neighbor before the links are gone would make the two wait for each
+// other until the database aborts one of them.
+func TestAnonymizeWaitsForPortalSubmissionIntegration(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	share, err := st.CreatePortalShare(ctx, "in-flight", neighborID, time.Now().Add(time.Hour), portalAll, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The lock of the per-neighbor request cap stops the submission after it
+	// has locked its link and before it inserts.
+	gate, open := holdAdvisoryLock(t, ctx, pool, fmt.Sprintf("portal-requests:%d", neighborID), 2)
+	filed := make(chan error, 1)
+	go func() {
+		_, err := st.CreatePortalRequest(ctx, share, neighborID, portalJob(yearID, "in flight"))
+		filed <- err
+	}()
+	submission := blockedBackends(t, ctx, pool, gate, 1)[0]
+	erased := make(chan error, 1)
+	go func() { erased <- st.AnonymizeNeighbor(ctx, neighborID) }()
+	blockedBackends(t, ctx, pool, submission, 1)
+	open()
+	if err := <-filed; err != nil {
+		t.Fatalf("submission in flight: %v", err)
+	}
+	if err := <-erased; err != nil {
+		t.Fatalf("erasure: %v", err)
+	}
+	for _, table := range []string{"neighbor_portal_shares", "neighbor_portal_events", "neighbor_portal_requests"} {
+		var left int
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM `+table+` WHERE neighbor_id = $1`, neighborID).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%s after an erasure with a submission in flight: %d rows, err=%v", table, left, err)
+		}
+	}
+	if _, err := st.CreatePortalRequest(ctx, share, neighborID, portalJob(yearID, "afterwards")); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("request through an erased link: err=%v, want ErrNotFound", err)
+	}
+}
+
+// TestAnonymizeRemovesNeighborNotificationsIntegration pins that an erasure
+// takes the neighbor's name out of the notifications of every user, leaves
+// those about other neighbors alone, and that a refresh which was already
+// waiting for the erasure writes the name back for nobody.
+func TestAnonymizeRemovesNeighborNotificationsIntegration(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	const name = "Review neighbor" // the fixture's neighbor
+	keptID, err := st.CreateNeighbor(ctx, "Bleibender Nachbar", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddNeighborToYear(ctx, yearID, keptID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "erasure-editor", "erasure-editor-password-1", models.RoleEditor); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	share, err := st.CreatePortalShare(ctx, "erased", neighborID, future, portalAll, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptShare, err := st.CreatePortalShare(ctx, "kept", keptID, future, portalAll, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePortalRequest(ctx, share, neighborID, portalJob(yearID, "wird gelöscht")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePortalRequest(ctx, keptShare, keptID, portalJob(yearID, "bleibt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreatePortalStatementFeedback(ctx, share, neighborID, yearID, "disputed", "Zeile", decimal.NullDecimal{}, "Einwand"); err != nil {
+		t.Fatal(err)
+	}
+	// linked counts the stored notifications of a neighbor, naming those whose
+	// text carries the fixture's name.
+	linked := func(id int64) (total, naming int) {
+		t.Helper()
+		if err := pool.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE detail LIKE '%' || $2 || '%')
+			FROM notifications WHERE neighbor_id = $1`, id, name).Scan(&total, &naming); err != nil {
+			t.Fatal(err)
+		}
+		return total, naming
+	}
+	stale := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM notifications WHERE detail LIKE '%' || $1 || '%'`, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := st.RefreshNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if total, naming := linked(neighborID); total != 2 || naming != 2 {
+		t.Fatalf("before the erasure: %d notifications linked to the neighbor, %d with the name; want the request and the objection", total, naming)
+	}
+	if total, _ := linked(keptID); total != 1 {
+		t.Fatalf("before the erasure: %d notifications of the other neighbor, want 1", total)
+	}
+
+	// An erasure and a refresh that both wait: whichever runs first, the name
+	// is in no notification once both are done.
+	gate, open := holdAdvisoryLock(t, ctx, pool, "neighbor-notifications", 3)
+	erased := make(chan error, 1)
+	go func() { erased <- st.AnonymizeNeighbor(ctx, neighborID) }()
+	blockedBackends(t, ctx, pool, gate, 1)
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- st.RefreshNotifications(ctx) }()
+	blockedBackends(t, ctx, pool, gate, 2)
+	open()
+	if err := <-erased; err != nil {
+		t.Fatalf("erasure: %v", err)
+	}
+	if err := <-refreshed; err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if total, _ := linked(neighborID); total != 0 || stale() != 0 {
+		t.Fatalf("after the erasure: %d notifications linked to the neighbor, %d with the name", total, stale())
+	}
+	if total, _ := linked(keptID); total != 1 {
+		t.Fatalf("after the erasure: %d notifications of the other neighbor, want 1", total)
+	}
+	if err := st.RefreshNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stale() != 0 {
+		t.Fatal("a later refresh wrote the erased name back")
 	}
 }
 

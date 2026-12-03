@@ -203,9 +203,8 @@ func scanPortalRequest(row rowScanner, extra ...any) (PortalRequest, error) {
 		&r.FieldID, &r.FieldLabel, &r.Hours, &r.MeterStart, &r.MeterEnd, &r.NewEmail, &r.NewAddress,
 		&r.Note, &r.OperatorNote, &r.NeighborReply, &r.ProposedAt, &r.AppliedFields, &r.EntryID,
 		&r.DecidedBy, &r.DecidedAt, &r.CreatedAt, &r.UpdatedAt, &r.Revision}
-	if len(extra) == 0 {
-		return r, row.Scan(dest...)
-	}
+	// Scan first: the order in which a return statement reads r and calls
+	// Scan is not specified.
 	err := row.Scan(append(dest, extra...)...)
 	return r, err
 }
@@ -560,7 +559,7 @@ func (s *Store) OpenPortalRequestCount(ctx context.Context) (int, error) {
 // proposal or question notifies again.
 func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.id, r.kind, n.name, r.item_label, r.neighbor_reply <> '', r.status = 'agreed', r.revision
+		SELECT r.id, r.neighbor_id, r.kind, n.name, r.item_label, r.neighbor_reply <> '', r.status = 'agreed', r.revision
 		  FROM neighbor_portal_requests r JOIN neighbors n ON n.id = r.neighbor_id
 		 WHERE r.status IN ('open', 'agreed') AND r.updated_at > now() - interval '60 days' AND NOT n.anonymized
 		 ORDER BY r.id`)
@@ -570,10 +569,10 @@ func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource,
 	defer rows.Close()
 	var sources []NotificationSource
 	for rows.Next() {
-		var id, changed int64
+		var id, neighborID, changed int64
 		var kind, name, item string
 		var replied, agreed bool
-		if err := rows.Scan(&id, &kind, &name, &item, &replied, &agreed, &changed); err != nil {
+		if err := rows.Scan(&id, &neighborID, &kind, &name, &item, &replied, &agreed, &changed); err != nil {
 			return nil, err
 		}
 		source := NotificationSource{
@@ -581,7 +580,7 @@ func (s *Store) portalRequestSources(ctx context.Context) ([]NotificationSource,
 			Kind:      "request", Tone: "info", Title: "Arbeit angefragt", Detail: name,
 			// The stored link allows no fragment; the inbox turns the
 			// parameter into the request's anchor.
-			Href: "/anfragen?anfrage=" + strconv.FormatInt(id, 10), WriterOnly: true,
+			Href: "/anfragen?anfrage=" + strconv.FormatInt(id, 10), WriterOnly: true, NeighborID: neighborID,
 		}
 		switch {
 		case agreed:

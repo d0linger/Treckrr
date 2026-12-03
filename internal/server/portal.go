@@ -34,6 +34,25 @@ func (s *Server) lookupFailed(w http.ResponseWriter, r *http.Request, what strin
 	return true
 }
 
+// shareQRKey names a freshly created link in the URL of its QR image without
+// revealing it: a prefix of the token's hash.
+func shareQRKey(token string) string { return store.HashToken(token)[:16] }
+
+// shareQRToken returns the link held by a QR cookie, but only to the page
+// that displays this link: the image URL has to name it. A link created in
+// another tab replaces the cookie and must not be drawn beside this page's
+// URL, where it would hand one neighbor's access to another.
+func (s *Server) shareQRToken(r *http.Request, cookie string) (string, bool) {
+	c, err := s.cookie(r, cookie)
+	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+		return "", false
+	}
+	if r.URL.Query().Get("link") != shareQRKey(c.Value) {
+		return "", false
+	}
+	return c.Value, true
+}
+
 // onceCookieToken returns the raw token of a show-once cookie when owns
 // confirms that it belongs to the page being rendered, and only then clears
 // the cookie. Another account's page that happens to load first must not

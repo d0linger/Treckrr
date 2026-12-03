@@ -131,12 +131,12 @@ func (s *Server) handlePortalShareRevoke(w http.ResponseWriter, r *http.Request)
 // handlePortalShareQR renders the freshly created link as a QR code without
 // the raw token appearing in this endpoint's URL or access log.
 func (s *Server) handlePortalShareQR(w http.ResponseWriter, r *http.Request) {
-	c, err := s.cookie(r, portalQRCookie)
-	if err != nil || c.Value == "" || len(c.Value) > maxBelegShareTokenLen {
+	token, ok := s.shareQRToken(r, portalQRCookie)
+	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	_, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(c.Value))
+	_, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(token))
 	if err != nil {
 		s.serverError(w, "portal share qr: link", err)
 		return
@@ -145,7 +145,7 @@ func (s *Server) handlePortalShareQR(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	png, err := qrPNG(s.absoluteURL(r, "/s/nachbar/"+c.Value))
+	png, err := qrPNG(s.absoluteURL(r, "/s/nachbar/"+token))
 	if err != nil {
 		s.serverError(w, "portal share qr", err)
 		return
@@ -199,13 +199,17 @@ func (s *Server) portalShareData(w http.ResponseWriter, r *http.Request, data pa
 		eventViews = append(eventViews, portalEventView{Label: portalEventLabel(event.Event), CreatedAt: event.CreatedAt})
 	}
 	data["PortalEvents"] = eventViews
-	// Best-effort: without the lookup the page renders without the new link.
-	token, _ := s.onceCookieToken(w, r, portalOnceCookie, func(token string) (bool, error) {
+	// A failed lookup keeps the cookie, so reloading shows the link.
+	token, err := s.onceCookieToken(w, r, portalOnceCookie, func(token string) (bool, error) {
 		owner, ok, err := s.store.PortalShareNeighbor(r.Context(), store.HashToken(token))
 		return ok && owner == neighborID, err
 	})
+	if err != nil {
+		return err
+	}
 	if token != "" {
 		data["PortalShareToken"], data["PortalShareURL"] = token, s.absoluteURL(r, "/s/nachbar/"+token)
+		data["PortalShareQRKey"] = shareQRKey(token)
 	}
 	return nil
 }
