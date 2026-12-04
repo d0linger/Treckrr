@@ -11,7 +11,7 @@ import (
 // clients must fail that run; only a unit-only run may skip these tests.
 func requirePGTools(t *testing.T) {
 	t.Helper()
-	for _, bin := range []string{"pg_dump", "pg_restore"} {
+	for _, bin := range []string{"pg_dump", "pg_restore", "psql"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			if os.Getenv("TEST_DATABASE_URL") != "" {
 				t.Fatalf("%s not in PATH; install matching PostgreSQL clients when TEST_DATABASE_URL is set", bin)

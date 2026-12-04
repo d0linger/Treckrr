@@ -354,6 +354,12 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 					slog.Error("purge webauthn ceremonies", "err", err)
 				}
 			})
+			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
+				if err := st.RecoverStalePaymentImports(bg); err != nil {
+					metrics.Inc(metrics.MaintenanceFails)
+					slog.Error("recover interrupted payment imports", "err", err)
+				}
+			})
 			// Materialize any due recurring bookings (idempotent).
 			maintenanceTask(taskCtx, time.Minute, func(bg context.Context) {
 				if n, err := st.RunDueRecurring(bg); err != nil {
@@ -573,11 +579,11 @@ func runRestore(parent context.Context, args []string) error {
 	defer cancel()
 
 	if test {
-		rep, err := bk.TestRestore(ctx, file)
+		objects, err := bk.TestRestore(ctx, file)
 		if err != nil {
 			return err
 		}
-		slog.Info("test-restore OK", "objects", rep.Objects, "schema", rep.SchemaVersion)
+		slog.Info("test-restore OK", "objects", objects)
 		return nil
 	}
 
@@ -601,7 +607,7 @@ func runRestore(parent context.Context, args []string) error {
 	if err := st.ReconcileAfterRestore(reconcileCtx); err != nil {
 		return fmt.Errorf("restore completed but reconciliation failed; keep the app stopped: %w", err)
 	}
-	slog.Info("restore complete", "file", file)
+	slog.Info("restore complete; reissue public receipt, statement and neighbor portal links and calendar subscriptions", "file", file)
 	if held, err := st.HeldMailCount(reconcileCtx); err == nil && held > 0 {
 		slog.Warn("restored outbox mail is held; release or discard it on the admin backup page",
 			"held", held)

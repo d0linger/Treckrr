@@ -339,6 +339,26 @@ func (s *Store) ReplyPortalRequest(ctx context.Context, shareID, neighborID, req
 	return tx.Commit()
 }
 
+// fulfillPortalRequest links exactly one new booking to an open job or usage
+// request. Rejecting that transition rolls the financial entries back with it.
+func fulfillPortalRequest(ctx context.Context, tx *sql.Tx, id, yearID, neighborID, entryID int64) error {
+	actor, _ := ctx.Value(auditActorKey{}).(AuditActor)
+	var requestID int64
+	err := tx.QueryRowContext(ctx, `UPDATE neighbor_portal_requests
+		SET status='done', entry_id=$4, decided_by=$5, decided_at=now(), operator_note='',`+portalRequestTouched+`
+		WHERE id=$1 AND billing_year_id=$2 AND neighbor_id=$3 AND kind IN ('job','usage')
+		  AND status NOT IN ('done','declined') AND entry_id IS NULL RETURNING id`,
+		id, yearID, neighborID, entryID, actor.Username).Scan(&requestID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPortalRequestState
+	}
+	if err != nil {
+		return err
+	}
+	return addAuditTx(ctx, tx, "portal_request_done", "neighbor", fmt.Sprint(neighborID),
+		fmt.Sprintf("Anfrage %d · gebucht als Buchung %d", requestID, entryID))
+}
+
 // DecidePortalRequest applies an operator's action to an undecided request
 // and returns the updated row. A decided request yields ErrPortalRequestState;
 // an appointment can only be proposed for a job request.
@@ -514,11 +534,18 @@ func (s *Store) ListPortalRequests(ctx context.Context, f PortalRequestFilter) (
 // ListNeighborPortalRequests returns one neighbor's requests, newest first;
 // limit 0 returns all of them for the data-subject export.
 func (s *Store) ListNeighborPortalRequests(ctx context.Context, neighborID int64, limit int) ([]PortalRequest, error) {
+	return s.NeighborPortalRequestsBefore(ctx, neighborID, 0, limit)
+}
+
+// NeighborPortalRequestsBefore continues the same chronological history after a displayed row.
+func (s *Store) NeighborPortalRequestsBefore(ctx context.Context, neighborID, beforeID int64, limit int) ([]PortalRequest, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+portalRequestCols+`
 		  FROM neighbor_portal_requests r
 		 WHERE r.neighbor_id = $1
+		   AND ($3::bigint = 0 OR (r.created_at, r.id) < (
+		       SELECT created_at, id FROM neighbor_portal_requests WHERE id = $3 AND neighbor_id = $1))
 		 ORDER BY r.created_at DESC, r.id DESC
-		 LIMIT NULLIF($2, 0)`, neighborID, limit)
+		 LIMIT NULLIF($2, 0)`, neighborID, limit, beforeID)
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +559,30 @@ func (s *Store) ListNeighborPortalRequests(ctx context.Context, neighborID int64
 		out = append(out, req)
 	}
 	return out, rows.Err()
+}
+
+// NeighborPortalRequestCounts summarizes the full history with the rights of this link.
+func (s *Store) NeighborPortalRequestCounts(ctx context.Context, neighborID int64, perms PortalPermissions) (pending, awaiting, total int, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, status, count(*) FROM neighbor_portal_requests
+		WHERE neighbor_id=$1 GROUP BY kind, status`, neighborID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var req PortalRequest
+		var n int
+		if err := rows.Scan(&req.Kind, &req.Status, &n); err != nil {
+			return 0, 0, 0, err
+		}
+		total += n
+		if req.AwaitsNeighbor() && perms.Allows(req.Kind) {
+			awaiting += n
+		} else if !req.Closed() {
+			pending += n
+		}
+	}
+	return pending, awaiting, total, rows.Err()
 }
 
 // CountPortalRequests returns the undecided requests per kind.

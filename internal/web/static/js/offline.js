@@ -38,22 +38,23 @@
 			});
 		});
 	}
-	function del(id) {
+	function removeItems(ids) {
 		return open().then(function (db) {
-			return new Promise(function (res) {
+			return new Promise(function (res, rej) {
 				var t = db.transaction(STORE, "readwrite");
-				t.objectStore(STORE).delete(id);
-				t.oncomplete = function () { res(); };
-				t.onerror = function () { res(); };
+				var store = t.objectStore(STORE);
+				ids.forEach(function (id) { store.delete(id); });
+				t.oncomplete = function () { db.close(); res(); };
+				t.onabort = t.onerror = function () { db.close(); rej(t.error); };
 			});
 		});
 	}
 	function all() {
 		return open().then(function (db) {
-			return new Promise(function (res) {
-				var out = [], c = db.transaction(STORE).objectStore(STORE).openCursor();
-				c.onsuccess = function (e) { var cur = e.target.result; if (cur) { out.push(cur.value); cur.continue(); } else res(out); };
-				c.onerror = function () { res(out); };
+			return new Promise(function (res, rej) {
+				var t = db.transaction(STORE), records = t.objectStore(STORE).getAll();
+				t.oncomplete = function () { db.close(); res(records.result); };
+				t.onabort = t.onerror = function () { db.close(); rej(t.error); };
 			});
 		});
 	}
@@ -259,14 +260,14 @@
 		return timedFetch(item.path || "/entries", {
 			method: "POST", credentials: "same-origin", redirect: "manual",
 			// The server answers a replay with an explicit status (not a redirect):
-			// 2xx = stored, 422/400 = needs attention, 401 = login needed.
+			// Only the app's signed-in replay handler acknowledges storage.
 			headers: {
 				"Content-Type": "application/x-www-form-urlencoded", "X-Offline-Replay": "1",
 				"Accept": "application/json, text/plain;q=0.9"
 			},
 			body: body.toString()
 		}).then(function (r) {
-			if (r.status >= 200 && r.status < 300) return del(item.id); // stored (or already recorded)
+			if (r.status === 204 && r.headers.get("X-Treckrr-Replay") === "accepted") return removeItems([item.id]);
 			if (r.status === 422 || r.status === 400) {
 				// A quick batch may already be partially saved. Keep ALL original
 				// fields and keys: retrying them deduplicates the accepted rows.
@@ -408,7 +409,7 @@
 		return put({ id: id, data: data, user: currentUser(), path: path, created: capturedAt.getTime() }).then(function () {
 			f.dispatchEvent(new CustomEvent("treckrr:booking-queued"));
 			rotateKeys(f);
-			refreshBadge();
+			refreshBadge().catch(function () { /* The booking already committed locally. */ });
 			toast(message || "Offline gespeichert – wird bei Verbindung gesendet.");
 		}, function () {
 			toast("Offline-Speicherung fehlgeschlagen — die Buchung ist NICHT gespeichert. Bitte die Eingaben nicht verwerfen und später erneut speichern.");
@@ -769,8 +770,9 @@
 			// Another tab may be sending it right now: discard only while no sender runs.
 			withQueueLock({ ifAvailable: true }, function (lock) {
 				if (!lock || flushing) { toast(busy); return; }
-				return del(item.id);
-			}).then(function () { renderQueue(); refreshBadge(); });
+				return removeItems([item.id]);
+			}).then(function () { return Promise.all([renderQueue(), refreshBadge()]); })
+				.catch(function () { toast("Löschen fehlgeschlagen. Bitte die Warteschlange erneut prüfen."); });
 		});
 		wrap.appendChild(meta);
 		actions.appendChild(backup);
@@ -899,7 +901,7 @@
 		// Wait for a running sender: an item it is posting must not vanish under it.
 		return Promise.resolve(flushing).then(function () {
 			return withQueueLock({}, function () {
-				return Promise.all(items.map(function (item) { return del(item.id); }));
+				return removeItems(items.map(function (item) { return item.id; }));
 			});
 		});
 	}
@@ -925,13 +927,16 @@
 					releaseSubmitLock(f);
 					openPanel();
 				});
-			}).catch(logout); // A broken local store must never block logging out.
+			}).catch(function () {
+				releaseSubmitLock(f);
+				if (window.confirm("Die Offline-Daten konnten nicht vollständig geprüft oder gelöscht werden. Sie können auf diesem Gerät verbleiben. Trotzdem abmelden?")) logout();
+			});
 		}, true);
 	});
 
 	window.addEventListener("online", function () { flush(); });
 	maintain().then(function () {
-		refreshBadge();
+		refreshBadge().catch(function () { /* Queue status is unavailable until storage recovers. */ });
 		flush();
 	});
 })();

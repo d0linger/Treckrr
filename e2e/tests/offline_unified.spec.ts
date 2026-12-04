@@ -69,7 +69,7 @@ for (const kind of ["equipment", "labor", "quantity", "fixed"]) {
       await page.route("**/entries", async route => {
         expect(route.request().headers()["x-offline-replay"]).toBe("1");
         submissions.push(new URLSearchParams(route.request().postData()!));
-        return route.fulfill({ status: 204 });
+        return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
       });
       await page.locator('[name="booking_kind"]').fill(kind);
       await page.locator('[name="booking_direction"]').fill(direction);
@@ -108,7 +108,7 @@ test("a rejected incoming service can correct independent hours without changing
   await page.route("**/entries", route => {
     const data = new URLSearchParams(route.request().postData()!);
     submissions.push(data);
-    return route.fulfill({ status: data.getAll("person_hours")[1] === "1,5" ? 204 : 422, body: "Helferstunden prüfen." });
+    return route.fulfill(data.getAll("person_hours")[1] === "1,5" ? { status: 204, headers: { "X-Treckrr-Replay": "accepted" } } : { status: 422, body: "Helferstunden prüfen." });
   });
   await page.locator('[name="booking_direction"]').fill("in");
   await context.setOffline(true);
@@ -142,7 +142,7 @@ test("legacy object-shaped bookings still display and replay unchanged", async (
   const submissions: URLSearchParams[] = [];
   await page.route("**/entries", route => {
     submissions.push(new URLSearchParams(route.request().postData()!));
-    return route.fulfill({ status: 204 });
+    return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();

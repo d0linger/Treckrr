@@ -203,11 +203,6 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 		Recipient: access.Neighbor.Name, AsOf: time.Now(),
 		ExpiresAt: access.Share.ExpiresAt, Permissions: access.Share.PortalPermissions,
 	}
-	company, err := s.store.GetCompany(ctx)
-	if err != nil {
-		return home, err
-	}
-	home.Issuer = company.Name
 	// Paid, balance, the list of invoices and their open rests come from one
 	// snapshot: a payment booked or an invoice issued while the page loads
 	// cannot make these figures disagree with each other.
@@ -215,12 +210,13 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 	if err != nil {
 		return home, err
 	}
-	history := make([]store.NeighborYearHistoryRow, 0, len(account))
-	for _, h := range account {
+	home.Issuer = account.Issuer
+	history := make([]store.NeighborYearHistoryRow, 0, len(account.Years))
+	for _, h := range account.Years {
 		history = append(history, h.NeighborYearHistoryRow)
 		year := portalYear{
 			ID: h.YearID, Year: h.Year, Completed: h.Status == models.YearCompleted,
-			Net: h.Net, Paid: h.PaidAmount, Remaining: h.Remaining,
+			Net: h.Net, Paid: h.PaidAmount, Remaining: h.Remaining, Pending: h.Pending,
 		}
 		for _, invoice := range h.Invoices {
 			row := portalInvoice{ID: invoice.ID, Number: invoice.Number, IssuedOn: invoice.IssuedOn, Remaining: invoice.Remaining}
@@ -228,16 +224,6 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 				row.Gross, row.Viewable = invoice.Content.Gross, true
 			}
 			year.Invoices = append(year.Invoices, row)
-		}
-		if !year.Completed {
-			content, err := s.store.BuildPendingInvoiceContent(ctx, h.YearID, access.Neighbor.ID)
-			switch {
-			case errors.Is(err, store.ErrNoPendingEntries):
-			case err != nil:
-				return home, err
-			default:
-				year.Pending = &content
-			}
 		}
 		home.Remaining = home.Remaining.Add(year.Remaining)
 		home.Paid = home.Paid.Add(year.Paid)
@@ -252,20 +238,10 @@ func (s *Server) loadPortalHome(r *http.Request, access portalAccess) (portalHom
 	if home.RequestYear != nil {
 		home.PriceSheetID = home.RequestYear.ID
 	}
-	requests, err := s.store.ListNeighborPortalRequests(ctx, access.Neighbor.ID, 100)
-	if err != nil {
-		return home, err
-	}
-	home.HasRequests = len(requests) > 0
-	for _, req := range requests {
-		switch {
-		case req.AwaitsNeighbor() && home.Permissions.Allows(req.Kind):
-			home.AwaitingMe++
-		case !req.Closed():
-			home.Undecided++
-		}
-	}
-	return home, nil
+	var total int
+	home.Undecided, home.AwaitingMe, total, err = s.store.NeighborPortalRequestCounts(ctx, access.Neighbor.ID, home.Permissions)
+	home.HasRequests = total > 0
+	return home, err
 }
 
 // portalRequestYear picks the year whose catalog a request refers to: the

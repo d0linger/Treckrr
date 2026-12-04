@@ -23,7 +23,7 @@ func TestBuildICS(t *testing.T) {
 		Path: "/neighbors/1/beleg?year=2",
 	}, {
 		UID: "recurring-3", Day: day, Kind: "recurring", Neighbor: "Moser",
-		Title: "Serie läuft · " + strings.Repeat("Ährenernte mit Ladewagen ", 6), Path: "/recurring",
+		Title: "Serie läuft · " + "Mannstunden Testperson · " + strings.Repeat("Ährenernte mit Ladewagen ", 6), Path: "/recurring",
 	}}
 	now := time.Date(2026, 10, 20, 8, 30, 0, 0, time.UTC)
 	full := string(buildICS(events, false, "treckrr.example", "https://treckrr.example", now))
@@ -47,10 +47,10 @@ func TestBuildICS(t *testing.T) {
 		}
 	}
 	minimal := strings.ReplaceAll(string(buildICS(events, true, "treckrr.example", "https://treckrr.example", now)), "\r\n ", "")
-	if strings.Contains(minimal, "Grüber") || strings.Contains(minimal, "1.234") || strings.Contains(minimal, "Moser") {
+	if strings.Contains(minimal, "Grüber") || strings.Contains(minimal, "1.234") || strings.Contains(minimal, "Moser") || strings.Contains(minimal, "Testperson") || !strings.Contains(unfolded, "Testperson") {
 		t.Fatal("minimal calendar still names neighbors or amounts")
 	}
-	if !strings.Contains(minimal, "SUMMARY:Rechnung 2026-003 fällig\r\n") {
+	if !strings.Contains(minimal, "SUMMARY:Rechnung fällig\r\n") {
 		t.Fatal("minimal calendar lost the event title")
 	}
 }

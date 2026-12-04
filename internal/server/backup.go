@@ -704,7 +704,7 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	}
 	s.audit(r, "backup_restore", "backup", 0, fmt.Sprintf("%d Objekte aus Upload wiederhergestellt", objects))
 	reconciled = true
-	msg := "Wiederherstellung abgeschlossen (Schema aktualisiert, kein Neustart nötig). Bitte neu anmelden."
+	msg := "Wiederherstellung abgeschlossen (Schema aktualisiert, kein Neustart nötig). Bitte neu anmelden. Links zu Belegen, Zwischenständen und Nachbarportalen sowie Kalender-Abos bitte neu erstellen."
 	if held, err := s.store.HeldMailCount(rctx); err != nil {
 		slog.Error("post-restore: count held mail", "err", sanitizeLog(err.Error()))
 	} else if held > 0 {

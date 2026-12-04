@@ -256,6 +256,9 @@ func TestMFAAuditAtomicIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = store.WithAuditActor(ctx, store.AuditActor{UserID: &id, Username: "mfa-user"})
+	if err := st.SetTotp(ctx, id, false, totpTestFixture); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{UserID: id, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"original"}}); err != nil {
 		t.Fatal(err)
 	}

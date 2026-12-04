@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,11 @@ try {
   await Promise.all([reportDir, resultsDir].map((directory) => mkdir(directory, { recursive: true })));
   await docker(['build', 'app', 'browser']);
   if (interrupted) throw new Error('interrupted');
+  if (!process.argv.includes('--visual')) {
+    execFileSync(process.execPath, ['.github/scripts/test-image-contracts.mjs', project + '-app'], {
+      cwd: root, stdio: 'inherit',
+    });
+  }
   await docker(['up', '-d', '--wait', '--wait-timeout', '120', 'app']);
   await docker(['port', 'app', '8080']);
   await docker(['exec', '-T', 'db', 'psql', '-U', 'treckrr_e2e', '-d', 'treckrr_e2e', '-v', 'ON_ERROR_STOP=1'],

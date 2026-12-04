@@ -22,6 +22,9 @@ func TestConcurrentRemovalKeepsRequiredFactorIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetTotp(ctx, id, false, totpTestFixture); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{UserID: id, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"synthetic-recovery"}}); err != nil {
 		t.Fatal(err)
 	}

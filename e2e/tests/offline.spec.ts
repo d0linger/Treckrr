@@ -81,7 +81,7 @@ test("rejected quick batch survives reload, can be exported and retries with the
   const reason = "1 Buchung(en) gespeichert, 1 Zeile(n) ungültig: Person braucht einen Stundensatz. <b>kein HTML</b>";
   await page.route("**/entries/quick", async route => {
     submissions.push(new URLSearchParams(route.request().postData()!));
-    await route.fulfill({ status, contentType: "text/plain", body: status === 422 ? reason : "" });
+    await route.fulfill({ status, headers: status === 204 ? { "X-Treckrr-Replay": "accepted" } : {}, contentType: "text/plain", body: status === 422 ? reason : "" });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Schnell speichern" }).click();
@@ -143,7 +143,7 @@ test("a rejected single booking can be corrected without losing its original dat
   await page.route("**/entries", route => {
     const data = new URLSearchParams(route.request().postData()!);
     submissions.push(data);
-    return route.fulfill({ status: data.get("person_id") === "55" ? 204 : 422, body: "" });
+    return route.fulfill(data.get("person_id") === "55" ? { status: 204, headers: { "X-Treckrr-Replay": "accepted" } } : { status: 422 });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
@@ -178,7 +178,7 @@ test("correcting a partially saved quick batch retains every key and deduplicate
     submissions.push(data);
     const keys = data.getAll("q_key"), persons = data.getAll("q_person");
     keys.forEach((key, i) => { if (persons[i] !== "55" && !accepted.has(key)) accepted.set(key, persons[i]); });
-    return route.fulfill({ status: persons.includes("55") ? 422 : 204, body: "" });
+    return route.fulfill(persons.includes("55") ? { status: 422 } : { status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Schnell speichern" }).click();
@@ -319,7 +319,7 @@ for (const mode of ["offline", "lost-response"] as const) {
 test("an unreachable precheck queues the booking without attempting the POST", async ({ page }) => {
   let posts = 0;
   await page.route("**/api/entries/precheck?*", route => route.abort("internetdisconnected"));
-  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204 }); });
+  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } }); });
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
   await expect.poll(async () => (await queue(page)).length).toBe(1);
   expect(posts).toBe(0);
@@ -414,7 +414,7 @@ test("403 without a CSRF cause needs attention after repeated attempts", async (
 
 test("other owners and unstamped legacy items remain quarantined", async ({ page, context }) => {
   let posts = 0;
-  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204 }); });
+  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } }); });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
   await expect.poll(async () => (await queue(page)).length).toBe(1);
@@ -448,24 +448,70 @@ test("other owners and unstamped legacy items remain quarantined", async ({ page
   expect((await queue(page)).map(item => item.id).sort()).toEqual(["foreign", "legacy"]);
 });
 
-for (const status of [401, 403, 500]) {
+for (const status of [200, 202, 204, 401, 403, 500]) {
   test(`transient ${status} stays queued and retries automatically`, async ({ page, context }) => {
-    let responseStatus = status;
+    let acknowledged = false;
     let posts = 0;
     await page.route("**/entries", route => {
       posts++;
-      return route.fulfill({ status: responseStatus });
+      if (acknowledged) return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+      return route.fulfill({ status, contentType: "text/html", body: status === 200 ? "<title>Wartung</title>" : "" });
     });
     await context.setOffline(true);
     await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
     await expect.poll(async () => (await queue(page)).length).toBe(1);
+    const original = (await queue(page))[0];
     await context.setOffline(false);
     await expect.poll(() => posts).toBe(1);
-    expect((await queue(page))[0].rejection).toBeUndefined();
-    responseStatus = 204;
+    const retained = (await queue(page))[0];
+    expect(retained?.id).toBe(original.id);
+    expect(retained.data).toEqual(original.data);
+    expect(retained.rejection).toBeUndefined();
+    acknowledged = true;
     await page.reload();
     await expect.poll(async () => (await queue(page)).length).toBe(0);
     expect(posts).toBe(2);
+  });
+}
+
+for (const action of ["read", "delete"] as const) {
+  test(`logout reports an aborted queue ${action} and keeps the booking`, async ({ page, context }) => {
+    let logouts = 0;
+    await page.route("**/logout", route => { logouts++; return route.fulfill({ contentType: "text/html", body: "Abgemeldet." }); });
+    await context.setOffline(true);
+    await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+    await expect.poll(async () => (await queue(page)).length).toBe(1);
+    await expect(page.locator("[data-offline-badge]")).toBeVisible();
+    await page.evaluate(action => {
+      const prototype = IDBObjectStore.prototype;
+      if (action === "delete") {
+        const original = prototype.delete;
+        prototype.delete = function (key) {
+          prototype.delete = original;
+          const result = original.call(this, key);
+          this.transaction.abort();
+          return result;
+        };
+      } else {
+        const original = prototype.getAll;
+        prototype.getAll = function (...args) {
+          prototype.getAll = original;
+          const result = original.apply(this, args);
+          this.transaction.abort();
+          return result;
+        };
+      }
+    }, action);
+    const warning = page.waitForEvent("dialog").then(async dialog => {
+      const message = dialog.message();
+      await dialog.dismiss();
+      return message;
+    });
+    await page.getByRole("button", { name: "Abmelden", exact: true }).click();
+    if (action === "delete") await page.getByRole("button", { name: "Sichern und löschen" }).click();
+    expect(await warning).toContain("Trotzdem abmelden?");
+    expect(logouts).toBe(0);
+    expect(await queue(page)).toHaveLength(1);
   });
 }
 

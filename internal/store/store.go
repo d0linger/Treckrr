@@ -273,32 +273,49 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 
 // AuthenticateUser validates credentials and returns the user on success.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (*models.User, error) {
+	u, _, err := s.VerifyLoginPassword(ctx, username, password)
+	return u, err
+}
+
+// PasswordProof binds login to the credential state read alongside bcrypt verification.
+// Its fields stay private so callers can only present a proof obtained from the store.
+type PasswordProof struct{ digest [sha256.Size]byte }
+
+func passwordProof(userID int64, hash string, enabled bool, seed string) PasswordProof {
+	if !enabled {
+		seed = "" // pending seeds have no authentication authority
+	}
+	return PasswordProof{sha256.Sum256([]byte(fmt.Sprintf("%d|%q|%t|%q", userID, hash, enabled, seed)))}
+}
+
+// VerifyLoginPassword returns the proof to carry through second-factor verification and session issuance.
+func (s *Store) VerifyLoginPassword(ctx context.Context, username, password string) (*models.User, PasswordProof, error) {
 	// Reject oversized credentials before any DB query or bcrypt work: an
 	// over-limit value can never match an account, so this keeps a huge
 	// username/password from driving a query or a (dummy) bcrypt comparison.
 	// The byte-length password check is O(1); count username runes incrementally
 	// and bail at the 101st rune so a giant username is never fully scanned.
 	if len(password) > 72 {
-		return nil, ErrNotFound
+		return nil, PasswordProof{}, ErrNotFound
 	}
 	runes := 0
 	for range username {
 		runes++
 		if runes > 100 {
-			return nil, ErrNotFound
+			return nil, PasswordProof{}, ErrNotFound
 		}
 	}
 	var (
-		u    models.User
-		hash string
+		u          models.User
+		hash, seed string
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT `+userCols+`, password_hash FROM users WHERE username=$1 AND NOT disabled`, username).
+		`SELECT `+userCols+`, password_hash, totp_secret FROM users WHERE username=$1 AND NOT disabled`, username).
 		Scan(&u.ID, &u.Username, &u.Email, &u.Role, &u.IsAdmin, &u.MustChangePassword,
-			&u.TotpEnabled, &u.CreatedAt, &u.Disabled, &u.HasPasskey, &hash)
+			&u.TotpEnabled, &u.CreatedAt, &u.Disabled, &u.HasPasskey, &hash, &seed)
 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+		return nil, PasswordProof{}, err
 	}
 
 	// Mitigation: if the user was not found, perform a dummy bcrypt comparison
@@ -308,14 +325,14 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 		// A hardcoded dummy hash (cost 10).
 		const dummy = "$2a$10$KOzr2pVHoGzHnk12ftvS/u0vPyHMDxZpy/.KV/3DZK2AqKfftv1mi"
 		_ = auth.CheckPassword(dummy, password)
-		return nil, ErrNotFound
+		return nil, PasswordProof{}, ErrNotFound
 	}
 
 	if !auth.CheckPassword(hash, password) {
-		return nil, ErrNotFound
+		return nil, PasswordProof{}, ErrNotFound
 	}
 	u.IsAdmin = u.Role == models.RoleAdmin
-	return &u, nil
+	return &u, passwordProof(u.ID, hash, u.TotpEnabled, seed), nil
 }
 
 const (
@@ -488,6 +505,15 @@ func HashToken(token string) string {
 // CreateSession stores a new session token for a user with client metadata. The
 // raw token is returned to the caller (for the cookie); only its hash is stored.
 func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string) (string, error) {
+	return s.createSession(ctx, userID, ttl, userAgent, ip, nil)
+}
+
+// CreatePasswordSession rejects a password or factor rotation that committed after verification.
+func (s *Store) CreatePasswordSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof PasswordProof) (string, error) {
+	return s.createSession(ctx, userID, ttl, userAgent, ip, &proof)
+}
+
+func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof *PasswordProof) (string, error) {
 	token, err := auth.NewToken()
 	if err != nil {
 		return "", err
@@ -497,12 +523,17 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Durati
 		return "", err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	var username string
-	if err := tx.QueryRowContext(ctx, `SELECT username FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&username); err != nil {
+	var username, hash, seed string
+	var enabled bool
+	if err := tx.QueryRowContext(ctx, `SELECT username, password_hash, totp_enabled, totp_secret FROM users
+		WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&username, &hash, &enabled, &seed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
 		return "", err
+	}
+	if proof != nil && *proof != passwordProof(userID, hash, enabled, seed) {
+		return "", ErrNotFound
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO sessions (token, user_id, expires_at, user_agent, ip)
@@ -688,7 +719,7 @@ func (s *Store) ResetTotpForUser(ctx context.Context, userID int64) error {
 		`DELETE FROM sessions WHERE user_id=$1`, userID); err != nil {
 		return fmt.Errorf("reset totp: revoke sessions: %w", err)
 	}
-	passkeys, err := revokePasskeysTx(ctx, tx, userID)
+	passkeys, err := revokeRecoveryAccessTx(ctx, tx, userID)
 	if err != nil {
 		return fmt.Errorf("reset totp: %w", err)
 	}

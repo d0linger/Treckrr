@@ -51,21 +51,19 @@ type NotificationPreferences struct {
 // deduplicated notifications. Repeated maintenance ticks cannot duplicate an
 // event because (user_id, dedupe_key) is unique.
 //
-// The sources are read while the transaction holds the lock that an erasure
-// takes first. An erasure therefore either waits for this commit and then
-// removes what was written here, or has finished before a name is read: a
-// name read before an erasure is never stored after it.
+// Read the sources before locking so a small pool needs only one connection.
+// Recheck the source's owner at the write under the lock shared with erasure.
 func (s *Store) RefreshNotifications(ctx context.Context, extra ...*NotificationSource) error {
+	sources, err := s.notificationSources(ctx)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := lockNeighborNotifications(ctx, tx); err != nil {
-		return err
-	}
-	sources, err := s.notificationSources(ctx)
-	if err != nil {
 		return err
 	}
 	for _, source := range extra {
@@ -89,6 +87,7 @@ func (s *Store) RefreshNotifications(ctx context.Context, extra ...*Notification
 		_, err := tx.ExecContext(ctx, `INSERT INTO notifications
 			(user_id,dedupe_key,kind,tone,title,detail,href,neighbor_id)
 			SELECT id,$1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0) FROM users WHERE `+roleClause+`
+			AND ($7=0 OR EXISTS (SELECT 1 FROM neighbors WHERE id=$7 AND NOT anonymized))
 			ON CONFLICT (user_id,dedupe_key) DO NOTHING`,
 			source.DedupeKey, source.Kind, source.Tone, source.Title, source.Detail, source.Href, source.NeighborID)
 		if err != nil {
@@ -399,21 +398,28 @@ func (s *Store) QueueWeeklyNotificationDigests(ctx context.Context, now time.Tim
 		if !prefs.WeeklyEmail {
 			continue
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT title,detail,href FROM notifications
+		rows, err := s.db.QueryContext(ctx, `SELECT kind,neighbor_id IS NOT NULL,title,detail,href FROM notifications
 			WHERE user_id=$1 AND dismissed_at IS NULL AND created_at>=$2 AND created_at<$3
 			ORDER BY created_at,id`, user.ID, from, start)
 		if err != nil {
 			return queued, err
 		}
 		var body strings.Builder
-		count := 0
+		count, neighborNotices := 0, 0
 		for rows.Next() {
-			var title, detail, href string
-			if err := rows.Scan(&title, &detail, &href); err != nil {
+			var kind, title, detail, href string
+			var linked bool
+			if err := rows.Scan(&kind, &linked, &title, &detail, &href); err != nil {
 				_ = rows.Close()
 				return queued, err
 			}
 			count++
+			// A digest belongs to the operator. Do not copy a neighbor's
+			// details there, where that neighbor's erasure cannot find them.
+			if linked || slices.Contains(neighborNotificationKinds, kind) {
+				neighborNotices++
+				continue
+			}
 			fmt.Fprintf(&body, "- %s", title)
 			if detail != "" {
 				fmt.Fprintf(&body, ": %s", detail)
@@ -428,6 +434,9 @@ func (s *Store) QueueWeeklyNotificationDigests(ctx context.Context, now time.Tim
 		}
 		if count == 0 {
 			continue
+		}
+		if neighborNotices > 0 {
+			fmt.Fprintf(&body, "- %d Hinweis(e) zu Nachbarn\n  %s/notifications\n", neighborNotices, strings.TrimRight(baseURL, "/"))
 		}
 		intro := fmt.Sprintf("Hallo %s,\n\n%d Hinweis(e) aus der vergangenen Woche:\n\n", user.Username, count)
 		intent, created, err := s.CreateMailIntent(ctx, OutboxMail{
@@ -451,4 +460,24 @@ func weekStart(t time.Time) time.Time {
 	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 	delta := (int(day.Weekday()) + 6) % 7
 	return day.AddDate(0, 0, -delta)
+}
+
+// Old weekly messages embedded the notice text followed by its indented URL.
+// Erasure preserves unrelated history whenever the links identify an active
+// subject. At delivery, strip all such personal text before it leaves the queue.
+func redactLegacyDigestBodies(ctx context.Context, tx *sql.Tx, mailID int64) error {
+	const links = `(?n)^  (?:https?://[^/[:space:]]+)?/(?:neighbors/([0-9]+)(?:[/?][^[:space:]]*)?|anfragen\?anfrage=([0-9]+)|recurring|mahnwesen\?year=[0-9]+)\r?$`
+	_, err := tx.ExecContext(ctx, `UPDATE mail_outbox m
+		SET body='Bitte die Wochenübersicht unter Benachrichtigungen in Treckrr öffnen.'
+		WHERE kind='digest' AND redacted_at IS NULL AND ($1::bigint=0 OR id=$1)
+		  AND EXISTS (SELECT 1 FROM regexp_matches(m.body,$2,'g') AS link(parts)
+			WHERE $1::bigint<>0 OR CASE
+			  WHEN parts[1] IS NOT NULL THEN NOT EXISTS (
+			    SELECT 1 FROM neighbors WHERE id::text=parts[1] AND NOT anonymized)
+			  WHEN parts[2] IS NOT NULL THEN NOT EXISTS (
+			    SELECT 1 FROM neighbor_portal_requests r JOIN neighbors n ON n.id=r.neighbor_id
+			    WHERE r.id::text=parts[2] AND NOT n.anonymized)
+			  ELSE EXISTS (SELECT 1 FROM neighbors WHERE anonymized)
+			END)`, mailID, links)
+	return err
 }

@@ -121,6 +121,9 @@ func TestAdminResetsRevokePasskeysIntegration(t *testing.T) {
 	}
 
 	addTestPasskey(t, st, uid, "after-reset", 0)
+	if err := st.SetTotp(ctx, uid, false, totpTestFixture); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{UserID: uid, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"h"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,17 +146,36 @@ func TestAdminResetsRevokePasskeysIntegration(t *testing.T) {
 // TestEnrollmentStepConsumedIntegration pins AUTH-08: enabling TOTP records the
 // confirmation code's step, so that code is already spent.
 func TestEnrollmentStepConsumedIntegration(t *testing.T) {
-	st, _ := scratchStore(t)
+	st, pool := scratchStore(t)
 	ctx := t.Context()
 	uid, err := st.CreateUser(ctx, "enroll-step", "Enroll-pass-123", models.RoleEditor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const step = 57_000_000
+	changed := store.TwoFactorChange{UserID: uid, Enabled: true, Secret: "stale-test-seed", RecoveryHashes: []string{"stale"}, AcceptedStep: step}
+	if err := st.ConfigureTwoFactor(ctx, changed); !errors.Is(err, store.ErrEnrollmentChanged) {
+		t.Fatalf("confirmed missing seed: %v", err)
+	}
+	if err := st.SetTotp(ctx, uid, false, totpTestFixture); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ConfigureTwoFactor(ctx, changed); !errors.Is(err, store.ErrEnrollmentChanged) {
+		t.Fatalf("confirmed superseded seed: %v", err)
+	}
 	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{
 		UserID: uid, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"h"}, AcceptedStep: step,
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{
+		UserID: uid, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"replacement"}, AcceptedStep: step - 1,
+	}); !errors.Is(err, store.ErrEnrollmentChanged) {
+		t.Fatalf("reconfirmed active factor: %v", err)
+	}
+	var saved string
+	if err := pool.QueryRowContext(ctx, `SELECT code_hash FROM totp_recovery_codes WHERE user_id=$1`, uid).Scan(&saved); err != nil || saved != "h" {
+		t.Fatalf("recovery material changed on rejection: %v", err)
 	}
 	if ok, err := st.AcceptTotpStep(ctx, uid, step); err != nil || ok {
 		t.Fatalf("enrollment step accepted again: ok=%v err=%v", ok, err)
@@ -225,5 +247,106 @@ func TestRateLimitRefundKeepsFailuresIntegration(t *testing.T) {
 	}
 	if err := st.RateLimitRefund(ctx, "never-seen"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCalendarFeedRevokedByAdministrativeRecovery(t *testing.T) {
+	st, _ := scratchStore(t)
+	ctx := t.Context()
+	setFeed := func(t *testing.T, userID int64, hash string) string {
+		t.Helper()
+		session, err := st.CreateSession(ctx, userID, time.Hour, "fixture", "192.0.2.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetCalendarFeed(ctx, userID, hash, false, session, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	checkFeed := func(t *testing.T, hash string, want bool) {
+		t.Helper()
+		_, _, ok, err := st.ResolveCalendarFeed(ctx, hash)
+		if err != nil || ok != want {
+			t.Fatalf("feed %s active=%v want %v: %v", hash, ok, want, err)
+		}
+	}
+	other, err := st.CreateUser(ctx, "other-feed", "Other-password-123", models.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setFeed(t, other, "unrelated")
+	for _, name := range []string{"password", "totp"} {
+		t.Run(name, func(t *testing.T) {
+			id, err := st.CreateUser(ctx, name, "Original-password-123", models.RoleEditor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := "old-" + name
+			session := setFeed(t, id, old)
+			if name == "password" {
+				err = st.ResetPassword(ctx, id, "New-password-123", false)
+			} else {
+				err = st.ResetTotpForUser(ctx, id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkFeed(t, old, false)
+			if err := st.SetCalendarFeed(ctx, id, old, false, session, time.Hour); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("revoked session issued a new feed: %v", err)
+			}
+			setFeed(t, id, "new-"+name)
+			checkFeed(t, "new-"+name, true)
+			checkFeed(t, "unrelated", true)
+		})
+	}
+}
+
+func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
+	st, _ := scratchStore(t)
+	ctx := t.Context()
+	for _, name := range []string{"direct", "staged"} {
+		t.Run(name, func(t *testing.T) {
+			id, err := st.CreateUser(ctx, name, "Original-password-123", models.RoleEditor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "staged" {
+				if err := st.SetTotp(ctx, id, false, totpTestFixture); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{UserID: id, Enabled: true, Secret: totpTestFixture, RecoveryHashes: []string{"fixture"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, proof, err := st.VerifyLoginPassword(ctx, name, "Original-password-123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "staged" {
+				_, pending, err := st.PendingLoginState(ctx, id)
+				if err != nil || pending != proof {
+					t.Fatalf("pending proof differs: %v", err)
+				}
+				if ok, err := st.AcceptTotpStep(ctx, id, 1000); err != nil || !ok {
+					t.Fatalf("second step failed: %v", err)
+				}
+				proof = pending
+			}
+			if err := st.ResetPassword(ctx, id, "Rotated-password-456", false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.CreatePasswordSession(ctx, id, time.Hour, "fixture", "192.0.2.1", proof); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("stale proof accepted: %v", err)
+			}
+			_, fresh, err := st.VerifyLoginPassword(ctx, name, "Rotated-password-456")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.CreatePasswordSession(ctx, id, time.Hour, "fixture", "192.0.2.1", fresh); err != nil {
+				t.Fatalf("fresh proof rejected: %v", err)
+			}
+		})
 	}
 }

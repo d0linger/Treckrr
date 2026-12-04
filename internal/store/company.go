@@ -17,14 +17,21 @@ import (
 
 // GetCompany returns the single-row company (Absender) settings.
 func (s *Store) GetCompany(ctx context.Context) (models.Company, error) {
+	return readCompany(ctx, s.db, false)
+}
+
+func readCompany(ctx context.Context, q rowQueryer, lock bool) (models.Company, error) {
 	var c models.Company
-	err := s.db.QueryRowContext(ctx,
-		`SELECT name, address, tax_id, tax_note, tax_mode, vat_rate, iban, payment_term_days,
+	query := `SELECT name, address, tax_id, tax_note, tax_mode, vat_rate, iban, payment_term_days,
 		        dunning_fee_1, dunning_fee_2, dunning_grace_days, skonto_pct, skonto_days,
 		        invoice_prefix, invoice_start, small_business_limit,
 		        travel_flat, travel_per_km, mail_signature, mail_cc,
 		        einvoice_street, einvoice_zip, einvoice_town, einvoice_country_code
-		   FROM company WHERE id=1`).
+		   FROM company WHERE id=1`
+	if lock {
+		query += " FOR SHARE"
+	}
+	err := q.QueryRowContext(ctx, query).
 		Scan(&c.Name, &c.Address, &c.TaxID, &c.TaxNote, &c.TaxMode, &c.VATRate, &c.IBAN, &c.PaymentTermDays,
 			&c.DunningFee1, &c.DunningFee2, &c.DunningGraceDays, &c.SkontoPct, &c.SkontoDays,
 			&c.InvoicePrefix, &c.InvoiceStart, &c.SmallBusinessLimit,
@@ -200,42 +207,16 @@ func (s *Store) buildInvoiceContentForSourcesTx(
 	yearID, neighborID int64,
 	pending bool,
 ) (models.InvoiceContent, error) {
-	var company models.Company
-	if err := tx.QueryRowContext(ctx, `
-		SELECT name, address, tax_id, tax_note, tax_mode, vat_rate, iban, payment_term_days,
-		       dunning_fee_1, dunning_fee_2, dunning_grace_days, skonto_pct, skonto_days,
-		       invoice_prefix, invoice_start, small_business_limit,
-		       travel_flat, travel_per_km, mail_signature, mail_cc,
-		       einvoice_street, einvoice_zip, einvoice_town, einvoice_country_code
-		  FROM company WHERE id=1
-		  FOR SHARE`).Scan(
-		&company.Name,
-		&company.Address,
-		&company.TaxID,
-		&company.TaxNote,
-		&company.TaxMode,
-		&company.VATRate,
-		&company.IBAN,
-		&company.PaymentTermDays,
-		&company.DunningFee1,
-		&company.DunningFee2,
-		&company.DunningGraceDays,
-		&company.SkontoPct,
-		&company.SkontoDays,
-		&company.InvoicePrefix,
-		&company.InvoiceStart,
-		&company.SmallBusinessLimit,
-		&company.TravelFlat,
-		&company.TravelPerKm,
-		&company.MailSignature,
-		&company.MailCC,
-		&company.EInvoiceStreet,
-		&company.EInvoiceZIP,
-		&company.EInvoiceTown,
-		&company.EInvoiceCountryCode,
-	); err != nil {
+	company, err := readCompany(ctx, tx, true)
+	if err != nil {
 		return models.InvoiceContent{}, err
 	}
+	return invoiceContentForSources(ctx, tx, company, yearID, neighborID, pending)
+}
+
+func invoiceContentForSources(ctx context.Context, tx *sql.Tx, company models.Company,
+	yearID, neighborID int64, pending bool,
+) (models.InvoiceContent, error) {
 	var neighbor models.Neighbor
 	if err := tx.QueryRowContext(ctx, `
 		SELECT id, name, note, address, tax_id, email, iban, payment_term_days,

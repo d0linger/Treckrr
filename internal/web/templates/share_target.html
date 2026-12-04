@@ -5,6 +5,7 @@
 		<div><h2 class="pagehead__t">Fotos zuordnen</h2><p class="muted small">Geteilte Belegfotos einer Buchung anhängen.</p></div>
 	</div>
 	{{template "readonly-notice" .}}
+	{{if .MissingOwner}}<p class="flash flash--error" role="alert">Die Fotos wurden nicht übernommen. Bitte zuerst mit einem schreibberechtigten Konto anmelden und die Fotos erneut aus der Galerie teilen.</p>{{end}}
 	{{if .Fallback}}<p class="flash flash--info">Die geteilten Fotos sind nicht angekommen, weil Treckrr auf diesem Gerät noch nicht vollständig eingerichtet war. Bitte Treckrr einmal öffnen und erneut teilen, oder das Foto direkt in der Buchung anhängen.</p>{{end}}
 	{{if .User.CanWrite}}
 	<div class="card stack stack--tight" data-share-preview hidden>
@@ -13,7 +14,7 @@
 	</div>
 	<p class="muted" data-share-empty>Keine geteilten Fotos auf diesem Gerät gefunden. Fotos in der Galerie oder Kamera-App über „Teilen“ → Treckrr senden.</p>
 	<div class="card stack stack--tight" data-share-foreign hidden>
-		<p>Auf diesem Gerät warten geteilte Fotos, die diesem Konto nicht zugeordnet sind – sie wurden unter einem anderen Konto geteilt oder zu lange nicht angehängt. Sie werden hier nicht angezeigt.</p>
+		<p>Auf diesem Gerät warten Fotos ohne bestätigte Zuordnung zu diesem Konto. Sie werden hier nicht angezeigt. Bitte bei Bedarf mit dem ursprünglichen Konto anmelden oder die Fotos erneut teilen.</p>
 		<div class="btnrow"><button class="btn btn--ghost" type="button" data-share-discard>Verwerfen</button></div>
 		<p class="muted small">Eigene Fotos danach einfach erneut teilen; die Originale bleiben in der Galerie.</p>
 	</div>

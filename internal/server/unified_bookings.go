@@ -256,6 +256,12 @@ func quickRowFingerprint(neighborID, yearID int64, date, gespann, hours, person 
 // correction (which can never be sent) or a re-entry (which would bill twice).
 const replayStatusHeader = "X-Treckrr-Replay"
 
+// acknowledgeOfflineReplay confirms that a booking or its idempotent retry was stored.
+func acknowledgeOfflineReplay(w http.ResponseWriter) {
+	w.Header().Set(replayStatusHeader, "accepted")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 const (
 	replayDiffersMsg = "Bereits gespeichert (abweichend): Unter diesem Buchungsschlüssel ist schon eine Buchung mit anderen Daten gespeichert."
 	replayLedgerMsg  = "Bereits gespeichert: Unter diesem Buchungsschlüssel liegt schon eine Verrechnung im Konto; die Stammdaten haben sich seither geändert."
@@ -278,7 +284,7 @@ func (s *Server) rejectStoredReplay(w http.ResponseWriter, r *http.Request, msg,
 // acceptRecordedReplay answers a retry of a booking that is already stored.
 func (s *Server) acceptRecordedReplay(w http.ResponseWriter, r *http.Request, redirectTo string) {
 	if r.Header.Get("X-Offline-Replay") == "1" {
-		w.WriteHeader(http.StatusNoContent)
+		acknowledgeOfflineReplay(w)
 		return
 	}
 	if r.Header.Get("X-Booking-Response") == "json" && sharedBookingForm(r) {
@@ -341,6 +347,8 @@ func (s *Server) rejectUnifiedBooking(w http.ResponseWriter, r *http.Request, ms
 // database outage as a permanently invalid offline booking.
 func (s *Server) unifiedBookingError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrPortalRequestState):
+		s.rejectUnifiedBooking(w, r, "Diese Anfrage ist nicht mehr für diese Buchung offen. Bitte den Stand im Anfrageeingang prüfen.")
 	case errors.Is(err, store.ErrBookingKindLocked):
 		s.rejectUnifiedBooking(w, r, "Buchungsart und Verrechnungsrichtung bleiben beim Bearbeiten erhalten. Bitte bei Bedarf stornieren und neu erfassen.")
 	case errors.Is(err, store.ErrIdempotencyConflict):
@@ -378,7 +386,7 @@ func (s *Server) handleUnifiedLedgerCreate(w http.ResponseWriter, r *http.Reques
 		return true
 	}
 	if r.Header.Get("X-Offline-Replay") == "1" {
-		w.WriteHeader(http.StatusNoContent)
+		acknowledgeOfflineReplay(w)
 		return true
 	}
 	msg = "Verrechnung gespeichert."

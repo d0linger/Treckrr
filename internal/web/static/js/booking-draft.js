@@ -15,18 +15,35 @@
 	if (!("indexedDB" in window) || !window.fetch || !window.URLSearchParams || !window.FormData) return;
 	var user = document.querySelector('meta[name="user-id"]');
 	if (!user) return;
-	var key = "treckrr:booking-draft:v1:" + user.content + ":" + field("year_id").value + ":" + field("neighbor_id").value;
+	var scope = user.content + ":" + field("year_id").value + ":" + field("neighbor_id").value;
+	var legacyKey = "treckrr:booking-draft:v1:" + scope;
+	var request = field("portal_request");
+	var key = "treckrr:booking-draft:v2:" + scope + (request ? ":portal:" + request.value : "");
 	var offer = form.querySelector("[data-booking-draft-offer]"), status = form.querySelector("[data-booking-draft-status]");
 	var saved = null, dirty = false, restoring = false, queued = false, conflicted = false, lastStored = null;
 	var paused = [];
 	function resumeEditing() { paused.forEach(function (el) { el.inert = false; }); paused = []; }
-	var excluded = ["csrf_token", "year_id", "neighbor_id", "booking_form_version", "continue_booking", "copy_mode", "signature_name", "signature_png", "signature_at"];
+	var excluded = ["csrf_token", "year_id", "neighbor_id", "portal_request", "booking_form_version", "continue_booking", "copy_mode", "signature_name", "signature_png", "signature_at"];
 	function controls() {
 		return Array.from(form.querySelectorAll("input[name], select[name], textarea[name]")).filter(function (el) {
 			return excluded.indexOf(el.name) < 0 && el.type !== "submit" && el.type !== "file" && !el.closest("[data-person-row][hidden]");
 		});
 	}
 	try {
+		// Old portal forms saved their request id among the draft's fields.
+		// Migrate only into the matching form and never overwrite a newer draft.
+		if (localStorage.getItem(key) === null) {
+			var legacyRaw = localStorage.getItem(legacyKey);
+			var legacy = JSON.parse(legacyRaw || "null");
+			if (legacy && legacy.version === 1 && Array.isArray(legacy.fields)) {
+				var bindings = legacy.fields.filter(function (f) { return f && f.name === "portal_request"; });
+				if (request ? bindings.length === 1 && bindings[0].value === request.value : bindings.length === 0) {
+					legacy.fields = legacy.fields.filter(function (f) { return f && f.name !== "portal_request"; });
+					localStorage.setItem(key, JSON.stringify(legacy));
+					if (localStorage.getItem(legacyKey) === legacyRaw) localStorage.removeItem(legacyKey);
+				}
+			}
+		}
 		lastStored = localStorage.getItem(key);
 		var candidate = JSON.parse(lastStored || "null");
 		if (candidate && candidate.version === 1 && (!candidate.formVersion || candidate.formVersion === "2" || candidate.formVersion === "3") && Array.isArray(candidate.fields) && candidate.fields.length <= 300 && candidate.fields.every(function (f) { return typeof f.name === "string" && typeof f.value === "string" && f.value.length <= 2000 && excluded.indexOf(f.name) < 0; })) saved = candidate;

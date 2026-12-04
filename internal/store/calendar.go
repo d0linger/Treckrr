@@ -30,11 +30,31 @@ type CalendarEvent struct {
 
 // SetCalendarFeed creates or replaces the user's feed; the previous link stops
 // working at once.
-func (s *Store) SetCalendarFeed(ctx context.Context, userID int64, tokenHash string, minimal bool) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO calendar_feeds (user_id, token_hash, minimal) VALUES ($1, $2, $3)
+func (s *Store) SetCalendarFeed(ctx context.Context, userID int64, tokenHash string, minimal bool, session string, absoluteTTL time.Duration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// Recovery locks this row before it revokes feeds and sessions. Check the
+	// session in a new statement after that lock, so a stale request cannot
+	// publish a new bearer once the administrator has finished recovery.
+	var id int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO calendar_feeds (user_id, token_hash, minimal)
+		SELECT $1,$2,$3 FROM sessions WHERE user_id=$1 AND token=$4 AND expires_at>now()
+		AND created_at>now()-make_interval(secs=>$5)
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, minimal = EXCLUDED.minimal,
-		    created_at = now(), last_used_at = NULL`, userID, tokenHash, minimal)
-	return err
+		    created_at = now(), last_used_at = NULL`, userID, tokenHash, minimal, HashToken(session), absoluteTTL.Seconds())
+	if err := activeUserUpdateResult(res, err); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GetCalendarFeed returns the user's feed or ErrNotFound.

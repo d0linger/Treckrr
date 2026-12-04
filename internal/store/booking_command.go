@@ -15,11 +15,12 @@ var ErrInvalidBookingCommand = errors.New("store: invalid booking command")
 // Exactly one of Entry and Ledger must be set. The command deliberately retains
 // separate storage models for own work and signed neighbor counterclaims.
 type BookingCommand struct {
-	Entry      *models.Entry
-	MachineIDs []int64
-	Helpers    []*models.Entry
-	Ledger     *LedgerBookingInput
-	Audit      *EntryAudit
+	Entry           *models.Entry
+	MachineIDs      []int64
+	Helpers         []*models.Entry
+	Ledger          *LedgerBookingInput
+	Audit           *EntryAudit
+	PortalRequestID int64
 }
 
 // BookingResult identifies rows inserted by one command. Zero IDs denote
@@ -34,12 +35,12 @@ func (cmd BookingCommand) validate() error {
 		return ErrInvalidBookingCommand
 	}
 	if cmd.Ledger != nil {
-		if len(cmd.MachineIDs) != 0 || len(cmd.Helpers) != 0 || cmd.Audit != nil {
+		if len(cmd.MachineIDs) != 0 || len(cmd.Helpers) != 0 || cmd.Audit != nil || cmd.PortalRequestID != 0 {
 			return ErrInvalidBookingCommand
 		}
 		return nil
 	}
-	if len(cmd.Helpers) > 1 && cmd.Audit != nil {
+	if (len(cmd.Helpers) > 1 || cmd.PortalRequestID != 0) && cmd.Audit != nil {
 		return ErrInvalidBookingCommand
 	}
 	return nil
@@ -55,6 +56,10 @@ func (s *Store) CreateBooking(ctx context.Context, cmd BookingCommand) (BookingR
 	if cmd.Ledger != nil {
 		id, err := s.CreateLedgerBooking(ctx, *cmd.Ledger)
 		return BookingResult{MainID: id}, err
+	}
+	if cmd.PortalRequestID != 0 {
+		id, helpers, err := s.createEntryGroup(ctx, cmd.Entry, cmd.MachineIDs, cmd.Helpers, cmd.PortalRequestID)
+		return BookingResult{MainID: id, HelperIDs: helpers}, err
 	}
 
 	switch len(cmd.Helpers) {

@@ -113,3 +113,92 @@ func TestNotificationsIntegration(t *testing.T) {
 		t.Fatal("a notification that names a neighbor without linking it must be rejected")
 	}
 }
+
+func TestNotificationRefreshWithOneConnectionIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	pool.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := st.RefreshNotifications(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
+	st, pool, _, neighbor := scratchBookingFixture(t)
+	ctx := t.Context()
+	other, err := st.CreateNeighbor(ctx, "Other synthetic neighbor", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := st.CreateUser(ctx, "digest-editor", "digest-editor-password-1", models.RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateUserAccount(ctx, user, "digest-editor", "digest@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateNotificationPreferences(ctx, user, true); err != nil {
+		t.Fatal(err)
+	}
+	notice := &store.NotificationSource{
+		DedupeKey: "test-digest-feedback", Kind: "feedback", Tone: "warn", Title: "Einwand", Detail: "Synthetic private text",
+		Href: "/neighbors/" + strconv.FormatInt(neighbor, 10), WriterOnly: true, NeighborID: neighbor,
+	}
+	if err := st.RefreshNotifications(ctx, notice); err != nil {
+		t.Fatal(err)
+	}
+	week := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	if _, err := pool.ExecContext(ctx, `UPDATE notifications SET created_at=$1 WHERE dedupe_key=$2`, week.AddDate(0, 0, -1), notice.DedupeKey); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.QueueWeeklyNotificationDigests(ctx, week, "https://example.invalid"); err != nil || n != 1 {
+		t.Fatalf("queue weekly digest: %d, %v", n, err)
+	}
+	var body string
+	if err := pool.QueryRowContext(ctx, `SELECT body FROM mail_outbox WHERE kind='digest'`).Scan(&body); err != nil ||
+		strings.Contains(body, notice.Detail) || !strings.Contains(body, "https://example.invalid/notifications") {
+		t.Fatalf("new digest contains personal data or lacks its inbox link: %q, %v", body, err)
+	}
+	legacy := func(key, href string) int64 {
+		t.Helper()
+		m, _, err := st.CreateMailIntent(ctx, store.OutboxMail{Kind: "digest", Recipient: "digest@example.invalid",
+			Subject: "Wochenübersicht", Body: "- Einwand: Synthetic private text\n  https://example.invalid" + href + "\n", DeliveryKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	erasedMail := legacy("erased", notice.Href)
+	retained := legacy("unrelated", "/neighbors/"+strconv.FormatInt(other, 10)+"?year=1")
+	if err := st.AnonymizeNeighbor(ctx, neighbor); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id          int64
+		wantDetails bool
+	}{{erasedMail, false}, {retained, true}} {
+		if err := pool.QueryRowContext(ctx, `SELECT body FROM mail_outbox WHERE id=$1`, tc.id).Scan(&body); err != nil || strings.Contains(body, notice.Detail) != tc.wantDetails {
+			t.Fatalf("stored legacy digest %d: body=%q err=%v", tc.id, body, err)
+		}
+	}
+	// Simulate a pre-upgrade queued digest for an erasure that already ran.
+	id := legacy("legacy-after-erasure", "/recurring")
+	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=
+		CASE WHEN id IN ($1,$2) THEN now() ELSE now()+interval '1 day' END`, id, retained); err != nil {
+		t.Fatal(err)
+	}
+	var sentBodies []string
+	delivered, exhausted, err := st.ProcessMailOutbox(ctx, func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
+		sentBodies = append(sentBodies, text)
+		return nil
+	})
+	if err != nil || delivered != 2 || exhausted != 0 || len(sentBodies) != 2 {
+		t.Fatalf("legacy worker delivery: bodies=%q delivered=%d exhausted=%d err=%v", sentBodies, delivered, exhausted, err)
+	}
+	for _, body := range sentBodies {
+		if !strings.Contains(body, "Benachrichtigungen") || strings.Contains(body, notice.Detail) {
+			t.Fatalf("unsafe legacy worker delivery: %q", body)
+		}
+	}
+}

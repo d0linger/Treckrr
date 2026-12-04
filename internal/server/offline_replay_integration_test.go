@@ -41,6 +41,9 @@ func (e *itEnv) replay(path string, form url.Values, acceptJSON bool) replayResu
 		e.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent && resp.Header.Get(replayStatusHeader) != "accepted" {
+		e.t.Fatal("stored replay is missing its acknowledgement")
+	}
 	b, _ := io.ReadAll(resp.Body)
 	return replayResult{status: resp.StatusCode, header: resp.Header, body: string(b)}
 }

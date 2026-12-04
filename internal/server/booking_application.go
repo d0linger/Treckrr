@@ -22,7 +22,7 @@ func (r bookingCreateResult) hasCreatedRows() bool {
 // booking workflow. It selects the existing atomic store adapter without
 // merging the intentionally separate own-work and counterclaim models.
 func (s *Server) createBookingDraft(ctx context.Context, draft bookingDraft) (bookingCreateResult, error) {
-	command := store.BookingCommand{Ledger: draft.LedgerInput}
+	command := store.BookingCommand{Ledger: draft.LedgerInput, PortalRequestID: draft.PortalRequestID}
 	if draft.Entry != nil {
 		command.Entry = draft.Entry
 		command.MachineIDs = draft.MachineIDs

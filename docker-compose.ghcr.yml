@@ -82,6 +82,7 @@ services:
       # Secure even if a proxy omits X-Forwarded-Proto, and require an explicit
       # proxy allowlist before the container can be created.
       COOKIE_SECURE: "true"
+      PROXY_SETS_HSTS: ${PROXY_SETS_HSTS:-false}
       ALLOW_INSECURE_HTTP: "false"
       TRUST_PROXY: "true"
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set TRUSTED_PROXIES to the reverse proxy CIDR}

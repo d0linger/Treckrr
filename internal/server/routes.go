@@ -246,6 +246,7 @@ func (s *Server) registerCatalogRoutes(mux *http.ServeMux) {
 func (s *Server) registerAccountAndOperationsRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /profile", s.auth(s.handleProfile))
 	mux.Handle("GET /share-target", s.auth(s.handleShareTarget))
+	mux.Handle("HEAD /share-target", s.auth(s.handleShareTargetOwner))
 	mux.Handle("POST /account/calendar", s.auth(s.handleCalendarFeedCreate))
 	mux.Handle("POST /account/calendar/delete", s.auth(s.handleCalendarFeedDelete))
 	mux.Handle("GET /notifications", s.auth(s.handleNotifications))

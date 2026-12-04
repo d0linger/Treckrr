@@ -60,14 +60,14 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
 	const req = event.request;
-	if (req.method === "POST" && new URL(req.url).pathname === "/share-target") {
+	const url = new URL(req.url);
+	if (url.origin !== self.location.origin) return;
+	if (req.method === "POST" && url.pathname === "/share-target") {
 		event.respondWith(receiveShare(req));
 		return;
 	}
 	if (req.method !== "GET") return; // never cache mutations
 
-	const url = new URL(req.url);
-	if (url.origin !== self.location.origin) return;
 
 	// Static assets: stale-while-revalidate. Serve from cache for speed, but
 	// always refresh in the background so new builds propagate on next load.
@@ -106,6 +106,14 @@ self.addEventListener("fetch", (event) => {
 // in IndexedDB on this device and the picker page opens. Nothing reaches the
 // server here; the picker uploads through the normal booking photo route.
 async function receiveShare(req) {
+	// Resolve the current writer on arrival, before reading or storing the files.
+	// A login redirect, unavailable origin or older server requires a new share.
+	let owner;
+	try {
+		const identity = await fetch("/share-target", { method: "HEAD", credentials: "same-origin", cache: "no-store", redirect: "error" });
+		owner = identity.status === 204 && identity.headers.get("X-Treckrr-Share-Owner");
+	} catch (_) { /* No authenticated handoff. */ }
+	if (!owner || !/^[1-9]\d*$/.test(owner)) return Response.redirect("/share-target?share-error=identity", 303);
 	try {
 		const form = await req.formData();
 		const incoming = form.getAll("photos");
@@ -114,8 +122,13 @@ async function receiveShare(req) {
 		if (incoming.some((f) => !f || typeof f !== "object" || !/^(image\/jpeg|image\/png|image\/gif)$/.test(f.type))) {
 			return Response.redirect("/share-target?share-error=unsupported", 303);
 		}
+		// The upload limit is 12 MiB including multipart fields and filenames.
+		// Use a conservative 11 MiB payload limit to leave room for that encoding.
+		if (incoming.reduce((sum, file) => sum + file.size, 0) > 11 * 1024 * 1024) {
+			return Response.redirect("/share-target?share-error=too-large", 303);
+		}
 		const files = incoming.map((f) => ({ name: f.name, type: f.type, blob: f }));
-		const record = { files, at: Date.now(), id: crypto.randomUUID() };
+		const record = { files, user: owner, at: Date.now(), id: crypto.randomUUID() };
 		const pending = await new Promise((resolve, reject) => {
 			const open = indexedDB.open("treckrr-share", 1);
 			open.onupgradeneeded = () => open.result.createObjectStore("pending");

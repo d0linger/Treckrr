@@ -21,6 +21,32 @@ var (
 	portalRevRe  = regexp.MustCompile(`name="rev" value="(\d+)"`)
 )
 
+func TestPortalOlderRequestRemainsActionable(t *testing.T) {
+	e := newItEnv(t)
+	base := "/s/nachbar/" + e.createPortalLink(e.neighborID, "allow_jobs")
+	public := newPortalClient(t, e)
+	if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO neighbor_portal_requests (neighbor_id, kind, status, operator_note, created_at)
+		VALUES ($1, 'job', 'question', 'Older fixture question', now()-interval '1 day')`, e.neighborID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO neighbor_portal_requests (neighbor_id, kind, status)
+		SELECT $1, 'job', 'done' FROM generate_series(1, $2::integer)`, e.neighborID, portalRequestLimit); err != nil {
+		t.Fatal(err)
+	}
+	if status, home := public.get(base); status != http.StatusOK || !strings.Contains(home, "eine Antwort") {
+		t.Fatalf("older pending reply missing from overview (HTTP %d)", status)
+	}
+	status, first := public.get(base + "/anfragen")
+	next := regexp.MustCompile(`/anfragen\?before=[0-9]+`).FindString(first)
+	if status != http.StatusOK || next == "" || strings.Contains(first, "Older fixture question") {
+		t.Fatalf("unexpected first request page (HTTP %d)", status)
+	}
+	status, older := public.get(base + next)
+	if status != http.StatusOK || !strings.Contains(older, "Older fixture question") || !strings.Contains(older, "Antwort senden") {
+		t.Fatalf("older request cannot be answered (HTTP %d)", status)
+	}
+}
+
 // portalClient is an anonymous browser: no session, no followed redirects.
 type portalClient struct {
 	t      *testing.T
@@ -532,7 +558,41 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	if req, err := e.st.GetPortalRequest(e.ctx, job.ID); err != nil || req.Closed() {
 		t.Fatalf("a foreign booking closed the request: %+v err=%v", req, err)
 	}
-	e.post("/entries", booking(nid))
+	owned := booking(nid)
+	owned.Set("idempotency_key", "portal-fulfillment")
+	if got := e.replay("/entries", owned, true); got.status != http.StatusNoContent {
+		t.Fatalf("portal booking = %d, %s", got.status, got.body)
+	}
+	if got := e.replay("/entries", owned, true); got.status != http.StatusNoContent {
+		t.Fatalf("portal booking retry = %d, %s", got.status, got.body)
+	}
+	owned.Set("portal_request", itoa64(job.ID+100000))
+	if got := e.replay("/entries", owned, true); got.status != http.StatusUnprocessableEntity || got.header.Get(replayStatusHeader) != "stored" {
+		t.Fatalf("same key, different portal request = %d, marker %q", got.status, got.header.Get(replayStatusHeader))
+	}
+	owned.Del("portal_request")
+	if got := e.replay("/entries", owned, true); got.status != http.StatusUnprocessableEntity || got.header.Get(replayStatusHeader) != "stored" {
+		t.Fatalf("same key without portal request = %d, marker %q", got.status, got.header.Get(replayStatusHeader))
+	}
+	owned.Set("portal_request", itoa64(job.ID))
+	owned.Set("idempotency_key", "other-portal-booking")
+	if got := e.replay("/entries", owned, true); got.status != http.StatusUnprocessableEntity {
+		t.Fatalf("second booking for the fulfilled request = %d", got.status)
+	}
+	if got := e.countEntries("neighbor_id=$1", nid); got != entriesBefore+1 {
+		t.Fatalf("portal request created %d entries, want 1", got-entriesBefore)
+	}
+	// Older releases stored the plain form fingerprint and attached the request
+	// separately. The existing relation still proves the original booking.
+	owned.Set("idempotency_key", "portal-fulfillment")
+	legacyRequest := &http.Request{Form: owned}
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE entries SET request_fingerprint=$1 WHERE idempotency_key=$2`,
+		unifiedRequestFingerprint(legacyRequest), owned.Get("idempotency_key")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.replay("/entries", owned, true); got.status != http.StatusNoContent {
+		t.Fatalf("legacy linked booking retry = %d, %s", got.status, got.body)
+	}
 	req, err := e.st.GetPortalRequest(e.ctx, job.ID)
 	if err != nil || req.Status != store.PortalDone || req.EntryID == nil || req.DecidedBy != e.uname {
 		t.Fatalf("request after its booking: %+v err=%v", req, err)

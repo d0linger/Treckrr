@@ -3,6 +3,7 @@ package backup_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,6 +43,29 @@ func TestRehearseRestoreIntegration(t *testing.T) {
 	enc, _, err := svc.CreateEncrypted(ctx)
 	if err != nil {
 		t.Fatalf("create dump: %v", err)
+	}
+
+	// Advance the fixture after taking the archive. A dry run must report only
+	// what it reads from the older archive, even with a newer live schema.
+	const laterMigration = "zz_rehearsal_test_after_archive.sql"
+	if _, err := pool.ExecContext(ctx, "INSERT INTO schema_migrations(name) VALUES ($1)", laterMigration); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := pool.ExecContext(ctx, "DELETE FROM schema_migrations WHERE name=$1", laterMigration); err != nil {
+			t.Errorf("remove fixture migration: %v", err)
+		}
+	}()
+	if live := svc.SchemaVersion(ctx); live != laterMigration {
+		t.Fatalf("live schema = %q, want %q", live, laterMigration)
+	}
+	archive := filepath.Join(t.TempDir(), "sample.dump.enc")
+	if err := os.WriteFile(archive, enc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := svc.TestRestore(ctx, archive)
+	if err != nil || objects <= 0 {
+		t.Fatalf("archive object count = %d, err = %v", objects, err)
 	}
 
 	rep, err := svc.RehearseRestore(ctx, enc)

@@ -98,8 +98,9 @@ func (s *Store) RecordPayment(ctx context.Context, in PaymentInput) (PaymentResu
 		err := tx.QueryRowContext(ctx, `
 			SELECT id, billing_year_id=$2 AND neighbor_id=$3 AND amount=$4 AND paid_on=$5::date
 			       AND note=$6 AND method=$7 AND COALESCE(preferred_invoice_id,0)=$8
+			       AND request_skonto_pct IS NOT DISTINCT FROM $9::numeric
 			  FROM payments WHERE idempotency_key=$1`,
-			in.IdempotencyKey, in.YearID, in.NeighborID, amount, in.PaidOn, in.Note, in.Method, in.InvoiceID).Scan(&id, &same)
+			in.IdempotencyKey, in.YearID, in.NeighborID, amount, in.PaidOn, in.Note, in.Method, in.InvoiceID, in.SkontoPct).Scan(&id, &same)
 		switch {
 		case err == nil && same:
 			return PaymentResult{PaymentID: id, Duplicate: true}, tx.Commit()
@@ -131,13 +132,13 @@ func (s *Store) RecordPayment(ctx context.Context, in PaymentInput) (PaymentResu
 	var id int64
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO payments (billing_year_id, neighbor_id, amount, paid_on, note, method,
-		                       invoice_id, idempotency_key, preferred_invoice_id)
+		                       invoice_id, idempotency_key, preferred_invoice_id, request_skonto_pct)
 		 VALUES ($1,$2,$3,$4,$5,$6,
 		         COALESCE(NULLIF($8::bigint,0),(SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) END FROM invoices
 		           WHERE billing_year_id=$1 AND neighbor_id=$2 AND kind='invoice' AND status='issued')),
-		         $7,NULLIF($8::bigint,0))
+		         $7,NULLIF($8::bigint,0),$9)
 		 RETURNING id`,
-		in.YearID, in.NeighborID, amount, in.PaidOn, in.Note, in.Method, nullStr(in.IdempotencyKey), in.InvoiceID).Scan(&id)
+		in.YearID, in.NeighborID, amount, in.PaidOn, in.Note, in.Method, nullStr(in.IdempotencyKey), in.InvoiceID, in.SkontoPct).Scan(&id)
 	if err != nil {
 		return PaymentResult{}, err
 	}

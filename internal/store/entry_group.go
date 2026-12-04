@@ -116,6 +116,14 @@ type entryGroupReplay struct {
 	exists bool
 }
 
+// Scope the stored key to the request even when two submissions pass the
+// preflight concurrently. Previously stored plain fingerprints are accepted
+// by ProbeReplay only when the persisted request-to-entry link also agrees.
+func portalBookingFingerprint(formFingerprint string, requestID int64) string {
+	sum := sha256.Sum256([]byte("portal:" + strconv.FormatInt(requestID, 10) + ":" + formFingerprint))
+	return hex.EncodeToString(sum[:])
+}
+
 // readEntryGroupReplay rejects reused keys and links to unrelated bookings.
 func readEntryGroupReplay(ctx context.Context, tx *sql.Tx, e *models.Entry, helpers []*models.Entry) ([]entryGroupReplay, error) {
 	entries := append([]*models.Entry{e}, helpers...)
@@ -143,12 +151,22 @@ func readEntryGroupReplay(ctx context.Context, tx *sql.Tx, e *models.Entry, help
 // correspond to input order; zero denotes an already recorded row. Deterministic
 // retry keys repair deleted members without repricing surviving snapshots.
 func (s *Store) CreateEntryGroup(ctx context.Context, e *models.Entry, machineIDs []int64, helpers []*models.Entry) (int64, []int64, error) {
+	return s.createEntryGroup(ctx, e, machineIDs, helpers, 0)
+}
+
+func (s *Store) createEntryGroup(ctx context.Context, e *models.Entry, machineIDs []int64, helpers []*models.Entry, portalRequestID int64) (int64, []int64, error) {
 	if err := validateEntryGroup(e, helpers, true); err != nil {
 		return 0, nil, err
 	}
 	main, people, err := entryGroupCopies(e, machineIDs, helpers)
 	if err != nil {
 		return 0, nil, err
+	}
+	if portalRequestID != 0 && main.IdempotencyKey != "" {
+		main.RequestFingerprint = portalBookingFingerprint(main.RequestFingerprint, portalRequestID)
+		for _, person := range people {
+			person.RequestFingerprint = main.RequestFingerprint
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -171,6 +189,16 @@ func (s *Store) CreateEntryGroup(ctx context.Context, e *models.Entry, machineID
 		complete = complete && state.exists && state.linked != nil
 	}
 	helperIDs := make([]int64, len(people))
+	if portalRequestID != 0 && states[0].exists {
+		var matches bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM neighbor_portal_requests
+			WHERE id=$1 AND entry_id=$2 AND status='done')`, portalRequestID, states[0].id).Scan(&matches); err != nil {
+			return 0, nil, err
+		}
+		if !matches {
+			return 0, nil, ErrIdempotencyConflict
+		}
+	}
 	if complete {
 		return 0, helperIDs, tx.Commit()
 	}
@@ -217,6 +245,11 @@ func (s *Store) CreateEntryGroup(ctx context.Context, e *models.Entry, machineID
 				models.UnitMannstunde, main.NeighborID, main.BillingYearID); err != nil {
 				return 0, nil, err
 			}
+		}
+	}
+	if portalRequestID != 0 && mainID != 0 {
+		if err := fulfillPortalRequest(ctx, tx, portalRequestID, main.BillingYearID, main.NeighborID, mainID); err != nil {
+			return 0, nil, err
 		}
 	}
 	if err := addAuditTx(ctx, tx, "entry_group_add", "entry", strconv.FormatInt(linkID, 10),

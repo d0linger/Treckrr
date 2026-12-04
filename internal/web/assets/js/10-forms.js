@@ -518,11 +518,8 @@
 	// IndexedDB (written by sw.js). They are moved into the form's file input
 	// and uploaded through the normal booking photo route, CSRF included.
 	//
-	// The store is origin-wide, not per account, and the service worker cannot
-	// tell who is signed in. So the first account to open the picker shortly
-	// after the share claims it; any other account — or anyone opening an old,
-	// unclaimed share — sees neither previews nor an upload form, only discard.
-	var SHARE_CLAIM_WINDOW = 10 * 60 * 1000;
+	// Only the writer identified at share intake can preview the parked files.
+	// Legacy shares without an owner must be discarded and shared again.
 	document.querySelectorAll("[data-share-target]").forEach(function (root) {
 		var form = root.querySelector("[data-share-form]");
 		if (!form || !("indexedDB" in window) || typeof DataTransfer !== "function") return;
@@ -532,6 +529,7 @@
 		var userMeta = document.querySelector('meta[name="user-id"]'), me = userMeta && userMeta.content ? userMeta.content : "";
 		var parkedAt = null, parkedID = null, uploading = false;
 		var shareErrors = {
+			"too-large": "Die Fotos sind zusammen zu groß. Bitte in Gruppen von höchstens 11 MiB teilen und jede Gruppe zuerst anhängen.",
 			empty: "Es wurden keine Fotos übernommen. Bitte Fotos in der Galerie auswählen und erneut teilen.",
 			"too-many": "Die neuen Fotos wurden nicht übernommen. Bitte höchstens 10 Fotos auf einmal teilen. Bereits wartende Fotos bleiben erhalten.",
 			unsupported: "Die neuen Dateien wurden nicht übernommen. Bitte nur JPEG-, PNG- oder GIF-Fotos teilen. Bereits wartende Fotos bleiben erhalten.",
@@ -575,17 +573,8 @@
 				return req;
 			});
 		}
-		withStore("readwrite", function (store) {
-			var req = store.get("shared");
-			req.onsuccess = function () {
-				var record = req.result;
-				if (me && record && !record.user && Array.isArray(record.files) && record.files.length &&
-					Date.now() - record.at >= 0 && Date.now() - record.at <= SHARE_CLAIM_WINDOW) {
-					record.user = me;
-					store.put(record, "shared");
-				}
-			};
-			return req;
+		withStore("readonly", function (store) {
+			return store.get("shared");
 		}).then(function (record) {
 			var files = record && Array.isArray(record.files) ? record.files : [];
 			if (!files.length) return;
@@ -594,6 +583,17 @@
 			if (!me || record.user !== me) {
 				if (foreign) foreign.hidden = false;
 				empty.hidden = true;
+				return;
+			}
+			// Earlier workers parked batches above the attachment request limit.
+			// Keep discard available without decoding previews or offering a doomed upload.
+			if (files.reduce(function (sum, file) { return sum + file.blob.size; }, 0) > 11 * 1024 * 1024) {
+				empty.hidden = true;
+				form.hidden = false;
+				var targets = form.querySelector("fieldset");
+				if (targets) targets.hidden = true;
+				form.querySelector('button[type="submit"]').disabled = true;
+				status.textContent = shareErrors["too-large"] + " Diese wartende Gruppe bitte zuerst verwerfen.";
 				return;
 			}
 			var list = new DataTransfer();

@@ -87,6 +87,11 @@ test("custom dialogs contain focus and return it to their trigger", async ({ pag
   await menu.focus();
   await menu.click();
   await expect(page.locator("#drawer")).toHaveAttribute("aria-hidden", "false");
+  await page.keyboard.press("?");
+  await page.keyboard.press("g");
+  await page.keyboard.press("n");
+  await expect(page.locator("#kbd-help")).toHaveCount(0);
+  await expect(page.locator("#drawer")).toHaveAttribute("aria-hidden", "false");
   await page.keyboard.press("Shift+Tab");
   expect(await page.evaluate(() => document.getElementById("drawer")?.contains(document.activeElement))).toBe(true);
 	await page.keyboard.press("Escape");
@@ -108,4 +113,22 @@ test("custom dialogs contain focus and return it to their trigger", async ({ pag
   await expect(help.getByRole("button", { name: "Schließen" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
+});
+
+test("character shortcut preference survives reload and keeps explicit navigation available", async ({ page }) => {
+  await login(page);
+  await page.goto("/profile");
+  const setting = page.locator("[data-character-shortcuts]");
+  await setting.uncheck();
+  await page.reload();
+  await expect(setting).not.toBeChecked();
+  const menu = page.locator("[data-drawer-open]");
+  await menu.focus();
+  await page.keyboard.press("?");
+  await page.keyboard.press("g");
+  await page.keyboard.press("n");
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(page.locator("#kbd-help")).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#drawer")).toHaveAttribute("aria-hidden", "false");
 });

@@ -9,6 +9,9 @@ import (
 	"strconv"
 )
 
+// ErrEnrollmentChanged means setup was superseded or the factor is already active.
+var ErrEnrollmentChanged = errors.New("two-factor enrollment changed")
+
 // TwoFactorChange enables/disables a factor together with its recovery codes.
 // AcceptedStep is the TOTP time-step the enrollment code matched; it is stored
 // as totp_last_step so that very code cannot be replayed at login.
@@ -27,6 +30,13 @@ type TwoFactorChange struct {
 // admin reset invalidates every token issued before it — without server-side
 // token state. ErrNotFound for a missing or disabled account.
 func (s *Store) PendingTwoFactorBinding(ctx context.Context, userID int64) ([]byte, error) {
+	binding, _, err := s.PendingLoginState(ctx, userID)
+	return binding, err
+}
+
+// PendingLoginState reads the single-use second-step binding and the credential
+// proof from the same snapshot. Consuming a code changes only the binding.
+func (s *Store) PendingLoginState(ctx context.Context, userID int64) ([]byte, PasswordProof, error) {
 	var (
 		passwordHash, secret string
 		enabled              bool
@@ -39,14 +49,14 @@ func (s *Store) PendingTwoFactorBinding(ctx context.Context, userID int64) ([]by
 		   FROM users u WHERE u.id=$1 AND NOT u.disabled`, userID).
 		Scan(&passwordHash, &enabled, &secret, &lastStep, &unused)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, PasswordProof{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, PasswordProof{}, err
 	}
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%q|%t|%q|%t|%d|%d", passwordHash, enabled, secret, lastStep.Valid, lastStep.Int64, unused)
-	return h.Sum(nil), nil
+	return h.Sum(nil), passwordProof(userID, passwordHash, enabled, secret), nil
 }
 
 // ConfigureTwoFactor commits the factor, recovery codes and audit as one unit.
@@ -54,20 +64,35 @@ func (s *Store) ConfigureTwoFactor(ctx context.Context, change TwoFactorChange) 
 	if change.Enabled && (change.Secret == "" || len(change.RecoveryHashes) == 0) {
 		return errors.New("2fa enrollment requires a secret and recovery codes")
 	}
-	secret := ""
-	if change.Enabled {
-		var err error
-		secret, err = s.encryptTotp(change.Secret)
-		if err != nil {
-			return err
-		}
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	if !change.Enabled {
+	var secret string
+	if change.Enabled {
+		// Lock the pending seed so an outdated form cannot confirm a replacement.
+		err := tx.QueryRowContext(ctx, `SELECT totp_secret FROM users
+			WHERE id=$1 AND NOT disabled AND NOT totp_enabled FOR UPDATE`, change.UserID).Scan(&secret)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrEnrollmentChanged
+		}
+		if err != nil {
+			return err
+		}
+		pending, err := s.decryptTotp(secret)
+		if err != nil {
+			return err
+		}
+		if pending != change.Secret {
+			return ErrEnrollmentChanged
+		}
+		// Even a legacy pending seed goes active in the current encrypted format.
+		secret, err = s.encryptTotp(pending)
+		if err != nil {
+			return err
+		}
+	} else {
 		if err := checkFactorRemovalTx(ctx, tx, change.UserID, 0, true); err != nil {
 			return err
 		}

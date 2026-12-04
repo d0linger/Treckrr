@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -319,13 +318,13 @@ func (s *Server) handlePortalInboxContact(w http.ResponseWriter, r *http.Request
 // an undecided request of the same neighbor. It only sets form values; the
 // booking is created by the normal form submit, which carries the request id
 // so the request can be closed with it.
-func (s *Server) portalBookingPrefill(r *http.Request, view *neighborDetailView, values map[string]string) *store.PortalRequest {
+func (s *Server) portalBookingPrefill(r *http.Request, view *neighborDetailView, yearID int64, values map[string]string) *store.PortalRequest {
 	id, err := strconv.ParseInt(r.URL.Query().Get("anfrage"), 10, 64)
 	if err != nil || id <= 0 {
 		return nil
 	}
 	req, err := s.store.GetPortalRequest(r.Context(), id)
-	if err != nil || req.NeighborID != view.Neighbor.ID || req.Closed() || req.Kind == store.PortalKindContact {
+	if err != nil || req.NeighborID != view.Neighbor.ID || req.YearID == nil || *req.YearID != yearID || req.Closed() || req.Kind == store.PortalKindContact {
 		return nil
 	}
 	view.BookingPrefilled, view.Section = true, "booking"
@@ -373,31 +372,4 @@ func (s *Server) portalBookingPrefill(r *http.Request, view *neighborDetailView,
 		values["field_id"], values["field_label"] = "other", req.FieldLabel
 	}
 	return &req
-}
-
-// closePortalRequestWithBooking closes the request a saved booking was
-// prepared from. Best-effort: the booking is stored either way, and a request
-// that stays open is visible in the inbox.
-func (s *Server) closePortalRequestWithBooking(r *http.Request, neighborID, entryID int64) {
-	id := formInt64(r, "portal_request")
-	if id <= 0 {
-		return
-	}
-	req, err := s.store.GetPortalRequest(r.Context(), id)
-	if err != nil || req.NeighborID != neighborID || req.Closed() {
-		return
-	}
-	decision := store.PortalDecision{Action: store.PortalActionDone}
-	if entryID > 0 {
-		decision.EntryID = &entryID
-	}
-	if u := userFromCtx(r); u != nil {
-		decision.By = u.Username
-	}
-	req, err = s.store.DecidePortalRequest(r.Context(), id, decision)
-	if err != nil {
-		slog.Warn("portal request not closed after booking", "request", id, "err", sanitizeLog(err.Error()))
-		return
-	}
-	s.audit(r, "portal_request_done", "neighbor", req.NeighborID, portalAuditDetail(req, "gebucht"))
 }

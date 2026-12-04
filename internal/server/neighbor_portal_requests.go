@@ -454,7 +454,16 @@ func (s *Server) handlePortalRequests(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderPortalRequests(w http.ResponseWriter, r *http.Request, access portalAccess, contactError string, contact map[string]string) {
-	requests, err := s.store.ListNeighborPortalRequests(r.Context(), access.Neighbor.ID, portalRequestLimit)
+	var before int64
+	if cursor := r.URL.Query().Get("before"); cursor != "" {
+		id, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil || id < 1 {
+			s.notFound(w, r)
+			return
+		}
+		before = id
+	}
+	requests, err := s.store.NeighborPortalRequestsBefore(r.Context(), access.Neighbor.ID, before, portalRequestLimit+1)
 	if err != nil {
 		s.serverError(w, "neighbor portal: requests", err)
 		return
@@ -465,6 +474,11 @@ func (s *Server) renderPortalRequests(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	data := s.portalPage(r, access, "Meine Anfragen")
+	data["OlderPage"] = before > 0
+	if len(requests) > portalRequestLimit {
+		requests = requests[:portalRequestLimit]
+		data["NextBefore"] = requests[len(requests)-1].ID
+	}
 	data["Issuer"], data["Requests"], data["PortalSent"] = company.Name, requests, portalSentNotice(r)
 	data["ContactError"], data["Contact"] = contactError, contact
 	if contactError != "" {

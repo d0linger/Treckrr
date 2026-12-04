@@ -17,6 +17,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -343,7 +344,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 	// begin — successful ones included — because the row is created either way.
 	ip := s.limiterIP(r)
 	if s.logins.blocked(r.Context(), ip) {
-		s.auditLogin(r, "", "login_passkey_failed", "Rate-Limit: zu viele Fehlversuche")
+		s.auditLoginDenial(r, "", "login_passkey_failed", "Rate-Limit: zu viele Fehlversuche")
 		http.Error(w, "Zu viele Fehlversuche. Bitte später erneut versuchen.", http.StatusTooManyRequests)
 		return
 	}
@@ -357,7 +358,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !allowed {
-		s.auditLogin(r, "", "login_passkey_failed", "Rate-Limit: zu viele Anfragen")
+		s.auditLoginDenial(r, "", "login_passkey_failed", "Rate-Limit: zu viele Anfragen")
 		w.Header().Set("Retry-After", strconv.Itoa(int(ceremonyWindow.Seconds())))
 		http.Error(w, "Zu viele Anfragen. Bitte später erneut versuchen.", http.StatusTooManyRequests)
 		return
@@ -385,8 +386,11 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		// The begin→finish challenge cookie is missing or failed HMAC/decoding.
 		// Common behind a misconfigured proxy (cookie dropped, or Secure/SameSite
 		// mismatch), so record it instead of returning silently.
-		slog.Warn("passkey login: challenge cookie missing/invalid", "ip", sanitizeLog(s.clientIP(r)))
-		s.auditLogin(r, "", "login_passkey_failed", "Challenge fehlt oder abgelaufen (Cookie nicht empfangen)")
+		metrics.Inc(metrics.LoginFailed)
+		if s.admitLoginAudit(r, "passkey_challenge_invalid") {
+			slog.Warn("passkey login: challenge cookie missing/invalid", "ip", sanitizeLog(s.clientIP(r)))
+			s.auditLogin(r, "", "login_passkey_failed", "Challenge fehlt oder abgelaufen (Cookie nicht empfangen)")
+		}
 		http.Error(w, "Challenge abgelaufen. Bitte erneut versuchen.", http.StatusBadRequest)
 		return
 	}
@@ -394,7 +398,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 
 	rlKey := s.limiterIP(r)
 	if s.logins.blocked(r.Context(), rlKey) {
-		s.auditLogin(r, "", "login_passkey_failed", "Rate-Limit: zu viele Fehlversuche")
+		s.auditLoginDenial(r, "", "login_passkey_failed", "Rate-Limit: zu viele Fehlversuche")
 		http.Error(w, "Zu viele Fehlversuche. Bitte später erneut versuchen.", http.StatusTooManyRequests)
 		return
 	}
@@ -469,7 +473,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, us
 	// times doesn't carry the count into their next login.
 	s.logins.ceremonyReset(r.Context(), rlKey)
 	s.auditLogin(r, user.Username, "login_passkey", "")
-	if !s.startSession(w, r, user) {
+	if !s.startSession(w, r, user, nil) {
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ok", "redirect": "/"})

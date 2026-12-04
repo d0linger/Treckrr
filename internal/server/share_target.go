@@ -10,6 +10,18 @@ import "net/http"
 // shareTargetPath is the manifest's share_target action.
 const shareTargetPath = "/share-target"
 
+// handleShareTargetOwner binds incoming device shares to the authenticated writer
+// before any photos are parked. A later account cannot claim an unfinished share.
+func (s *Server) handleShareTargetOwner(w http.ResponseWriter, r *http.Request) {
+	user := userFromCtx(r)
+	if user == nil || !user.CanWrite() {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	w.Header().Set("X-Treckrr-Share-Owner", itoa64(user.ID))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleShareTargetPost answers a share that reached the server because the
 // service worker was not active yet. It changes nothing and reads no body; it
 // only explains the next step.
@@ -22,6 +34,7 @@ func (s *Server) handleShareTargetPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleShareTarget(w http.ResponseWriter, r *http.Request) {
 	data := s.newPage(w, r, "Fotos zuordnen", "entries")
 	data["Fallback"] = r.URL.Query().Get("fallback") == "1"
+	data["MissingOwner"] = r.URL.Query().Get("share-error") == "identity"
 	if user := userFromCtx(r); user != nil && user.CanWrite() {
 		targets, err := s.store.RecentPhotoTargets(r.Context(), 30)
 		if err != nil {

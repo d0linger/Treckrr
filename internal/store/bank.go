@@ -153,6 +153,17 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Match erasure and reversal lock order: account, batch, then import row.
+	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, ErrNotFound
+	}
+	if err := touchImportBatch(ctx, tx, rowID); err != nil {
+		return false, err
+	}
 	var batchID int64
 	var rowStatus string
 	if err := tx.QueryRowContext(ctx, `
@@ -183,13 +194,6 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 			return false, err
 		}
 		return false, tx.Commit()
-	}
-	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		return false, ErrNotFound
 	}
 	if invoiceID != 0 {
 		var valid bool

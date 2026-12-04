@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"sort"
@@ -410,6 +412,19 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	finish := func(failed bool) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		return s.store.FinishPaymentImportBatch(ctx, batchID, failed)
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			if err := finish(true); err != nil {
+				slog.Error("finalize interrupted payment import", "batch_id", batchID, "err", err)
+			}
+		}
+	}()
 	booked := 0
 	var skipped []paymentImportSkip
 	for i, row := range rows {
@@ -431,7 +446,6 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			if !business {
 				// Rows booked so far are committed and audited (ImportPayment
 				// writes its audit row in the same transaction).
-				_ = s.store.FinishPaymentImportBatch(r.Context(), batchID, true)
 				s.serverError(w, r.URL.Path, err)
 				return
 			}
@@ -443,7 +457,6 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			}
 			skipped = append(skipped, paymentImportSkip{Label: label, Reason: reason})
 			if err := s.store.MarkPaymentImportRowSkipped(r.Context(), batchRowIDs[i], reason); err != nil {
-				_ = s.store.FinishPaymentImportBatch(r.Context(), batchID, true)
 				s.serverError(w, r.URL.Path, err)
 				return
 			}
@@ -454,10 +467,11 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		}
 		booked++
 	}
-	if err := s.store.FinishPaymentImportBatch(r.Context(), batchID, false); err != nil {
+	if err := finish(false); err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	finished = true
 	kind := "success"
 	if len(skipped) > 0 {
 		kind = "error"

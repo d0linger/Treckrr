@@ -262,6 +262,11 @@ func TestMultiInvoiceAllocationSelectionAtomicityIntegration(t *testing.T) {
 	if err != nil || !replay.Duplicate || replay.PaymentID != first.PaymentID {
 		t.Fatalf("payment replay=%+v err=%v", replay, err)
 	}
+	discounted := input
+	discounted.SkontoPct = dec("2")
+	if _, err := f.store.RecordPayment(t.Context(), discounted); !errors.Is(err, store.ErrIdempotencyConflict) {
+		t.Fatalf("added discount on replay: %v", err)
+	}
 	foreign := input
 	foreign.NeighborID, foreign.IdempotencyKey = other, "synthetic-foreign-neighbor"
 	if _, err := f.store.RecordPayment(t.Context(), foreign); !errors.Is(err, store.ErrNotFound) {
@@ -301,6 +306,26 @@ func TestMultiInvoiceAllocationSelectionAtomicityIntegration(t *testing.T) {
 		t.Fatalf("selected Skonto=%+v err=%v", result, err)
 	}
 	assertMultiAllocation(t, f, map[int64]string{f.first.ID: "100", f.second.ID: "96"}, "196")
+	state = invoiceSourceState(t, f.pool)
+	discounted = input
+	discounted.SkontoPct = dec("2.00")
+	replay, err = f.store.RecordPayment(t.Context(), discounted)
+	if err != nil || !replay.Duplicate || replay.PaymentID != result.PaymentID {
+		t.Fatalf("equivalent discount replay=%+v err=%v", replay, err)
+	}
+	discounted.SkontoPct = dec("0")
+	if _, err := f.store.RecordPayment(t.Context(), discounted); !errors.Is(err, store.ErrIdempotencyConflict) {
+		t.Fatalf("removed discount on replay: %v", err)
+	}
+	if after := invoiceSourceState(t, f.pool); !reflect.DeepEqual(state, after) {
+		t.Fatal("discount replay changed cash, credits, or audit")
+	}
+	if _, err := f.pool.ExecContext(t.Context(), "UPDATE payments SET request_skonto_pct=NULL WHERE id=$1", result.PaymentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RecordPayment(t.Context(), input); !errors.Is(err, store.ErrIdempotencyConflict) {
+		t.Fatalf("legacy discount replay without proof: %v", err)
+	}
 	if err := f.store.SetYearStatus(t.Context(), f.yearID, "completed"); err != nil {
 		t.Fatal(err)
 	}

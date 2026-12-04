@@ -30,8 +30,8 @@ func lockPersonalDataNeighbor(ctx context.Context, tx *sql.Tx, neighborID int64)
 const neighborNotificationsLock = "neighbor-notifications"
 
 // lockNeighborNotifications holds that lock until the transaction ends. An
-// erasure takes it before anything else, the notification refresh before it
-// reads a name. It must be the first lock of a transaction: a holder of row
+// erasure takes it before anything else, the refresh before checking the
+// owner's erasure status at insertion. A holder of row
 // locks that waited for it could block the side that holds it.
 func lockNeighborNotifications(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 3))`, neighborNotificationsLock)
