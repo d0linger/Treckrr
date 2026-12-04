@@ -395,6 +395,31 @@ test("discarding is blocked while the booking is being sent", async ({ page, con
   await expect(page.locator("[data-offline-list]")).toContainText("Nichts in der Warteschlange");
 });
 
+test("a failed badge read after replay restores queue controls", async ({ page, context }) => {
+  await page.route("**/entries", route => route.fulfill({ status: 503 }));
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await page.locator("[data-offline-badge]").click();
+  const discard = page.getByRole("button", { name: "Verwerfen", exact: true });
+  await expect(discard).toBeVisible();
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.getAll;
+    let reads = 0;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const request = original.apply(this, args);
+      if (++reads === 2) { // sendAll reads first, then refreshBadge.
+        IDBObjectStore.prototype.getAll = original;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await context.setOffline(false);
+  await expect(page.getByText("Offline-Warteschlange konnte nicht gelesen werden. Bitte erneut prüfen.")).toBeVisible();
+  await expect(discard).toBeEnabled();
+  expect(await queue(page)).toHaveLength(1);
+});
+
 test("a replay stored with different data is shown as saved, without a correction editor", async ({ page, context }) => {
   await page.route("**/entries", route => route.fulfill({
     status: 422, headers: { "X-Treckrr-Replay": "stored" }, contentType: "text/plain",

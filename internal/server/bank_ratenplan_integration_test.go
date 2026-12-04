@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/bankimport"
 	"github.com/d0linger/treckrr/internal/store"
@@ -239,6 +243,62 @@ func TestBankImportMatchingIntegration(t *testing.T) {
 	}
 	if changed, err := e.st.DeletePayment(e.ctx, importRows[0].PaymentID); changed || !errors.Is(err, store.ErrImportedPaymentImmutable) {
 		t.Errorf("imported original can be deleted: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
+	e := newItEnv(t)
+	s := &Server{store: e.st}
+	credit := paymentImportRow{
+		Txn:     bankimport.Txn{Hash: "recovery-" + e.uname, Amount: decimal.NewFromInt(10)},
+		Matched: true, NeighborID: e.neighborID, YearID: e.yearID64,
+	}
+	batch, ids, err := e.st.CreatePaymentImportBatch(e.ctx, 0, strings.Repeat("a", 64), []store.PaymentImportRowInput{{
+		RowNo: 1, TransactionHash: credit.Txn.Hash, Amount: credit.Txn.Amount, Status: store.PaymentImportPending,
+		NeighborID: e.neighborID, YearID: e.yearID64,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.ExecContext(e.ctx, "DELETE FROM payment_import_rows WHERE batch_id=$1", batch)
+		_, _ = e.pool.ExecContext(e.ctx, "DELETE FROM payment_import_batches WHERE id=$1", batch)
+	})
+	if err := e.st.FinishPaymentImportBatch(e.ctx, batch, true); err != nil {
+		t.Fatal(err)
+	}
+	target := "/payments/import/batches/" + itoa64(batch)
+	unbookable := credit
+	unbookable.YearID = -1
+	for _, tc := range []struct {
+		name string
+		rows []paymentImportRow
+	}{
+		{"before booking", []paymentImportRow{credit}},
+		{"before recording a skip", []paymentImportRow{unbookable}},
+		{"before finalization", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/payments/import", nil)
+			s.commitPaymentImportBatch(w, r, batch, ids, tc.rows)
+			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != target {
+				t.Fatalf("recovered batch response = %d, location %q", w.Code, w.Header().Get("Location"))
+			}
+		})
+	}
+	invalid := credit
+	invalid.Txn.Amount = decimal.Zero
+	w := httptest.NewRecorder()
+	s.commitPaymentImportBatch(w, httptest.NewRequest(http.MethodPost, "/payments/import", nil), batch, ids, []paymentImportRow{invalid})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("unexpected store failure returned %d", w.Code)
+	}
+	if page := e.get(target); !strings.Contains(page, "mit Fehler beendet") || !strings.Contains(page, "Import unterbrochen") {
+		t.Fatal("redirect target lacks the durable batch and row outcome")
+	}
+	if pays, err := e.st.ListPayments(e.ctx, e.yearID64, e.neighborID); err != nil || len(pays) != 0 {
+		t.Fatalf("resumed batch payments = %v, error %v", pays, err)
 	}
 }
 

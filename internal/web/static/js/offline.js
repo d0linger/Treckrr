@@ -346,6 +346,9 @@
 		if (!list) return;
 		list.querySelectorAll("[data-offline-drop]").forEach(function (b) { b.disabled = on; });
 	}
+	function reportQueueError() {
+		toast("Offline-Warteschlange konnte nicht gelesen werden. Bitte erneut prüfen.");
+	}
 	function flush(retryRejected) {
 		if (flushing) return flushing;
 		if (!canSend()) return Promise.resolve();
@@ -356,13 +359,12 @@
 			// Another tab is already sending this origin's queue.
 			if (!lock) return;
 			return sendAll(retryRejected);
-		}).catch(function () {}).then(function () {
-			flushing = null;
-			return refreshBadge();
-		}).then(function () {
+		}).then(refreshBadge).then(function () {
 			if (panel && !panel.hidden) return renderQueue();
+		}).finally(function () {
+			flushing = null;
 			markSending(false);
-		}).catch(function () {});
+		});
 		return flushing;
 	}
 
@@ -834,7 +836,7 @@
 			panel.hidden = false;
 			var close = panel.querySelector("[data-offline-close]");
 			if (close) close.focus();
-		});
+		}).catch(reportQueueError);
 	}
 	/** Hides the queue sheet and restores its opener's focus without discarding or replaying queued bookings. */
 	function closePanel() {
@@ -853,8 +855,8 @@
 			flushBtn.addEventListener("click", function () {
 				checkConnection().then(function (reachable) {
 					if (!reachable) { toast("Keine Verbindung — die Buchungen bleiben gespeichert."); return; }
-					flush(true).then(function () { renderQueue(); });
-				});
+					return flush(true);
+				}).catch(reportQueueError);
 			});
 		}
 		// Click on the backdrop (not the sheet) and Escape both close it.
@@ -953,11 +955,11 @@
 		}, true);
 	});
 
-	function connectionChanged() { checkConnection().then(function () { flush(); }); }
+	function connectionChanged() { checkConnection().then(function () { return flush(); }).catch(reportQueueError); }
 	window.addEventListener("online", connectionChanged);
 	window.addEventListener("offline", connectionChanged);
 	Promise.all([maintain(), checkConnection()]).then(function () {
 		refreshBadge().catch(function () { /* Queue status is unavailable until storage recovers. */ });
-		flush();
-	});
+		return flush();
+	}).catch(reportQueueError);
 })();

@@ -26,6 +26,8 @@ var (
 	ErrImportedPaymentImmutable = errors.New("imported payments are immutable")
 	// ErrImportAlreadyReversed makes a repeated correction a harmless refusal.
 	ErrImportAlreadyReversed = errors.New("imported payment already reversed")
+	// ErrImportBatchClosed means that the import journal already has its terminal outcome.
+	ErrImportBatchClosed = errors.New("payment import batch already closed")
 )
 
 // PaymentImportRowInput is the immutable parsed and matched state captured
@@ -191,10 +193,19 @@ func touchImportBatch(ctx context.Context, tx *sql.Tx, rowID int64) error {
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return ErrNotFound
+	if err != nil || n > 0 {
+		return err
 	}
-	return err
+	var closed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM payment_import_rows r JOIN payment_import_batches b ON b.id=r.batch_id
+		WHERE r.id=$1 AND b.status IN ('completed','failed'))`, rowID).Scan(&closed); err != nil {
+		return err
+	}
+	if closed {
+		return ErrImportBatchClosed
+	}
+	return ErrNotFound
 }
 
 // MarkPaymentImportRowSkipped stores a business refusal without losing the
@@ -269,7 +280,7 @@ func (s *Store) FinishPaymentImportBatch(ctx context.Context, batchID int64, fai
 		return nil
 	}
 	if current != "processing" {
-		return fmt.Errorf("payment import batch %d already %s", batchID, current)
+		return fmt.Errorf("payment import batch %d is %s: %w", batchID, current, ErrImportBatchClosed)
 	}
 	if err := refreshPaymentImportBatchTx(ctx, tx, batchID, status); err != nil {
 		return err

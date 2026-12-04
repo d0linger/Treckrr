@@ -126,6 +126,18 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err := restarted.RecoverStalePaymentImports(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := book(ctx, ids[1], rows[1]); !errors.Is(err, store.ErrImportBatchClosed) {
+		t.Fatalf("resumed writer: %v", err)
+	}
+	if err := st.MarkPaymentImportRowSkipped(ctx, ids[1], "resumed writer"); !errors.Is(err, store.ErrImportBatchClosed) {
+		t.Fatalf("resumed skip: %v", err)
+	}
+	if err := st.FinishPaymentImportBatch(ctx, batch, false); !errors.Is(err, store.ErrImportBatchClosed) {
+		t.Fatalf("resumed finish: %v", err)
+	}
+	if err := st.MarkPaymentImportRowSkipped(ctx, -1, "missing row"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("missing row: %v", err)
+	}
 	result, stored, err := restarted.GetPaymentImportBatch(ctx, batch)
 	if err != nil || result.Status != "failed" || result.FinishedAt == nil || result.BookedRows != 1 || result.SkippedRows != 1 ||
 		len(stored) != 2 || stored[1].Status != store.PaymentImportSkipped || stored[1].Reason == "" {

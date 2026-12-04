@@ -412,12 +412,25 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows)
+}
+
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
 		return s.store.FinishPaymentImportBatch(ctx, batchID, failed)
 	}
 	finished := false
+	resultURL := "/payments/import/batches/" + itoa64(batchID)
+	reportFailure := func(err error) {
+		if errors.Is(err, store.ErrImportBatchClosed) {
+			finished = true
+			redirect(w, r, resultURL)
+			return
+		}
+		s.serverError(w, r.URL.Path, err)
+	}
 	defer func() {
 		if !finished {
 			if err := finish(true); err != nil {
@@ -446,7 +459,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			if !business {
 				// Rows booked so far are committed and audited (ImportPayment
 				// writes its audit row in the same transaction).
-				s.serverError(w, r.URL.Path, err)
+				reportFailure(err)
 				return
 			}
 			// The transaction rolled back, hash included: once the cause is
@@ -457,7 +470,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			}
 			skipped = append(skipped, paymentImportSkip{Label: label, Reason: reason})
 			if err := s.store.MarkPaymentImportRowSkipped(r.Context(), batchRowIDs[i], reason); err != nil {
-				s.serverError(w, r.URL.Path, err)
+				reportFailure(err)
 				return
 			}
 			continue
@@ -468,7 +481,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		booked++
 	}
 	if err := finish(false); err != nil {
-		s.serverError(w, r.URL.Path, err)
+		reportFailure(err)
 		return
 	}
 	finished = true
@@ -477,7 +490,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		kind = "error"
 	}
 	s.setFlash(w, r, kind, paymentImportSummary(booked, skipped))
-	redirect(w, r, "/payments/import/batches/"+itoa64(batchID))
+	redirect(w, r, resultURL)
 }
 
 // handlePaymentImportBatch renders the durable outcome of one statement run.
