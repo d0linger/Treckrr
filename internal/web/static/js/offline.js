@@ -138,6 +138,23 @@
 			function (err) { clearTimeout(timer); throw err; });
 	}
 
+	// A browser on a local-only network can report offline while Treckrr is
+	// reachable. Check the origin when that hint changes or the user retries.
+	var localReachable = false, connectionCheck = 0;
+	function canSend() { return navigator.onLine || localReachable; }
+	function checkConnection() {
+		var check = ++connectionCheck;
+		localReachable = false;
+		if (navigator.onLine) return Promise.resolve(true);
+		return timedFetch("/livez", { cache: "no-store", redirect: "error", mode: "same-origin" })
+			.then(function (r) { return r.ok ? r.text() : ""; })
+			.catch(function () { return ""; })
+			.then(function (body) {
+				if (check === connectionCheck) localReachable = body === "ok";
+				return canSend();
+			});
+	}
+
 	function uuid() { return crypto.randomUUID ? crypto.randomUUID() : (Date.now() + "-" + Math.random().toString(16).slice(2)); }
 	function csrf() { var i = document.querySelector('input[name="csrf_token"]'); return i ? i.value : ""; }
 	/** Local calendar date (not toISOString(), which shifts to UTC). */
@@ -331,7 +348,7 @@
 	}
 	function flush(retryRejected) {
 		if (flushing) return flushing;
-		if (!navigator.onLine) return Promise.resolve();
+		if (!canSend()) return Promise.resolve();
 		markSending(true);
 		// Returned so a caller can wait for the flush — the queue panel redraws
 		// only once the sending is actually done.
@@ -506,7 +523,7 @@
 		// entry-form.js's precheck from running: its fetch fails offline and its
 		// failure path would queue this booking a SECOND time under a fresh key.
 		form.addEventListener("submit", function (e) {
-			if (navigator.onLine) return;
+			if (canSend()) return;
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			capture(form, "/entries");
@@ -531,7 +548,7 @@
 	if (quick) {
 		stampKeys();
 		quick.addEventListener("submit", function (e) {
-			if (navigator.onLine) return;
+			if (canSend()) return;
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			capture(quick, "/entries/quick");
@@ -834,8 +851,10 @@
 		var flushBtn = panel.querySelector("[data-offline-flush]");
 		if (flushBtn) {
 			flushBtn.addEventListener("click", function () {
-				if (!navigator.onLine) { toast("Keine Verbindung — die Buchungen bleiben gespeichert."); return; }
-				flush(true).then(function () { renderQueue(); });
+				checkConnection().then(function (reachable) {
+					if (!reachable) { toast("Keine Verbindung — die Buchungen bleiben gespeichert."); return; }
+					flush(true).then(function () { renderQueue(); });
+				});
 			});
 		}
 		// Click on the backdrop (not the sheet) and Escape both close it.
@@ -934,8 +953,10 @@
 		}, true);
 	});
 
-	window.addEventListener("online", function () { flush(); });
-	maintain().then(function () {
+	function connectionChanged() { checkConnection().then(function () { flush(); }); }
+	window.addEventListener("online", connectionChanged);
+	window.addEventListener("offline", connectionChanged);
+	Promise.all([maintain(), checkConnection()]).then(function () {
 		refreshBadge().catch(function () { /* Queue status is unavailable until storage recovers. */ });
 		flush();
 	});

@@ -239,6 +239,40 @@ test("online save still reaches exactly one POST after the precheck", async ({ p
   expect(posts).toBe(1);
 });
 
+test("a local-only connection can retry queued work and save a new booking without an online event", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
+  let reachable = false;
+  await page.route("**/livez", route => route.fulfill({ contentType: "text/plain", body: reachable ? "ok" : "maintenance" }));
+  await page.reload();
+  const save = page.getByRole("button", { name: "Buchung speichern", exact: true });
+  await save.click();
+  await expect.poll(async () => (await queue(page)).length).toBe(1);
+  const key = queuedValue((await queue(page))[0], "idempotency_key");
+  const replayed: string[] = [], posted: string[] = [];
+  await page.route("**/entries", route => {
+    const id = new URLSearchParams(route.request().postData()!).get("idempotency_key")!;
+    if (route.request().headers()["x-offline-replay"] === "1") {
+      replayed.push(id);
+      return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+    }
+    posted.push(id);
+    return route.fulfill({ status: 303, headers: { Location: "/neighbors/11?year=22&view=bookings" } });
+  });
+  await page.route("**/neighbors/11?year=22&view=bookings", route => route.fulfill({ contentType: "text/html", body: "Buchung gespeichert." }));
+  await page.locator("[data-offline-badge]").click();
+  reachable = true;
+  await page.locator("[data-offline-flush]").click();
+  await expect.poll(async () => (await queue(page)).length).toBe(0);
+  expect(replayed).toEqual([key]);
+
+  await page.reload();
+  await save.click();
+  await expect(page.locator("body")).toHaveText("Buchung gespeichert.");
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toBeTruthy();
+  expect(posted[0]).not.toBe(key);
+});
+
 test("an online save whose connection dies is queued instead of lost", async ({ page }) => {
   let posts = 0;
   await page.route("**/entries", route => { posts++; return route.abort("internetdisconnected"); });
