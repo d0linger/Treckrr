@@ -410,6 +410,7 @@ func splitBatch(e camtEntry, bookg time.Time) []Txn {
 // entry date MMDD, debit/credit mark (C, D, RC, RD), optional funds code letter,
 // then the comma-decimal amount.
 var mt61 = regexp.MustCompile(`^(\d{6})(\d{4})?(R?[CD])[A-Z]?(\d+,\d*)`)
+var mtBalance = regexp.MustCompile(`^[CD][0-9]{6}([A-Z]{3})[0-9]+,[0-9]*$`)
 
 // parse86 splits a structured SEPA :86: text (?20-?29 plus ?60-?63 remittance,
 // ?32/?33 payer name, ?31 payer IBAN) into its parts. Unstructured text passes
@@ -469,6 +470,18 @@ func ParseMT940(data []byte) ([]Txn, error) {
 	bookings := 0
 	for _, ln := range lines {
 		switch {
+		case strings.HasPrefix(ln, ":60F:"), strings.HasPrefix(ln, ":60M:"),
+			strings.HasPrefix(ln, ":62F:"), strings.HasPrefix(ln, ":62M:"),
+			strings.HasPrefix(ln, ":64:"), strings.HasPrefix(ln, ":65:"):
+			// A foreign or malformed balance anywhere invalidates the entire file,
+			// including credits already parsed from preceding statement blocks.
+			_, value, _ := strings.Cut(ln[1:], ":")
+			match := mtBalance.FindStringSubmatch(value)
+			if match == nil || match[1] != "EUR" {
+				return nil, errors.New("MT940-Auszug abgelehnt: Jeder ausgewiesene Saldo muss in EUR angegeben sein")
+			}
+			flush()
+			in86 = false
 		case strings.HasPrefix(ln, ":61:"):
 			if bookings++; bookings > MaxRows {
 				return nil, errTooManyRows

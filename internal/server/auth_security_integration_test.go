@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/config"
 	"github.com/d0linger/treckrr/internal/db"
+	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -128,7 +130,7 @@ func TestStartSessionClearsTransitionalCookiesIntegration(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: loginCSRFCookie, Value: "login-csrf"})
 	w := httptest.NewRecorder()
 
-	if !s.startSession(w, r, user) {
+	if !s.startSession(w, r, user, nil) {
 		t.Fatalf("startSession status = %d, want success", w.Code)
 	}
 
@@ -142,11 +144,28 @@ func TestStartSessionClearsTransitionalCookiesIntegration(t *testing.T) {
 	}
 }
 
+func loginMetric(t *testing.T, name string) int64 {
+	t.Helper()
+	var report strings.Builder
+	metrics.Render(&report)
+	for line := range strings.SplitSeq(report.String(), "\n") {
+		if value, ok := strings.CutPrefix(line, name+" "); ok {
+			var n int64
+			if _, err := fmt.Sscan(value, &n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+	}
+	return 0
+}
+
 func TestConcurrentHTTPLoginAdmissionIntegration(t *testing.T) {
 	st, pool := securityTestStore(t)
 	s := &Server{cfg: &config.Config{SessionSecret: "test-session-secret"}, store: st, logins: newLoginLimiter(st)}
 	var done sync.WaitGroup
 	start := make(chan struct{})
+	before := loginMetric(t, metrics.LoginBlocked)
 	for range 40 {
 		done.Go(func() {
 			<-start
@@ -169,8 +188,11 @@ func TestConcurrentHTTPLoginAdmissionIntegration(t *testing.T) {
 	if err := pool.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE action='login_failed'), count(*) FILTER (WHERE action='login_blocked') FROM audit_log`).Scan(&failures, &blocked); err != nil {
 		t.Fatal(err)
 	}
-	if failures != loginMaxFails || blocked != 40-loginMaxFails {
-		t.Fatalf("failures=%d blocked=%d, want %d/%d", failures, blocked, loginMaxFails, 40-loginMaxFails)
+	if failures != loginMaxFails || blocked != 1 {
+		t.Fatalf("audit failures=%d blocked samples=%d, want %d/1", failures, blocked, loginMaxFails)
+	}
+	if delta := loginMetric(t, metrics.LoginBlocked) - before; delta != 40-loginMaxFails {
+		t.Fatalf("blocked metric increased by %d, want %d", delta, 40-loginMaxFails)
 	}
 }
 

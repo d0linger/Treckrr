@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -52,7 +53,20 @@ func buildICS(events []store.CalendarEvent, minimal bool, host, base string, now
 	stamp := now.UTC().Format("20060102T150405Z")
 	for _, ev := range events {
 		summary := ev.Title
-		if !minimal {
+		if minimal {
+			switch ev.Kind {
+			case "invoice":
+				summary = "Rechnung fällig"
+			case "installment":
+				summary = "Rate fällig"
+			case "dunning":
+				summary = "Nachfrist endet"
+			case "recurring":
+				summary = "Serie läuft"
+			default:
+				summary = "Termin"
+			}
+		} else {
 			if ev.Neighbor != "" {
 				summary += " · " + ev.Neighbor
 			}
@@ -141,7 +155,15 @@ func (s *Server) handleCalendarFeedCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	minimal := r.FormValue("minimal") == "1"
-	if err := s.store.SetCalendarFeed(r.Context(), user.ID, store.HashToken(raw), minimal); err != nil {
+	session, err := s.cookie(r, sessionCookie)
+	if err != nil {
+		s.expiredLogin(w, r)
+		return
+	}
+	if err := s.store.SetCalendarFeed(r.Context(), user.ID, store.HashToken(raw), minimal, session.Value, sessionAbsoluteTTL); errors.Is(err, store.ErrNotFound) {
+		s.expiredLogin(w, r)
+		return
+	} else if err != nil {
 		s.serverError(w, "calendar: save", err)
 		return
 	}

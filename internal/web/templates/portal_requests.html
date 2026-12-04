@@ -58,8 +58,12 @@
 		{{end}}
 	</article>
 	{{else}}
-	<div class="card empty"><span class="empty__title">Noch keine Anfragen</span><span class="empty__sub">Was Sie über das Portal senden, erscheint hier mit der Antwort.</span></div>
+	<div class="card empty"><span class="empty__title">{{if .OlderPage}}Keine weiteren Anfragen{{else}}Noch keine Anfragen{{end}}</span><span class="empty__sub">Was Sie über das Portal senden, erscheint hier mit der Antwort.</span></div>
 	{{end}}
+	{{if or .NextBefore .OlderPage}}<nav class="btnrow no-print" aria-label="Anfragen durchsuchen">
+		{{if .OlderPage}}<a class="link" href="{{.PortalBase}}/anfragen">Neueste Anfragen</a>{{end}}
+		{{if .NextBefore}}<a class="link" href="{{.PortalBase}}/anfragen?before={{.NextBefore}}">Ältere Anfragen</a>{{end}}
+	</nav>{{end}}
 
 	{{if .PortalPermissions.Contact}}
 	<section class="card stack stack--tight" id="kontakt" aria-labelledby="portal-contact-h">

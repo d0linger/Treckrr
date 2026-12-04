@@ -81,8 +81,8 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	// Before any row lock: a notification refresh that already read the name
-	// finishes first, and what it wrote is deleted below.
+	// Serialize the final eligibility check and insertion of a notification
+	// with erasure, before taking any row lock.
 	if err := lockNeighborNotifications(ctx, tx); err != nil {
 		return err
 	}
@@ -189,6 +189,9 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 		// exists, and a new one always carries the link.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notifications
 			WHERE neighbor_id IS NULL AND kind = ANY($1)`, neighborNotificationKinds); err != nil {
+			return err
+		}
+		if err := redactLegacyDigestBodies(ctx, tx, 0); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -482,6 +485,7 @@ func replayFingerprintMatches(stored, incoming string) bool {
 // request that would create it.
 type ReplayProbe struct {
 	Key, Fingerprint string
+	PortalRequestID  int64
 }
 
 // ReplayState classifies a retry key before any master data is consulted.
@@ -530,15 +534,20 @@ func (s *Store) ProbeReplay(ctx context.Context, yearID, neighborID int64, probe
 			continue
 		}
 		var storedYearID, storedNeighborID int64
+		var linkedPortalRequestID int64
 		var fingerprint sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT billing_year_id, neighbor_id, request_fingerprint
-			FROM entries WHERE idempotency_key=$1`, p.Key).Scan(&storedYearID, &storedNeighborID, &fingerprint)
+		err := tx.QueryRowContext(ctx, `SELECT e.billing_year_id, e.neighbor_id, e.request_fingerprint,
+			COALESCE((SELECT pr.id FROM neighbor_portal_requests pr WHERE pr.entry_id=e.id ORDER BY pr.id LIMIT 1),0)
+			FROM entries e WHERE e.idempotency_key=$1`, p.Key).Scan(&storedYearID, &storedNeighborID, &fingerprint, &linkedPortalRequestID)
 		switch {
 		case err == nil:
 			switch {
 			case storedYearID != yearID || storedNeighborID != neighborID:
 				states[i] = ReplayForeign
-			case replayFingerprintMatches(fingerprint.String, p.Fingerprint):
+			case linkedPortalRequestID != p.PortalRequestID:
+				states[i] = ReplayDiffers
+			case replayFingerprintMatches(fingerprint.String, p.Fingerprint) ||
+				(p.PortalRequestID != 0 && fingerprint.String == portalBookingFingerprint(p.Fingerprint, p.PortalRequestID)):
 				states[i] = ReplayRecorded
 			default:
 				states[i] = ReplayDiffers

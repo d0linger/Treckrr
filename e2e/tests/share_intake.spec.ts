@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-type SharedFile = { name: string; type: string; text?: string };
+type SharedFile = { name: string; type: string; text?: string; size?: number };
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=";
 const photo = (name: string): SharedFile => ({ name, type: "image/png" });
 
@@ -27,13 +27,25 @@ async function share(page: Page, files: SharedFile[][]) {
       const form = new FormData();
       for (const file of batch) {
         const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
-        form.append("photos", new File([file.text ?? bytes], file.name, { type: file.type }));
+        form.append("photos", new File([file.size ? new Uint8Array(file.size) : file.text ?? bytes], file.name, { type: file.type }));
       }
       const response = await fetch("/share-target", { method: "POST", body: form });
       return new URL(response.url).pathname + new URL(response.url).search;
     }));
   }, { batches: files, png });
 }
+
+test("photo shares enforce the combined byte limit before occupying the pending slot", async ({ page }) => {
+  const limit = 11 * 1024 * 1024;
+  const files = [ { ...photo("a.png"), size: limit - 1024 }, { ...photo("b.png"), size: 1025 } ];
+  const [rejected] = await share(page, [files]);
+  expect(rejected).toBe("/share-target?share-error=too-large");
+  expect(await parked(page)).toBeNull();
+  await page.goto(rejected);
+  await expect(page.getByRole("alert")).toContainText("Gruppen");
+  files[1].size = 1024;
+  expect(await share(page, [files])).toEqual(["/share-target"]);
+});
 
 /** Includes actual file bytes so preserving a label alone cannot pass the check. */
 async function parked(page: Page) {
@@ -52,7 +64,7 @@ async function parked(page: Page) {
     });
     if (!record) return null;
     return {
-      id: record.id, at: record.at,
+      id: record.id, at: record.at, user: record.user,
       files: await Promise.all(record.files.map(async (file: any) => ({
         name: file.name, type: file.type, bytes: Array.from(new Uint8Array(await file.blob.arrayBuffer())),
       }))),
@@ -67,6 +79,7 @@ test("a second share preserves all pending photos and shows a recovery message",
   });
   expect(await share(page, [[photo("original-a.png"), photo("original-b.png")]])).toEqual(["/share-target"]);
   const before = await parked(page);
+  expect(before?.user).toBe(await page.locator('meta[name="user-id"]').getAttribute("content"));
   const [destination] = await share(page, [[photo("new.png")]]);
   expect(await parked(page)).toEqual(before);
   expect(destination).toBe("/share-target?share-error=pending");

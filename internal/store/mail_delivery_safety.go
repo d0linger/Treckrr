@@ -251,6 +251,11 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 		return "", false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if m.Kind == "digest" {
+		if err := redactLegacyDigestBodies(ctx, tx, m.ID); err != nil {
+			return "", false, err
+		}
+	}
 	err = tx.QueryRowContext(ctx, `
 		UPDATE mail_outbox
 		   SET status='sending', claimed_at=now(), attempts=attempts+1,
@@ -260,8 +265,8 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 		       message_id=COALESCE(NULLIF(message_id,''),$4)
 		 WHERE id=$1 AND status='pending' AND ($3 = false OR next_attempt_at <= now())
 		   AND (message_id IS NULL OR message_id='' OR message_id=$4)
-		 RETURNING attempts, attempt_seq`, m.ID, outboxBackoff(m.Attempts+1).Seconds(), dueOnly, m.MessageID).
-		Scan(&attempts, &attemptSeq)
+		 RETURNING attempts, attempt_seq, body`, m.ID, outboxBackoff(m.Attempts+1).Seconds(), dueOnly, m.MessageID).
+		Scan(&attempts, &attemptSeq, &m.Body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m.Status, false, nil
 	}

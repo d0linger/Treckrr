@@ -8,13 +8,13 @@ import (
 	"github.com/d0linger/treckrr/internal/models"
 )
 
-type invoiceSchemaReader interface {
+type rowQueryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 // invoiceSourcesAvailable also works against old restored schemas. It never
 // changes schema or treats absent provenance as permission to assign sources.
-func invoiceSourcesAvailable(ctx context.Context, query invoiceSchemaReader) (bool, error) {
+func invoiceSourcesAvailable(ctx context.Context, query rowQueryer) (bool, error) {
 	var available bool
 	if err := query.QueryRowContext(ctx, `SELECT to_regclass('invoice_entries') IS NOT NULL`).Scan(&available); err != nil {
 		return false, fmt.Errorf("inspect invoice source schema: %w", err)

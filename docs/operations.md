@@ -267,13 +267,24 @@ RP_ORIGIN=https://treckrr.example.org
 - **Cookies** fail closed to `Secure` and get the `__Host-` prefix. The only
   plain-HTTP exception is the explicit local-development combination
   `COOKIE_SECURE=false`, `TRUST_PROXY=false`, `ALLOW_INSECURE_HTTP=true`.
-- **Let the app own HSTS.** It already sends
-  `max-age=31536000; includeSubDomains` over HTTPS. If the proxy adds a second
-  header, browsers process only the first (RFC 6797 §8.1) and the other is dead.
+- **Choose one HSTS owner.** By default the app sends
+  `max-age=31536000; includeSubDomains` over HTTPS. If the TLS proxy sets this
+  header on every response, set `PROXY_SETS_HSTS=true` when deploying Treckrr.
+  At the public origin, `curl -sSI https://your-host/login` should return exactly
+  one `Strict-Transport-Security` field with the policy you chose.
 
 ---
 
 ## Rootless and hardened deployment
+
+The database uses the digest-pinned official PostgreSQL 18 Alpine image. On
+4 December 2026 its published digest was still `0115267ab5a5…`. It includes
+BusyBox, OpenSSL and libxml2 packages below Alpine 3.24's security fixes.
+Keep this update pending until an official PG18 image includes BusyBox
+1.37.0-r32, OpenSSL 3.5.10-r0 and libxml2 2.13.9-r5 or later fixed versions.
+Check the installed package versions in the candidate image, run the PG18
+financial and restore tests, and update the Compose profiles and the billing
+parity harness together. [Alpine 3.24 security data](https://secdb.alpinelinux.org/v3.24/)
 
 The shipped Compose file is hardened by default; nothing below needs to be
 switched on.

@@ -277,6 +277,33 @@ func TestParseMT940(t *testing.T) {
 	}
 }
 
+func TestMT940StatementCurrencies(t *testing.T) {
+	block := func(open, close string) string {
+		return ":20:REF\n:60F:C260101" + open + "0,00\n:61:260101C1,00NTRF\n:86:REF\n:62F:C260101" + close + "1,00\n-\n"
+	}
+	for _, tc := range []struct {
+		name, file string
+		want       int
+	}{
+		{"eur blocks", block("EUR", "EUR") + block("EUR", "EUR"), 2},
+		{"eur CRLF", strings.ReplaceAll(block("EUR", "EUR"), "\n", "\r\n"), 1},
+		{"legacy without balances", ":20:REF\n:61:260101C1,00NTRF\n:86:REF", 1},
+		{"foreign", block("USD", "USD"), 0},
+		{"inconsistent", block("EUR", "USD"), 0},
+		{"foreign second block", block("EUR", "EUR") + block("GBP", "GBP"), 0},
+		{"malformed balance", block("", "EUR"), 0},
+		{"trailing currency", strings.Replace(block("EUR", "EUR"), "0,00", "0,USD", 1), 0},
+		{"whole balance", strings.Replace(block("EUR", "EUR"), "0,00", "0,", 1), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := Parse([]byte(tc.file))
+			if len(rows) != tc.want || (err != nil) != (tc.want == 0) {
+				t.Fatalf("got %d rows, error %v", len(rows), err)
+			}
+		})
+	}
+}
+
 // A CSV with an IBAN column feeds the matcher; an "Auftraggeber-IBAN" header
 // must not be mistaken for the payer-name column.
 func TestParseCSV_IBANColumn(t *testing.T) {

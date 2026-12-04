@@ -312,7 +312,7 @@ func billingUpgradeRows(t *testing.T, ctx context.Context, pool *sql.DB) map[str
 		UNION ALL SELECT 'neighbor_ledger',to_jsonb(r) FROM neighbor_ledger r
 		UNION ALL SELECT 'audit_log',to_jsonb(r)-'chain'-'chain_seq'-'prev_hash'-'row_hash' FROM audit_log r
 		UNION ALL SELECT 'invoices',to_jsonb(r)-'issue_request_hash'-'payment_term_days' FROM invoices r
-		UNION ALL SELECT 'payments',to_jsonb(r)-'preferred_invoice_id' FROM payments r
+		UNION ALL SELECT 'payments',to_jsonb(r)-'preferred_invoice_id'-'request_skonto_pct' FROM payments r
 		UNION ALL SELECT 'beleg_sends',to_jsonb(r)-'invoice_id' FROM beleg_sends r
 		UNION ALL SELECT 'beleg_shares',to_jsonb(r)-'invoice_id' FROM beleg_shares r
 		UNION ALL SELECT 'mail_outbox',to_jsonb(r)-'invoice_id' FROM mail_outbox r
@@ -348,6 +348,7 @@ func billingUpgradeNeutralDefaults(t *testing.T, ctx context.Context, pool *sql.
 		OR EXISTS(SELECT 1 FROM neighbor_price_terms)
 		OR EXISTS(SELECT 1 FROM neighbor_fields)
 		OR EXISTS(SELECT 1 FROM entry_signatures)
+		OR EXISTS(SELECT 1 FROM payments WHERE request_skonto_pct IS NOT NULL)
 		OR EXISTS(SELECT 1 FROM accounting_export_profiles WHERE format <> 'custom')
 		OR EXISTS(SELECT 1 FROM security_policy WHERE require_mfa_admin OR require_mfa_editor)
 		OR EXISTS(SELECT 1 FROM audit_log WHERE chain IS NOT NULL OR chain_seq IS NOT NULL

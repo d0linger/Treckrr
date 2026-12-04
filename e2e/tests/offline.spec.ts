@@ -81,7 +81,7 @@ test("rejected quick batch survives reload, can be exported and retries with the
   const reason = "1 Buchung(en) gespeichert, 1 Zeile(n) ungültig: Person braucht einen Stundensatz. <b>kein HTML</b>";
   await page.route("**/entries/quick", async route => {
     submissions.push(new URLSearchParams(route.request().postData()!));
-    await route.fulfill({ status, contentType: "text/plain", body: status === 422 ? reason : "" });
+    await route.fulfill({ status, headers: status === 204 ? { "X-Treckrr-Replay": "accepted" } : {}, contentType: "text/plain", body: status === 422 ? reason : "" });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Schnell speichern" }).click();
@@ -143,7 +143,7 @@ test("a rejected single booking can be corrected without losing its original dat
   await page.route("**/entries", route => {
     const data = new URLSearchParams(route.request().postData()!);
     submissions.push(data);
-    return route.fulfill({ status: data.get("person_id") === "55" ? 204 : 422, body: "" });
+    return route.fulfill(data.get("person_id") === "55" ? { status: 204, headers: { "X-Treckrr-Replay": "accepted" } } : { status: 422 });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
@@ -178,7 +178,7 @@ test("correcting a partially saved quick batch retains every key and deduplicate
     submissions.push(data);
     const keys = data.getAll("q_key"), persons = data.getAll("q_person");
     keys.forEach((key, i) => { if (persons[i] !== "55" && !accepted.has(key)) accepted.set(key, persons[i]); });
-    return route.fulfill({ status: persons.includes("55") ? 422 : 204, body: "" });
+    return route.fulfill(persons.includes("55") ? { status: 422 } : { status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Schnell speichern" }).click();
@@ -237,6 +237,40 @@ test("online save still reaches exactly one POST after the precheck", async ({ p
   await expect(page).toHaveURL("http://offline.test/neighbors/11?year=22&view=bookings");
   expect(prechecks).toBe(1);
   expect(posts).toBe(1);
+});
+
+test("a local-only connection can retry queued work and save a new booking without an online event", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
+  let reachable = false;
+  await page.route("**/livez", route => route.fulfill({ contentType: "text/plain", body: reachable ? "ok" : "maintenance" }));
+  await page.reload();
+  const save = page.getByRole("button", { name: "Buchung speichern", exact: true });
+  await save.click();
+  await expect.poll(async () => (await queue(page)).length).toBe(1);
+  const key = queuedValue((await queue(page))[0], "idempotency_key");
+  const replayed: string[] = [], posted: string[] = [];
+  await page.route("**/entries", route => {
+    const id = new URLSearchParams(route.request().postData()!).get("idempotency_key")!;
+    if (route.request().headers()["x-offline-replay"] === "1") {
+      replayed.push(id);
+      return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+    }
+    posted.push(id);
+    return route.fulfill({ status: 303, headers: { Location: "/neighbors/11?year=22&view=bookings" } });
+  });
+  await page.route("**/neighbors/11?year=22&view=bookings", route => route.fulfill({ contentType: "text/html", body: "Buchung gespeichert." }));
+  await page.locator("[data-offline-badge]").click();
+  reachable = true;
+  await page.locator("[data-offline-flush]").click();
+  await expect.poll(async () => (await queue(page)).length).toBe(0);
+  expect(replayed).toEqual([key]);
+
+  await page.reload();
+  await save.click();
+  await expect(page.locator("body")).toHaveText("Buchung gespeichert.");
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toBeTruthy();
+  expect(posted[0]).not.toBe(key);
 });
 
 test("an online save whose connection dies is queued instead of lost", async ({ page }) => {
@@ -319,7 +353,7 @@ for (const mode of ["offline", "lost-response"] as const) {
 test("an unreachable precheck queues the booking without attempting the POST", async ({ page }) => {
   let posts = 0;
   await page.route("**/api/entries/precheck?*", route => route.abort("internetdisconnected"));
-  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204 }); });
+  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } }); });
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
   await expect.poll(async () => (await queue(page)).length).toBe(1);
   expect(posts).toBe(0);
@@ -359,6 +393,60 @@ test("discarding is blocked while the booking is being sent", async ({ page, con
   await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
   await expect.poll(async () => (await queue(page)).length).toBe(0);
   await expect(page.locator("[data-offline-list]")).toContainText("Nichts in der Warteschlange");
+});
+
+test("a failed badge read after replay restores queue controls", async ({ page, context }) => {
+  await page.route("**/entries", route => route.fulfill({ status: 503 }));
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await page.locator("[data-offline-badge]").click();
+  const discard = page.getByRole("button", { name: "Verwerfen", exact: true });
+  await expect(discard).toBeVisible();
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.getAll;
+    let reads = 0;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const request = original.apply(this, args);
+      if (++reads === 2) { // sendAll reads first, then refreshBadge.
+        IDBObjectStore.prototype.getAll = original;
+        this.transaction.abort();
+      }
+      return request;
+    };
+  });
+  await context.setOffline(false);
+  await expect(page.getByText("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.")).toBeVisible();
+  await expect(discard).toBeEnabled();
+  expect(await queue(page)).toHaveLength(1);
+});
+
+test("an aborted deletion after acknowledgement is reported and retries the same booking key", async ({ page, context }) => {
+  const keys: (string | null)[] = [];
+  await page.route("**/entries", route => {
+    keys.push(new URLSearchParams(route.request().postData() || "").get("idempotency_key"));
+    return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+  });
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await page.locator("[data-offline-badge]").click();
+  await expect(page.getByRole("button", { name: "Verwerfen", exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      IDBObjectStore.prototype.delete = original;
+      const request = original.call(this, key);
+      this.transaction.abort();
+      return request;
+    };
+  });
+  await context.setOffline(false);
+  await expect(page.getByText("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.")).toBeVisible();
+  expect(await queue(page)).toHaveLength(1);
+  expect(keys).toHaveLength(1);
+  expect(keys[0]).toBeTruthy();
+  await page.locator("[data-offline-flush]").click();
+  await expect.poll(() => queue(page)).toHaveLength(0);
+  expect(keys).toEqual([keys[0], keys[0]]);
 });
 
 test("a replay stored with different data is shown as saved, without a correction editor", async ({ page, context }) => {
@@ -414,7 +502,7 @@ test("403 without a CSRF cause needs attention after repeated attempts", async (
 
 test("other owners and unstamped legacy items remain quarantined", async ({ page, context }) => {
   let posts = 0;
-  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204 }); });
+  await page.route("**/entries", route => { posts++; return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } }); });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
   await expect.poll(async () => (await queue(page)).length).toBe(1);
@@ -448,24 +536,70 @@ test("other owners and unstamped legacy items remain quarantined", async ({ page
   expect((await queue(page)).map(item => item.id).sort()).toEqual(["foreign", "legacy"]);
 });
 
-for (const status of [401, 403, 500]) {
+for (const status of [200, 202, 204, 401, 403, 500]) {
   test(`transient ${status} stays queued and retries automatically`, async ({ page, context }) => {
-    let responseStatus = status;
+    let acknowledged = false;
     let posts = 0;
     await page.route("**/entries", route => {
       posts++;
-      return route.fulfill({ status: responseStatus });
+      if (acknowledged) return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+      return route.fulfill({ status, contentType: "text/html", body: status === 200 ? "<title>Wartung</title>" : "" });
     });
     await context.setOffline(true);
     await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
     await expect.poll(async () => (await queue(page)).length).toBe(1);
+    const original = (await queue(page))[0];
     await context.setOffline(false);
     await expect.poll(() => posts).toBe(1);
-    expect((await queue(page))[0].rejection).toBeUndefined();
-    responseStatus = 204;
+    const retained = (await queue(page))[0];
+    expect(retained?.id).toBe(original.id);
+    expect(retained.data).toEqual(original.data);
+    expect(retained.rejection).toBeUndefined();
+    acknowledged = true;
     await page.reload();
     await expect.poll(async () => (await queue(page)).length).toBe(0);
     expect(posts).toBe(2);
+  });
+}
+
+for (const action of ["read", "delete"] as const) {
+  test(`logout reports an aborted queue ${action} and keeps the booking`, async ({ page, context }) => {
+    let logouts = 0;
+    await page.route("**/logout", route => { logouts++; return route.fulfill({ contentType: "text/html", body: "Abgemeldet." }); });
+    await context.setOffline(true);
+    await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+    await expect.poll(async () => (await queue(page)).length).toBe(1);
+    await expect(page.locator("[data-offline-badge]")).toBeVisible();
+    await page.evaluate(action => {
+      const prototype = IDBObjectStore.prototype;
+      if (action === "delete") {
+        const original = prototype.delete;
+        prototype.delete = function (key) {
+          prototype.delete = original;
+          const result = original.call(this, key);
+          this.transaction.abort();
+          return result;
+        };
+      } else {
+        const original = prototype.getAll;
+        prototype.getAll = function (...args) {
+          prototype.getAll = original;
+          const result = original.apply(this, args);
+          this.transaction.abort();
+          return result;
+        };
+      }
+    }, action);
+    const warning = page.waitForEvent("dialog").then(async dialog => {
+      const message = dialog.message();
+      await dialog.dismiss();
+      return message;
+    });
+    await page.getByRole("button", { name: "Abmelden", exact: true }).click();
+    if (action === "delete") await page.getByRole("button", { name: "Sichern und löschen" }).click();
+    expect(await warning).toContain("Trotzdem abmelden?");
+    expect(logouts).toBe(0);
+    expect(await queue(page)).toHaveLength(1);
   });
 }
 

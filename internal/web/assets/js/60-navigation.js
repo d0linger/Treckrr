@@ -1,3 +1,7 @@
+	function modalOpen() {
+		return !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"])');
+	}
+
 	/** Wires Ctrl/Cmd+K search with local navigation, debounced /api/search results and keyboard selection. */
 	(function () {
 		var ov = null, input = null, list = null, items = [], sel = -1, timer = null, seq = 0, lastFocus = null;
@@ -117,7 +121,7 @@
 			btn.addEventListener("click", function () { if (ov) close(); else open(); });
 		});
 		document.addEventListener("keydown", function (e) {
-			if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); if (ov) close(); else open(); }
+			if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K") && (ov || !modalOpen())) { e.preventDefault(); if (ov) close(); else open(); }
 		});
 	})();
 
@@ -225,6 +229,23 @@
 	(function () {
 		var nav = { d: "/", n: "/neighbors", s: "/stats", m: "/mahnwesen", y: "/years", p: "/prices" };
 		var gPending = false, gTimer = null, helpLastFocus = null;
+		var setting = document.querySelector("[data-character-shortcuts]");
+		var prefKey = "treckrr-character-shortcuts", enabled = true;
+		function loadPreference() {
+			try { enabled = localStorage.getItem(prefKey) !== "off"; } catch (_) { /* Keep this page's setting. */ }
+			if (setting) setting.checked = enabled;
+		}
+		loadPreference();
+		window.addEventListener("storage", function (event) {
+			if (event.key === prefKey || event.key === null) loadPreference();
+		});
+		if (setting) {
+			setting.parentElement.hidden = false;
+			setting.addEventListener("change", function () {
+				enabled = setting.checked;
+				try { localStorage.setItem(prefKey, enabled ? "on" : "off"); } catch (_) { /* Still applies here. */ }
+			});
+		}
 		function typing(el) {
 			if (!el) return false;
 			var t = (el.tagName || "").toLowerCase();
@@ -278,7 +299,10 @@
 		/** Dispatches unmodified shortcuts outside editable fields, with a 1.2-second window for g-prefix navigation. */
 		document.addEventListener("keydown", function (e) {
 			if (e.key === "Escape" && document.getElementById("kbd-help")) { closeHelp(); return; }
-			if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+			if (!enabled || modalOpen() || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) {
+				gPending = false;
+				return;
+			}
 			if (gPending) {
 				gPending = false; clearTimeout(gTimer);
 				var url = nav[e.key];

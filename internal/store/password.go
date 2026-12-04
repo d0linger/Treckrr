@@ -110,7 +110,7 @@ func (s *Store) ResetPassword(ctx context.Context, userID int64, password string
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID); err != nil {
 		return err
 	}
-	passkeys, err := revokePasskeysTx(ctx, tx, userID)
+	passkeys, err := revokeRecoveryAccessTx(ctx, tx, userID)
 	if err != nil {
 		return err
 	}
@@ -121,9 +121,11 @@ func (s *Store) ResetPassword(ctx context.Context, userID int64, password string
 	return tx.Commit()
 }
 
-// revokePasskeysTx deletes every passkey of the user inside tx and returns how
-// many there were.
-func revokePasskeysTx(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+// revokeRecoveryAccessTx invalidates the account's non-password credentials during admin recovery.
+func revokeRecoveryAccessTx(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM calendar_feeds WHERE user_id=$1`, userID); err != nil {
+		return 0, fmt.Errorf("revoke calendar feed: %w", err)
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM webauthn_credentials WHERE user_id=$1`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("revoke passkeys: %w", err)

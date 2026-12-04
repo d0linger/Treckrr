@@ -18,6 +18,7 @@ import (
 	"github.com/d0linger/treckrr/internal/auth"
 	"github.com/d0linger/treckrr/internal/backup"
 	"github.com/d0linger/treckrr/internal/config"
+	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 	"github.com/d0linger/treckrr/internal/totp"
@@ -134,6 +135,9 @@ func (e *hardeningEnv) enableTOTP(userID int64) (secret, recovery string) {
 	}
 	plain, hashes, err := auth.GenerateRecoveryCodes(2)
 	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.SetTotp(e.t.Context(), userID, false, secret); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := e.st.ConfigureTwoFactor(e.t.Context(), store.TwoFactorChange{
@@ -464,6 +468,9 @@ func TestPendingTwoFactorTokenInvalidatedIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetTotp(ctx, uid, false, "JBSWY3DPEHPK3PXP"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ConfigureTwoFactor(ctx, store.TwoFactorChange{UserID: uid, Enabled: true, Secret: "JBSWY3DPEHPK3PXP", RecoveryHashes: hashes}); err != nil { // #nosec G101 -- public test seed, not a credential
 		t.Fatal(err)
 	}
@@ -559,5 +566,48 @@ func TestPasskeyCloneWarningRefusesLoginIntegration(t *testing.T) {
 	}
 	if warnings != 3 || stored != 11 {
 		t.Fatalf("clone warnings = %d, stored count = %d; want 3 and 11", warnings, stored)
+	}
+}
+
+func TestInvalidPasskeyChallengeAuditIsSampled(t *testing.T) {
+	e := newHardeningEnv(t)
+	before := loginMetric(t, metrics.LoginFailed)
+	for range 3 {
+		resp, _ := e.do(http.MethodPost, "/login/passkey/finish", "application/json", "{}", nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("missing passkey challenge returned %d", resp.StatusCode)
+		}
+	}
+	if delta := loginMetric(t, metrics.LoginFailed) - before; delta != 3 {
+		t.Fatalf("failed login count increased by %d, want 3", delta)
+	}
+	var rows int
+	if err := e.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_log WHERE entity='auth' AND action='login_passkey_failed'`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("passkey failure audit rows=%d, want 1: %v", rows, err)
+	}
+}
+
+func TestLoginAuditBoundsIdentifiersAndDenials(t *testing.T) {
+	e := newHardeningEnv(t)
+	seed := "test-login-csrf"
+	form := url.Values{"username": {strings.Repeat("x", maxUsernameLen+1)}, "password": {"invalid"}, csrfFieldName: {e.srv.signLoginCSRF(seed)}}
+	before := loginMetric(t, metrics.LoginBlocked)
+	for range loginMaxFails + 3 {
+		resp, _ := e.postForm("/login", form, nil, &http.Cookie{Name: loginCSRFCookie, Value: seed})
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+			t.Fatalf("invalid login returned %d %q", resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	if delta := loginMetric(t, metrics.LoginBlocked) - before; delta != 3 {
+		t.Fatalf("denial metric increased by %d, want 3", delta)
+	}
+	var failures, blocked, unbounded int
+	if err := e.pool.QueryRowContext(t.Context(), `SELECT count(*) FILTER (WHERE action='login_failed'),
+		count(*) FILTER (WHERE action='login_blocked'), count(*) FILTER (WHERE length(username)>100)
+		FROM audit_log WHERE entity='auth'`).Scan(&failures, &blocked, &unbounded); err != nil {
+		t.Fatal(err)
+	}
+	if failures != loginMaxFails || blocked != 1 || unbounded != 0 {
+		t.Fatalf("failed=%d blocked=%d unbounded=%d", failures, blocked, unbounded)
 	}
 }

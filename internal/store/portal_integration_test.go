@@ -22,6 +22,45 @@ import (
 
 var portalAll = store.PortalPermissions{Jobs: true, Contact: true, Usage: true}
 
+func TestPortalBookingConcurrentFulfillmentIntegration(t *testing.T) {
+	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+	ctx := t.Context()
+	share, err := st.CreatePortalShare(ctx, "portal-booking-race", neighborID, time.Now().Add(time.Hour), portalAll, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := st.CreatePortalRequest(ctx, share, neighborID, store.PortalRequest{Kind: store.PortalKindJob, YearID: &yearID, ItemLabel: "Synthetic work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, key := range []string{"test-portal-operator-1", "test-portal-operator-2"} {
+		go func() {
+			<-start
+			entry := &models.Entry{NeighborID: neighborID, BillingYearID: yearID, Date: day(2026, 9, 10),
+				TaskLabel: "Portal fulfillment race", Unit: "Pauschale", Quantity: dec("1"), UnitPrice: dec("25"), Cost: dec("25"),
+				IdempotencyKey: key, RequestFingerprint: "same-form"}
+			_, err := st.CreateBooking(ctx, store.BookingCommand{Entry: entry, PortalRequestID: request})
+			results <- err
+		}()
+	}
+	close(start)
+	winner, loser := <-results, <-results
+	if winner != nil {
+		winner, loser = loser, winner
+	}
+	if winner != nil || !errors.Is(loser, store.ErrPortalRequestState) {
+		t.Fatalf("competing bookings returned %v and %v", winner, loser)
+	}
+	var count, linked int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE e.id = r.entry_id)
+		FROM entries e JOIN neighbor_portal_requests r ON r.id=$1 WHERE e.neighbor_id=$2 AND e.task_label=$3`,
+		request, neighborID, "Portal fulfillment race").Scan(&count, &linked); err != nil || count != 1 || linked != 1 {
+		t.Fatalf("entries=%d linked=%d err=%v", count, linked, err)
+	}
+}
+
 // TestReadPortalAccountIntegration pins the figures of the portal overview:
 // the paid total, the year's balance and the open rest of every invoice
 // belong to one account state, payments settle the oldest invoice first, work
@@ -35,7 +74,7 @@ func TestReadPortalAccountIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, year := range years {
+		for _, year := range years.Years {
 			if year.YearID == f.yearID {
 				return year
 			}
@@ -44,17 +83,23 @@ func TestReadPortalAccountIntegration(t *testing.T) {
 		return store.PortalAccountYear{}
 	}
 	open := yearOf(f.neighborID)
+	if open.Pending != nil {
+		t.Fatal("invoiced work also appears as pending")
+	}
 	if !open.PaidAmount.IsZero() || !open.Remaining.Equal(dec("300")) || open.Paid || open.Credit ||
 		len(open.Invoices) != 2 || !open.Invoices[0].Remaining.Equal(dec("100")) || !open.Invoices[1].Remaining.Equal(dec("200")) {
 		t.Fatalf("unpaid account = %+v", open)
 	}
 
-	addMultiAllocationWork(t, f.store, f.yearID, f.neighborID, "50")
+	pendingID := addMultiAllocationWork(t, f.store, f.yearID, f.neighborID, "50")
 	if err := f.store.AddPayment(t.Context(), f.yearID, f.neighborID, dec("150"), day(2026, 9, 11), "", "bank"); err != nil {
 		t.Fatal(err)
 	}
 	before := invoiceSourceState(t, f.pool)
 	part := yearOf(f.neighborID)
+	if part.Pending == nil || !part.Pending.Gross.Equal(dec("50")) {
+		t.Fatalf("uninvoiced work absent from account snapshot: %+v", part.Pending)
+	}
 	if !part.PaidAmount.Equal(dec("150")) || !part.Remaining.Equal(dec("200")) || part.Paid || part.Credit {
 		t.Fatalf("partly paid year: paid=%s remaining=%s paid flag=%v credit=%v", part.PaidAmount, part.Remaining, part.Paid, part.Credit)
 	}
@@ -78,8 +123,47 @@ func TestReadPortalAccountIntegration(t *testing.T) {
 		t.Fatalf("overpaid account = %+v", credit)
 	}
 
-	if years, err := f.store.ReadPortalAccount(t.Context(), -1); err != nil || len(years) != 0 {
+	if years, err := f.store.ReadPortalAccount(t.Context(), -1); err != nil || len(years.Years) != 0 {
 		t.Fatalf("account of an unknown neighbor = %+v, %v", years, err)
+	}
+
+	// Hold the work edit while the reader takes its snapshot. The old balance
+	// and old pending work must be returned together after the edit commits.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	edit, err := f.pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = edit.Rollback() }()
+	var pid int
+	if err := edit.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.ExecContext(ctx, `LOCK TABLE entries IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.ExecContext(ctx, `UPDATE entries SET cost=60 WHERE id=$1`, pendingID); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot store.PortalAccount
+	read := make(chan error, 1)
+	go func() {
+		var readErr error
+		snapshot, readErr = f.store.ReadPortalAccount(ctx, f.neighborID)
+		read <- readErr
+	}()
+	waitForDatabaseBlock(t, ctx, f.pool, pid)
+	if err := edit.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; err != nil || len(snapshot.Years) != 1 || snapshot.Years[0].Pending == nil ||
+		!snapshot.Years[0].Pending.Gross.Equal(dec("50")) || !snapshot.Years[0].Remaining.Equal(dec("-50")) {
+		t.Fatalf("mixed portal snapshot: %+v err=%v", snapshot, err)
+	}
+	updated := yearOf(f.neighborID)
+	if updated.Pending == nil || !updated.Pending.Gross.Equal(dec("60")) || !updated.Remaining.Equal(dec("-40")) {
+		t.Fatalf("later portal snapshot missed edit: %+v", updated)
 	}
 }
 

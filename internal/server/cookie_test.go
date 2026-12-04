@@ -243,6 +243,31 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestHSTSOwner(t *testing.T) {
+	const header = "Strict-Transport-Security"
+	for _, owner := range []string{"app", "proxy"} {
+		t.Run(owner, func(t *testing.T) {
+			s := testServer()
+			s.cfg.ProxySetsHSTS = owner == "proxy"
+			w := httptest.NewRecorder()
+			want := "max-age=31536000; includeSubDomains"
+			if owner == "proxy" {
+				want = "max-age=63072000"
+			}
+			s.securityHeaders(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://example.test/login", nil))
+			if owner == "proxy" {
+				w.Header().Add(header, want) // the TLS terminator decorates the upstream response
+			}
+			if got := w.Header().Values(header); len(got) != 1 || got[0] != want {
+				t.Fatalf("HSTS fields = %q, want just %q", got, want)
+			}
+			if !strings.Contains(w.Header().Get("Content-Security-Policy"), "upgrade-insecure-requests") {
+				t.Error("HTTPS response lost its secure CSP")
+			}
+		})
+	}
+}
+
 // TestAuthMiddlewareNoStore ensures both authenticated-area middlewares mark
 // responses non-cacheable. The header is set as the first statement of each
 // wrapper — before the auth check — so an unauthenticated request through

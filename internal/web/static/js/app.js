@@ -659,11 +659,8 @@
 	// IndexedDB (written by sw.js). They are moved into the form's file input
 	// and uploaded through the normal booking photo route, CSRF included.
 	//
-	// The store is origin-wide, not per account, and the service worker cannot
-	// tell who is signed in. So the first account to open the picker shortly
-	// after the share claims it; any other account — or anyone opening an old,
-	// unclaimed share — sees neither previews nor an upload form, only discard.
-	var SHARE_CLAIM_WINDOW = 10 * 60 * 1000;
+	// Only the writer identified at share intake can preview the parked files.
+	// Legacy shares without an owner must be discarded and shared again.
 	document.querySelectorAll("[data-share-target]").forEach(function (root) {
 		var form = root.querySelector("[data-share-form]");
 		if (!form || !("indexedDB" in window) || typeof DataTransfer !== "function") return;
@@ -673,6 +670,7 @@
 		var userMeta = document.querySelector('meta[name="user-id"]'), me = userMeta && userMeta.content ? userMeta.content : "";
 		var parkedAt = null, parkedID = null, uploading = false;
 		var shareErrors = {
+			"too-large": "Die Fotos sind zusammen zu groß. Bitte in Gruppen von höchstens 11 MiB teilen und jede Gruppe zuerst anhängen.",
 			empty: "Es wurden keine Fotos übernommen. Bitte Fotos in der Galerie auswählen und erneut teilen.",
 			"too-many": "Die neuen Fotos wurden nicht übernommen. Bitte höchstens 10 Fotos auf einmal teilen. Bereits wartende Fotos bleiben erhalten.",
 			unsupported: "Die neuen Dateien wurden nicht übernommen. Bitte nur JPEG-, PNG- oder GIF-Fotos teilen. Bereits wartende Fotos bleiben erhalten.",
@@ -716,17 +714,8 @@
 				return req;
 			});
 		}
-		withStore("readwrite", function (store) {
-			var req = store.get("shared");
-			req.onsuccess = function () {
-				var record = req.result;
-				if (me && record && !record.user && Array.isArray(record.files) && record.files.length &&
-					Date.now() - record.at >= 0 && Date.now() - record.at <= SHARE_CLAIM_WINDOW) {
-					record.user = me;
-					store.put(record, "shared");
-				}
-			};
-			return req;
+		withStore("readonly", function (store) {
+			return store.get("shared");
 		}).then(function (record) {
 			var files = record && Array.isArray(record.files) ? record.files : [];
 			if (!files.length) return;
@@ -735,6 +724,17 @@
 			if (!me || record.user !== me) {
 				if (foreign) foreign.hidden = false;
 				empty.hidden = true;
+				return;
+			}
+			// Earlier workers parked batches above the attachment request limit.
+			// Keep discard available without decoding previews or offering a doomed upload.
+			if (files.reduce(function (sum, file) { return sum + file.blob.size; }, 0) > 11 * 1024 * 1024) {
+				empty.hidden = true;
+				form.hidden = false;
+				var targets = form.querySelector("fieldset");
+				if (targets) targets.hidden = true;
+				form.querySelector('button[type="submit"]').disabled = true;
+				status.textContent = shareErrors["too-large"] + " Diese wartende Gruppe bitte zuerst verwerfen.";
 				return;
 			}
 			var list = new DataTransfer();
@@ -1756,6 +1756,10 @@
 		});
 	})();
 
+	function modalOpen() {
+		return !!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"])');
+	}
+
 	/** Wires Ctrl/Cmd+K search with local navigation, debounced /api/search results and keyboard selection. */
 	(function () {
 		var ov = null, input = null, list = null, items = [], sel = -1, timer = null, seq = 0, lastFocus = null;
@@ -1875,7 +1879,7 @@
 			btn.addEventListener("click", function () { if (ov) close(); else open(); });
 		});
 		document.addEventListener("keydown", function (e) {
-			if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); if (ov) close(); else open(); }
+			if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K") && (ov || !modalOpen())) { e.preventDefault(); if (ov) close(); else open(); }
 		});
 	})();
 
@@ -1983,6 +1987,23 @@
 	(function () {
 		var nav = { d: "/", n: "/neighbors", s: "/stats", m: "/mahnwesen", y: "/years", p: "/prices" };
 		var gPending = false, gTimer = null, helpLastFocus = null;
+		var setting = document.querySelector("[data-character-shortcuts]");
+		var prefKey = "treckrr-character-shortcuts", enabled = true;
+		function loadPreference() {
+			try { enabled = localStorage.getItem(prefKey) !== "off"; } catch (_) { /* Keep this page's setting. */ }
+			if (setting) setting.checked = enabled;
+		}
+		loadPreference();
+		window.addEventListener("storage", function (event) {
+			if (event.key === prefKey || event.key === null) loadPreference();
+		});
+		if (setting) {
+			setting.parentElement.hidden = false;
+			setting.addEventListener("change", function () {
+				enabled = setting.checked;
+				try { localStorage.setItem(prefKey, enabled ? "on" : "off"); } catch (_) { /* Still applies here. */ }
+			});
+		}
 		function typing(el) {
 			if (!el) return false;
 			var t = (el.tagName || "").toLowerCase();
@@ -2036,7 +2057,10 @@
 		/** Dispatches unmodified shortcuts outside editable fields, with a 1.2-second window for g-prefix navigation. */
 		document.addEventListener("keydown", function (e) {
 			if (e.key === "Escape" && document.getElementById("kbd-help")) { closeHelp(); return; }
-			if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+			if (!enabled || modalOpen() || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) {
+				gPending = false;
+				return;
+			}
 			if (gPending) {
 				gPending = false; clearTimeout(gTimer);
 				var url = nav[e.key];

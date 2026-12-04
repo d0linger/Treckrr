@@ -288,7 +288,7 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	// A request from the neighbor's portal pre-fills the same form; saving it
 	// is still the operator's own booking.
-	portalRequest := s.portalBookingPrefill(r, &view, bookingValues)
+	portalRequest := s.portalBookingPrefill(r, &view, year.ID, bookingValues)
 	view.BookingValues = bookingValues
 	view.BookingLocked = year.Completed()
 	view.BookingAction = "/entries"
@@ -608,7 +608,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 	neighborID := formInt64(r, "neighbor_id")
 	yearID := formInt64(r, "year_id")
 	// An offline replay (offline.js) sets this header and wants a machine-readable
-	// status, not a redirect: 2xx = stored, 422 = needs operator attention and
+	// status and marker: acknowledged 204 = stored, 422 = needs operator attention and
 	// stays recoverable in the queue (and 401 from auth = retry after login).
 	// This lets the queue distinguish "won't self-heal" from "retry later" instead
 	// of treating every redirect as success and silently discarding the booking.
@@ -797,7 +797,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if replay {
-		w.WriteHeader(http.StatusNoContent)
+		acknowledgeOfflineReplay(w)
 		return
 	}
 	switch {
@@ -1927,7 +1927,7 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 	// duplicates if the operator retries the retained batch with its original keys.
 	if replay {
 		if invalid == 0 {
-			w.WriteHeader(http.StatusNoContent)
+			acknowledgeOfflineReplay(w)
 			return
 		}
 		rejectRows(fmt.Sprintf("%d Buchung(en) + %d Mannstunden gespeichert, %d Zeile(n) ungültig (Gespann und Stunden erforderlich; eine gewählte Person braucht einen Stundensatz). %s",

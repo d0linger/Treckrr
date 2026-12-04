@@ -1188,16 +1188,59 @@ func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) 
 		return err
 	}
 	defer removeList()
-	// --single-transaction wraps the whole clean+recreate+load in one transaction
-	// (implies --exit-on-error): on any failure it rolls back, so a timeout or tool
-	// error can no longer leave a partially restored database (T-05).
-	cmd := exec.CommandContext(ctx, "pg_restore", // #nosec G204
-		"--clean", "--if-exists", "--no-owner", "--single-transaction", "--use-list="+listFile, "--dbname="+dbURL, tmp)
-	cmd.Env = env
-	var errBuf bytes.Buffer
-	cmd.Stderr = &limitedWriter{w: &errBuf, remaining: 1 << 20}
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("pg_restore: %w: %s", err, strings.TrimSpace(errBuf.String()))
+	// Link rows carry feedback foreign keys, so their identities must survive
+	// restore while their credentials expire in the very same commit.
+	restore := exec.CommandContext(ctx, "pg_restore", "--clean", "--if-exists", "--no-owner", // #nosec G204 -- private temporary files
+		"--file=-", "--use-list="+listFile, tmp)
+	target := exec.CommandContext(ctx, "psql", "-X", "--no-password", "--set=ON_ERROR_STOP=on", // #nosec G204 -- deployment database, credential in PGPASSWORD
+		"--dbname="+dbURL, "--file=-")
+	target.Env = env
+	var restoreErr, targetErr bytes.Buffer
+	restore.Stderr = &limitedWriter{w: &restoreErr, remaining: 1 << 20}
+	target.Stderr = &limitedWriter{w: &targetErr, remaining: 1 << 20}
+	input, err := target.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := target.Start(); err != nil {
+		_ = input.Close()
+		return fmt.Errorf("start psql: %w", err)
+	}
+	restore.Stdout = input
+	_, err = io.WriteString(input, "BEGIN;\n")
+	if err == nil {
+		err = restore.Run()
+	}
+	if err == nil {
+		// Old archives may predate these link types. The token hashes are
+		// replaced as well as expired so a clock correction cannot revive one.
+		_, err = io.WriteString(input, `
+DO $$ BEGIN
+ IF to_regclass('public.calendar_feeds') IS NOT NULL THEN
+  DELETE FROM public.calendar_feeds;
+ END IF;
+ IF to_regclass('public.beleg_shares') IS NOT NULL THEN
+  UPDATE public.beleg_shares SET token_hash='revoked:' || id, expires_at=LEAST(expires_at, now());
+ END IF;
+ IF to_regclass('public.statement_shares') IS NOT NULL THEN
+  UPDATE public.statement_shares SET token_hash='revoked:' || id, expires_at=LEAST(expires_at, now());
+ END IF;
+ IF to_regclass('public.neighbor_portal_shares') IS NOT NULL THEN
+  UPDATE public.neighbor_portal_shares SET token_hash='revoked:' || id, expires_at=LEAST(expires_at, now());
+ END IF;
+END $$;
+COMMIT;
+`)
+	}
+	// EOF without COMMIT rolls back even if the archive producer failed after
+	// emitting a syntactically complete prefix.
+	_ = input.Close()
+	targetRunErr := target.Wait()
+	if targetRunErr != nil {
+		return fmt.Errorf("restore SQL: %w: %s", targetRunErr, strings.TrimSpace(targetErr.String()))
+	}
+	if err != nil {
+		return fmt.Errorf("pg_restore: %w: %s", err, strings.TrimSpace(restoreErr.String()))
 	}
 	return nil
 }
@@ -1257,39 +1300,26 @@ func (s *Service) Restore(ctx context.Context, encFile, targetURL string) error 
 	return s.RestoreRaw(ctx, raw, targetURL)
 }
 
-// TestReport summarizes a test-restore.
-type TestReport struct {
-	Objects       int
-	SchemaVersion string
-}
-
-// TestRestore validates a backup file without touching the live DB. CLI use.
-func (s *Service) TestRestore(ctx context.Context, encFile string) (TestReport, error) {
-	var rep TestReport
+// TestRestore validates the archive and returns the number of objects in it.
+func (s *Service) TestRestore(ctx context.Context, encFile string) (int, error) {
 	ctx, release, err := s.AcquireWork(ctx)
 	if err != nil {
-		return rep, err
+		return 0, err
 	}
 	defer release()
 	if !s.Enabled() {
-		return rep, ErrDisabled
+		return 0, ErrDisabled
 	}
 	// encFile is an operator-supplied path from the restore CLI, not user input.
 	enc, err := s.readFile(encFile)
 	if err != nil {
-		return rep, err
+		return 0, err
 	}
 	raw, err := decrypt(enc, s.secret)
 	if err != nil {
-		return rep, err
+		return 0, err
 	}
-	n, err := s.ValidateArchive(ctx, raw)
-	if err != nil {
-		return rep, err
-	}
-	rep.Objects = n
-	rep.SchemaVersion = s.SchemaVersion(ctx)
-	return rep, nil
+	return s.ValidateArchive(ctx, raw)
 }
 
 // List returns the stored encrypted dumps, newest first.

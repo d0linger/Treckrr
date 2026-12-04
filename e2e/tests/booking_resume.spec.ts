@@ -20,6 +20,57 @@ async function fillQuantity(page: Page, description: string) {
   return form;
 }
 
+test.describe("portal draft scope", () => {
+  test.use({ serviceWorkers: "block" });
+  test("ordinary bookings and two portal requests keep independent drafts, including an older bound draft", async ({ page }) => {
+    await login(page);
+    // Keep this a browser-only draft test. The server integration suite exercises
+    // real portal request prefill, fulfillment, and replay with financial records.
+    await page.route("**/neighbors/1?**", async route => {
+      const request = new URL(route.request().url()).searchParams.get("fixture-request");
+      const response = await route.fetch();
+      const html = await response.text();
+      const input = request ? '<input type="hidden" name="portal_request" value="' + request + '">' : "";
+      await route.fulfill({ response, body: html.replace(/<form\b[^>]*\bdata-unified-booking\b[^>]*>/, tag => tag + input) });
+    });
+    const form = page.locator("[data-unified-booking]");
+    const offer = form.locator("[data-booking-draft-offer]");
+    const booking = "/neighbors/1?year=1&view=booking";
+    await fillQuantity(page, "Gewöhnlicher Entwurf");
+    const user = await page.locator('meta[name="user-id"]').getAttribute("content");
+    const scope = user + ":1:1";
+    await expect.poll(() => page.evaluate(scope => {
+      const draft = JSON.parse(localStorage.getItem("treckrr:booking-draft:v2:" + scope) || "null");
+      return draft?.fields.find((field: { name: string }) => field.name === "task_label")?.value;
+    }, scope)).toBe("Gewöhnlicher Entwurf");
+    await page.evaluate(scope => {
+      const ordinary = JSON.parse(localStorage.getItem("treckrr:booking-draft:v2:" + scope)!);
+      ordinary.fields.find((f: {name: string}) => f.name === "task_label").value = "Alter Entwurf A";
+      ordinary.fields.push({ name: "portal_request", value: "101" });
+      localStorage.setItem("treckrr:booking-draft:v1:" + scope, JSON.stringify(ordinary));
+    }, scope);
+    await page.goto(booking + "&fixture-request=102");
+    await expect(form.locator('[name="portal_request"]')).toHaveValue("102");
+    await expect(offer).toBeHidden();
+    await fillQuantity(page, "Anfrage B");
+    await page.goto(booking + "&fixture-request=101");
+    await offer.getByRole("button", { name: "Entwurf fortsetzen" }).click();
+    await expect(form.locator('[name="task_label"]')).toHaveValue("Alter Entwurf A");
+    await expect(form.locator('[name="portal_request"]')).toHaveValue("101");
+    await page.goto(booking);
+    await offer.getByRole("button", { name: "Entwurf fortsetzen" }).click();
+    await expect(form.locator('[name="task_label"]')).toHaveValue("Gewöhnlicher Entwurf");
+    await page.goto(booking + "&fixture-request=102");
+    await offer.getByRole("button", { name: "Entwurf fortsetzen" }).click();
+    await expect(form.locator('[name="task_label"]')).toHaveValue("Anfrage B");
+    await expect(form.locator('[name="portal_request"]')).toHaveValue("102");
+    expect(await page.evaluate(scope => {
+      const draft = JSON.parse(localStorage.getItem("treckrr:booking-draft:v2:" + scope + ":portal:102")!);
+      return draft.fields.some((f: {name: string}) => f.name === "portal_request");
+    }, scope)).toBe(false);
+  });
+});
+
 for (const version of [undefined, "2"]) {
   test(`pre-upgrade flat-rate draft ${version || "without version"} remains a visible account posting`, async ({ page }) => {
     await login(page);
@@ -29,7 +80,7 @@ for (const version of [undefined, "2"]) {
     const task = `Synthetic legacy material draft ${version || "missing version"}`;
     await form.locator('[name="task_label"]').fill(task);
     const user = await page.locator('meta[name="user-id"]').getAttribute("content");
-    const key = `treckrr:booking-draft:v1:${user}:1:1`;
+    const key = `treckrr:booking-draft:v2:${user}:1:1`;
     await expect.poll(() => page.evaluate(key => {
       const draft = JSON.parse(localStorage.getItem(key) || "null");
       return draft?.fields?.find(field => field.name === "task_label")?.value;
@@ -67,7 +118,7 @@ for (const kind of ["equipment", "quantity"]) {
     const user = await page.locator('meta[name="user-id"]').getAttribute("content");
     await expect(form.locator('[name="booking_kind"]')).toHaveValue("equipment");
     await expect(form.locator('[name="task_label"]')).not.toHaveValue("Fremder alter Standard");
-    expect(await page.evaluate((key) => localStorage.getItem(key), `treckrr:booking-draft:v1:${user}:1:1`)).toBeNull();
+    expect(await page.evaluate((key) => localStorage.getItem(key), `treckrr:booking-draft:v2:${user}:1:1`)).toBeNull();
     await expect(page.locator("[data-booking-draft-status]")).not.toContainText("Ungespeicherter Entwurf");
     await form.locator('[name="booking_kind"]').selectOption("quantity");
     await form.locator('[name="task_label"]').fill("Neuer benutzerbezogener Standard");
@@ -86,7 +137,7 @@ test("unsaved booking draft is offered explicitly, restored and discarded withou
   await form.locator('[name="note"]').fill("Nur lokal, kein Buchungsauftrag");
   await expect(page.locator("[data-booking-draft-status]")).toContainText("Noch keine Buchung");
   const user = await page.locator('meta[name="user-id"]').getAttribute("content");
-  const key = `treckrr:booking-draft:v1:${user}:1:1`;
+  const key = `treckrr:booking-draft:v2:${user}:1:1`;
   const saved = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "null"), key);
   expect(saved.version).toBe(1);
   expect(saved.formVersion).toBe("3");
@@ -106,7 +157,7 @@ test("unsaved booking draft is offered explicitly, restored and discarded withou
   expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBeNull();
 
   // A draft for another user must not become an offer for the current account.
-  await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), { key: "treckrr:booking-draft:v1:999999:1:1", saved });
+  await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), { key: "treckrr:booking-draft:v2:999999:1:1", saved });
   await page.reload();
   await expect(page.locator("[data-booking-draft-offer]")).toBeHidden();
   expect(posted).toBe(0);
@@ -116,7 +167,7 @@ test("another tab's newer draft is retained during edits and confirmed-save clea
   await login(page);
   const form = await fillQuantity(page, "Entwurf dieses Tabs");
   const user = await page.locator('meta[name="user-id"]').getAttribute("content");
-  const key = `treckrr:booking-draft:v1:${user}:1:1`;
+  const key = `treckrr:booking-draft:v2:${user}:1:1`;
   const other = await page.evaluate((key) => {
     const draft = JSON.parse(localStorage.getItem(key) || "null");
     const label = draft.fields.find((field) => field.name === "task_label");
@@ -185,7 +236,7 @@ test(`save and next confirms ${direction}, retains context and clears booked amo
   await expect(form.locator('[name="quantity"]')).toHaveValue("");
   await expect(form.locator('[name="unit_price"]')).toHaveValue("");
   await expect(form.locator('[name="note"]')).toHaveValue("");
-  expect(await page.evaluate((key) => localStorage.getItem(key), `treckrr:booking-draft:v1:${user}:${yearID}:1`)).toBeNull();
+  expect(await page.evaluate((key) => localStorage.getItem(key), `treckrr:booking-draft:v2:${user}:${yearID}:1`)).toBeNull();
   await expect(page.locator("[data-booking-draft-status]")).not.toContainText("Ungespeicherter Entwurf");
   await page.goto(`/neighbors/1?year=${yearID}&view=bookings`);
   await expect(page.getByText("E2E Speichern und nächste Buchung").first()).toBeVisible();
@@ -211,7 +262,7 @@ test(`native ${next ? "save and next" : "booking"} without IndexedDB neither cre
   expect((await page.request.post("/years/add-neighbor", { form: { csrf_token: csrf, year_id: yearID, neighbor_id: "1" } })).ok()).toBeTruthy();
   await page.goto(`/neighbors/1?year=${yearID}&view=booking`);
   const user = await page.locator('meta[name="user-id"]').getAttribute("content");
-  const key = `treckrr:booking-draft:v1:${user}:${yearID}:1`;
+  const key = `treckrr:booking-draft:v2:${user}:${yearID}:1`;
   const form = await fillQuantity(page, "Native Eingabe ohne Entwurf");
   await form.locator('[name="entry_date"]').fill(`${year}-05-03`);
   expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBeNull();

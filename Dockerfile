@@ -29,7 +29,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 
-COPY . .
+COPY cmd ./cmd
+COPY internal ./internal
 
 # Build a static binary. CGO is off so the resulting binary is self-contained.
 # TRECKRR_VERSION names the release (the publish workflow passes the git tag);
@@ -64,7 +65,7 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 # every published image resolves packages afresh while the Go module and build
 # layers above stay cached. Local builds leave it at the default and keep full
 # caching.
-ARG APK_REFRESH=static
+ARG APK_REFRESH=2026-12-02
 RUN apk upgrade --no-cache \
 	&& apk add --no-cache ca-certificates tzdata wget postgresql18-client \
 	&& adduser -D -u 10001 treckrr
@@ -90,6 +91,6 @@ USER treckrr
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
-	CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+	CMD wget -qO- "http://127.0.0.1:${APP_PORT:-8080}/healthz" || exit 1
 
 ENTRYPOINT ["/app/treckrr"]

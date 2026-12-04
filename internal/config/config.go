@@ -40,6 +40,8 @@ type Config struct {
 	EncryptionSecret string
 	CookieSecure     bool
 	TrustProxy       bool
+	// ProxySetsHSTS delegates the HTTPS response header to the TLS terminator.
+	ProxySetsHSTS bool
 	// AllowInsecureHTTP is an explicit development-only opt-in for cookies that
 	// must round-trip over plain HTTP. Production defaults fail closed to Secure.
 	AllowInsecureHTTP bool
@@ -149,6 +151,7 @@ func Load() (*Config, error) {
 		SessionSecret:       os.Getenv("SESSION_SECRET"),
 		CookieSecure:        strings.EqualFold(getenv("COOKIE_SECURE", "true"), "true"),
 		TrustProxy:          strings.EqualFold(getenv("TRUST_PROXY", "false"), "true"),
+		ProxySetsHSTS:       strings.EqualFold(os.Getenv("PROXY_SETS_HSTS"), "true"),
 		AllowInsecureHTTP:   strings.EqualFold(getenv("ALLOW_INSECURE_HTTP", "false"), "true"),
 		AdminUsername:       getenv("ADMIN_USERNAME", "admin"),
 		AdminPassword:       os.Getenv("ADMIN_PASSWORD"),

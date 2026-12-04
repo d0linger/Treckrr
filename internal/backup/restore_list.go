@@ -24,7 +24,7 @@ func excludeRestoredSessions(toc []byte) []byte {
 		fields := strings.Fields(line)
 		// <id>; <catalog oid> <object oid> TABLE DATA public <table> <owner>
 		if len(fields) >= 7 && fields[3] == "TABLE" && fields[4] == "DATA" && fields[5] == "public" &&
-			(fields[6] == "sessions" || fields[6] == "webauthn_ceremonies") {
+			(fields[6] == "sessions" || fields[6] == "webauthn_ceremonies" || fields[6] == "calendar_feeds") {
 			lines[i] = "; " + line
 		}
 	}

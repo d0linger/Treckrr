@@ -26,6 +26,8 @@ var (
 	ErrImportedPaymentImmutable = errors.New("imported payments are immutable")
 	// ErrImportAlreadyReversed makes a repeated correction a harmless refusal.
 	ErrImportAlreadyReversed = errors.New("imported payment already reversed")
+	// ErrImportBatchClosed means that the import journal already has its terminal outcome.
+	ErrImportBatchClosed = errors.New("payment import batch already closed")
 )
 
 // PaymentImportRowInput is the immutable parsed and matched state captured
@@ -113,6 +115,10 @@ func (s *Store) CreatePaymentImportBatch(ctx context.Context, userID int64, sour
 		return 0, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	erased, err := lockImportNeighbors(ctx, tx, rows)
+	if err != nil {
+		return 0, nil, err
+	}
 	var batchID int64
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO payment_import_batches (source_sha256, uploaded_by, total_rows)
@@ -121,6 +127,9 @@ func (s *Store) CreatePaymentImportBatch(ctx context.Context, userID int64, sour
 	}
 	ids := make([]int64, 0, len(rows))
 	for _, row := range rows {
+		if erased[row.NeighborID] {
+			row.Reference, row.PayerName, row.PayerIBAN = "", "", ""
+		}
 		var date any
 		if !row.TransactionDate.IsZero() {
 			date = row.TransactionDate
@@ -146,10 +155,71 @@ func (s *Store) CreatePaymentImportBatch(ctx context.Context, userID int64, sour
 	return batchID, ids, tx.Commit()
 }
 
+// Lock before inserting any personal details, in the same order across imports.
+// If erasure wins first we redact; if it wins second it scrubs our committed rows.
+func lockImportNeighbors(ctx context.Context, tx *sql.Tx, rows []PaymentImportRowInput) (map[int64]bool, error) {
+	var ids []int64
+	for _, row := range rows {
+		if row.NeighborID > 0 {
+			ids = append(ids, row.NeighborID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	neighbors, err := tx.QueryContext(ctx, `SELECT id, anonymized FROM neighbors
+		WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer neighbors.Close()
+	erased := make(map[int64]bool)
+	for neighbors.Next() {
+		var id int64
+		var anonymized bool
+		if err := neighbors.Scan(&id, &anonymized); err != nil {
+			return nil, err
+		}
+		erased[id] = anonymized
+	}
+	return erased, neighbors.Err()
+}
+
+// A row writer and the abandoned-batch reconciler serialize on the batch.
+func touchImportBatch(ctx context.Context, tx *sql.Tx, rowID int64) error {
+	result, err := tx.ExecContext(ctx, `UPDATE payment_import_batches SET last_progress_at=now()
+		WHERE id=(SELECT batch_id FROM payment_import_rows WHERE id=$1) AND status='processing'`, rowID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n > 0 {
+		return err
+	}
+	var closed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM payment_import_rows r JOIN payment_import_batches b ON b.id=r.batch_id
+		WHERE r.id=$1 AND b.status IN ('completed','failed'))`, rowID).Scan(&closed); err != nil {
+		return err
+	}
+	if closed {
+		return ErrImportBatchClosed
+	}
+	return ErrNotFound
+}
+
 // MarkPaymentImportRowSkipped stores a business refusal without losing the
 // parsed row. Only a still-pending row can transition to skipped.
 func (s *Store) MarkPaymentImportRowSkipped(ctx context.Context, rowID int64, reason string) error {
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := touchImportBatch(ctx, tx, rowID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE payment_import_rows SET status='skipped', reason=$2
 		 WHERE id=$1 AND status='pending'`, rowID, reason)
 	if err != nil {
@@ -160,20 +230,21 @@ func (s *Store) MarkPaymentImportRowSkipped(ctx context.Context, rowID int64, re
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func refreshPaymentImportBatchTx(ctx context.Context, tx *sql.Tx, batchID int64, status string) error {
-	_, err := tx.ExecContext(ctx, `
-		UPDATE payment_import_batches b SET
-		       status=$2,
-		       booked_rows=(SELECT count(*) FROM payment_import_rows r WHERE r.batch_id=b.id AND r.status='booked'),
-		       skipped_rows=(SELECT count(*) FROM payment_import_rows r WHERE r.batch_id=b.id AND r.status='skipped'),
-		       duplicate_rows=(SELECT count(*) FROM payment_import_rows r WHERE r.batch_id=b.id AND r.status='duplicate'),
-		       unmatched_rows=(SELECT count(*) FROM payment_import_rows r WHERE r.batch_id=b.id AND r.status='unmatched'),
-		       reversed_rows=(SELECT count(*) FROM payment_import_rows r WHERE r.batch_id=b.id AND r.status='reversed'),
-		       finished_at=CASE WHEN $2='processing' THEN NULL ELSE now() END
-		 WHERE b.id=$1`, batchID, status)
+	if status == "failed" {
+		if _, err := tx.ExecContext(ctx, `UPDATE payment_import_rows
+			SET status='skipped', reason='Import unterbrochen; bitte erneut importieren'
+			WHERE batch_id=$1 AND status='pending'`, batchID); err != nil {
+			return err
+		}
+	}
+	if err := refreshPaymentImportBatchCountersTx(ctx, tx, batchID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE payment_import_batches SET status=$2, finished_at=now() WHERE id=$1`, batchID, status)
 	return err
 }
 
@@ -201,10 +272,59 @@ func (s *Store) FinishPaymentImportBatch(ctx context.Context, batchID int64, fai
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var current string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM payment_import_batches WHERE id=$1 FOR UPDATE`, batchID).Scan(&current); err != nil {
+		return err
+	}
+	if current == status {
+		return nil
+	}
+	if current != "processing" {
+		return fmt.Errorf("payment import batch %d is %s: %w", batchID, current, ErrImportBatchClosed)
+	}
 	if err := refreshPaymentImportBatchTx(ctx, tx, batchID, status); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// RecoverStalePaymentImports closes interrupted runs from their durable row outcomes.
+// Active imports refresh last_progress_at on every committed row.
+func (s *Store) RecoverStalePaymentImports(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM payment_import_batches
+		WHERE status='processing' AND COALESCE(last_progress_at, created_at) < now() - interval '1 hour'
+		ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		return err
+	}
+	ids, err := collectImportBatchIDs(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := refreshPaymentImportBatchTx(ctx, tx, id, "failed"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func collectImportBatchIDs(rows *sql.Rows) ([]int64, error) {
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 const paymentImportBatchCols = `
@@ -308,6 +428,10 @@ func (s *Store) ReverseImportedPayment(ctx context.Context, rowID int64) (int64,
 	}
 	if !ok {
 		return 0, 0, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM payment_import_batches
+		WHERE id=(SELECT batch_id FROM payment_import_rows WHERE id=$1) FOR UPDATE`, rowID); err != nil {
+		return 0, 0, err
 	}
 	var batchID, paymentID int64
 	var rowNo int

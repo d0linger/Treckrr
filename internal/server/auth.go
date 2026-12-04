@@ -111,14 +111,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !allowed {
-		metrics.Inc(metrics.LoginBlocked)
-		s.auditLogin(r, username, "login_blocked", "zu viele Fehlversuche")
+		s.auditLoginDenial(r, username, "login_blocked", "zu viele Fehlversuche")
 		s.setFlash(w, r, "error", "Zu viele Fehlversuche. Bitte in einigen Minuten erneut versuchen.")
 		redirect(w, r, "/login")
 		return
 	}
 
-	user, err := s.store.AuthenticateUser(r.Context(), username, password)
+	user, proof, err := s.store.VerifyLoginPassword(r.Context(), username, password)
 	if errors.Is(err, store.ErrNotFound) {
 		metrics.Inc(metrics.LoginFailed)
 		s.auditLogin(r, username, "login_failed", "falsche Zugangsdaten")
@@ -146,9 +145,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if s.sensitiveBlocked(w, r, user.ID, "/login") {
 			return
 		}
-		binding, err := s.store.PendingTwoFactorBinding(r.Context(), user.ID)
+		binding, currentProof, err := s.store.PendingLoginState(r.Context(), user.ID)
 		if err != nil {
 			s.serverError(w, r.URL.Path, err)
+			return
+		}
+		if currentProof != proof {
+			s.expiredLogin(w, r)
 			return
 		}
 		s.setCookie(w, r, &http.Cookie{
@@ -172,7 +175,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/login")
 		return
 	}
-	s.establishSession(w, r, user)
+	s.establishSession(w, r, user, proof)
 }
 
 // handleLogin2FA is step 2: verify the TOTP code for the pending user.
@@ -202,7 +205,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/login")
 		return
 	}
-	userID, ok := s.verifyPending2FA(r.Context(), c.Value)
+	userID, proof, ok := s.pendingLoginProof(r.Context(), c.Value)
 	if !ok {
 		s.clearPending2FA(w, r)
 		s.setFlash(w, r, "error", "Anmeldung abgelaufen. Bitte erneut anmelden.")
@@ -259,7 +262,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logins.refund(r.Context(), rlKey) // this attempt only; see handleLogin
 	s.sensitiveReset(r, userID)
-	s.establishSession(w, r, user)
+	s.establishSession(w, r, user, proof)
 }
 
 // sessionGone reports whether a session lookup failed because the session no
@@ -276,8 +279,8 @@ func (s *Server) consumeRecovery(r *http.Request, userID int64, input string) bo
 }
 
 // establishSession creates the login session cookie and finishes the login.
-func (s *Server) establishSession(w http.ResponseWriter, r *http.Request, user *models.User) {
-	if !s.startSession(w, r, user) {
+func (s *Server) establishSession(w http.ResponseWriter, r *http.Request, user *models.User, proof store.PasswordProof) {
+	if !s.startSession(w, r, user, &proof) {
 		return
 	}
 	redirect(w, r, "/")
@@ -286,8 +289,18 @@ func (s *Server) establishSession(w http.ResponseWriter, r *http.Request, user *
 // startSession creates the session, sets the cookie and audits the login,
 // without writing a response body. Returns false (after emitting a 500) on
 // failure. Used directly by API-style logins (e.g. passkeys) that return JSON.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *models.User) bool {
-	token, err := s.store.CreateSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r))
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *models.User, proof *store.PasswordProof) bool {
+	var token string
+	var err error
+	if proof == nil {
+		token, err = s.store.CreateSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r))
+	} else {
+		token, err = s.store.CreatePasswordSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r), *proof)
+		if errors.Is(err, store.ErrNotFound) {
+			s.expiredLogin(w, r)
+			return false
+		}
+	}
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return false
@@ -300,6 +313,12 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *mode
 	})
 	s.noteSignIn(r, user)
 	return true
+}
+
+func (s *Server) expiredLogin(w http.ResponseWriter, r *http.Request) {
+	s.clearPending2FA(w, r)
+	s.setFlash(w, r, "error", "Anmeldung abgelaufen. Bitte erneut anmelden.")
+	redirect(w, r, "/login")
 }
 
 // ---- Signed pending-2FA token (survives step 1 -> step 2, no DB state) ----
@@ -336,9 +355,18 @@ const maxPending2FATokenLen = 200
 // verifyPending2FA checks a pending-2FA token against the account's current
 // credential state and returns the user it was issued for.
 func (s *Server) verifyPending2FA(ctx context.Context, value string) (int64, bool) {
-	return s.verifyPending2FAWith(value, func(userID int64) ([]byte, error) {
-		return s.store.PendingTwoFactorBinding(ctx, userID)
+	uid, _, ok := s.pendingLoginProof(ctx, value)
+	return uid, ok
+}
+
+func (s *Server) pendingLoginProof(ctx context.Context, value string) (int64, store.PasswordProof, bool) {
+	var proof store.PasswordProof
+	uid, ok := s.verifyPending2FAWith(value, func(userID int64) ([]byte, error) {
+		binding, current, err := s.store.PendingLoginState(ctx, userID)
+		proof = current
+		return binding, err
 	})
+	return uid, proof, ok
 }
 
 // verifyPending2FAWith is verifyPending2FA with the binding lookup injected. The

@@ -336,6 +336,11 @@ func (s *Server) issueAndShowRecoveryCodes(w http.ResponseWriter, r *http.Reques
 	} else {
 		err = s.store.ReplaceRecoveryCodes(r.Context(), userID, hashes)
 	}
+	if errors.Is(err, store.ErrEnrollmentChanged) {
+		s.setFlash(w, r, "error", "Die Einrichtung ist nicht mehr aktuell. Bitte den Zwei-Faktor-Status prüfen.")
+		redirect(w, r, "/profile#zwei-faktor")
+		return
+	}
 	if err != nil {
 		s.serverError(w, "2fa: store recovery codes", err)
 		return

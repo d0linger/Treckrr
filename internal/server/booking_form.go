@@ -153,10 +153,11 @@ func entryBookingPerson(e models.Entry) models.BookingPerson {
 // handler so replay checks and transaction boundaries do not move during this
 // structural refactor.
 type bookingDraft struct {
-	Entry        *models.Entry
-	MachineIDs   []int64
-	LedgerInput  *store.LedgerBookingInput
-	BookedPeople []models.BookingPerson
+	PortalRequestID int64
+	Entry           *models.Entry
+	MachineIDs      []int64
+	LedgerInput     *store.LedgerBookingInput
+	BookedPeople    []models.BookingPerson
 }
 
 // parseBookingV2 resolves shared controls for all types without conflating own
@@ -404,9 +405,14 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 	// lookups: master data changed after a lost answer must not turn a saved
 	// booking into a "rejected" one that the user then enters a second time.
 	var ledgerStored bool
+	requestID := formInt64(r, "portal_request")
+	if trimmed(r, "portal_request") != "" && requestID <= 0 {
+		s.rejectUnifiedBooking(w, r, "Ungültige Portal-Anfrage. Bitte die Buchung erneut aus der Anfrage öffnen.")
+		return
+	}
 	if key := trimmed(r, "idempotency_key"); key != "" {
 		var done bool
-		done, ledgerStored = s.probeBookingReplay(w, r, []store.ReplayProbe{{Key: key, Fingerprint: unifiedRequestFingerprint(r)}})
+		done, ledgerStored = s.probeBookingReplay(w, r, []store.ReplayProbe{{Key: key, Fingerprint: unifiedRequestFingerprint(r), PortalRequestID: requestID}})
 		if done {
 			return
 		}
@@ -425,6 +431,11 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 		s.rejectUnifiedBooking(w, r, msg)
 		return
 	}
+	if requestID != 0 && draft.Entry == nil {
+		s.rejectUnifiedBooking(w, r, "Zu dieser Anfrage kann nur eine eigene Leistung gebucht werden.")
+		return
+	}
+	draft.PortalRequestID = requestID
 	result, err := s.createBookingDraft(r.Context(), draft)
 	if ledgerStored && errors.Is(err, store.ErrIdempotencyConflict) {
 		s.rejectStoredReplay(w, r, replayDiffersMsg, neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id")))
@@ -434,13 +445,8 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 		s.unifiedBookingError(w, r, err)
 		return
 	}
-	// A booking prepared from a portal request closes that request. Only own
-	// work is linked: a counterclaim is not what the neighbor asked for.
-	if draft.Entry != nil && result.MainID > 0 {
-		s.closePortalRequestWithBooking(r, draft.Entry.NeighborID, result.MainID)
-	}
 	if r.Header.Get("X-Offline-Replay") == "1" {
-		w.WriteHeader(http.StatusNoContent)
+		acknowledgeOfflineReplay(w)
 		return
 	}
 	msg = "Buchung gespeichert."

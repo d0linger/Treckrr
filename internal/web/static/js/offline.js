@@ -38,22 +38,23 @@
 			});
 		});
 	}
-	function del(id) {
+	function removeItems(ids) {
 		return open().then(function (db) {
-			return new Promise(function (res) {
+			return new Promise(function (res, rej) {
 				var t = db.transaction(STORE, "readwrite");
-				t.objectStore(STORE).delete(id);
-				t.oncomplete = function () { res(); };
-				t.onerror = function () { res(); };
+				var store = t.objectStore(STORE);
+				ids.forEach(function (id) { store.delete(id); });
+				t.oncomplete = function () { db.close(); res(); };
+				t.onabort = t.onerror = function () { db.close(); rej(t.error); };
 			});
 		});
 	}
 	function all() {
 		return open().then(function (db) {
-			return new Promise(function (res) {
-				var out = [], c = db.transaction(STORE).objectStore(STORE).openCursor();
-				c.onsuccess = function (e) { var cur = e.target.result; if (cur) { out.push(cur.value); cur.continue(); } else res(out); };
-				c.onerror = function () { res(out); };
+			return new Promise(function (res, rej) {
+				var t = db.transaction(STORE), records = t.objectStore(STORE).getAll();
+				t.oncomplete = function () { db.close(); res(records.result); };
+				t.onabort = t.onerror = function () { db.close(); rej(t.error); };
 			});
 		});
 	}
@@ -135,6 +136,23 @@
 		init.signal = ctrl.signal;
 		return fetch(url, init).then(function (r) { clearTimeout(timer); return r; },
 			function (err) { clearTimeout(timer); throw err; });
+	}
+
+	// A browser on a local-only network can report offline while Treckrr is
+	// reachable. Check the origin when that hint changes or the user retries.
+	var localReachable = false, connectionCheck = 0;
+	function canSend() { return navigator.onLine || localReachable; }
+	function checkConnection() {
+		var check = ++connectionCheck;
+		localReachable = false;
+		if (navigator.onLine) return Promise.resolve(true);
+		return timedFetch("/livez", { cache: "no-store", redirect: "error", mode: "same-origin" })
+			.then(function (r) { return r.ok ? r.text() : ""; })
+			.catch(function () { return ""; })
+			.then(function (body) {
+				if (check === connectionCheck) localReachable = body === "ok";
+				return canSend();
+			});
 	}
 
 	function uuid() { return crypto.randomUUID ? crypto.randomUUID() : (Date.now() + "-" + Math.random().toString(16).slice(2)); }
@@ -259,14 +277,14 @@
 		return timedFetch(item.path || "/entries", {
 			method: "POST", credentials: "same-origin", redirect: "manual",
 			// The server answers a replay with an explicit status (not a redirect):
-			// 2xx = stored, 422/400 = needs attention, 401 = login needed.
+			// Only the app's signed-in replay handler acknowledges storage.
 			headers: {
 				"Content-Type": "application/x-www-form-urlencoded", "X-Offline-Replay": "1",
 				"Accept": "application/json, text/plain;q=0.9"
 			},
 			body: body.toString()
 		}).then(function (r) {
-			if (r.status >= 200 && r.status < 300) return del(item.id); // stored (or already recorded)
+			if (r.status === 204 && r.headers.get("X-Treckrr-Replay") === "accepted") return removeItems([item.id]);
 			if (r.status === 422 || r.status === 400) {
 				// A quick batch may already be partially saved. Keep ALL original
 				// fields and keys: retrying them deduplicates the accepted rows.
@@ -292,8 +310,8 @@
 					if (flagged) toast("Offline-Buchung wird vom Server nicht angenommen — bitte in der Warteschlange prüfen.");
 				});
 			}
-			// 401 (session expired), 5xx, or a network error: keep it and retry.
-		}).catch(function () { /* network died mid-flush: keep for next time */ });
+			// 401 (session expired) or 5xx: keep it and retry.
+		}, function () { /* Fetch failed. Keep the booking for the next attempt. */ });
 	}
 
 	function sendAll(retryRejected) {
@@ -328,9 +346,12 @@
 		if (!list) return;
 		list.querySelectorAll("[data-offline-drop]").forEach(function (b) { b.disabled = on; });
 	}
+	function reportQueueError() {
+		toast("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.");
+	}
 	function flush(retryRejected) {
 		if (flushing) return flushing;
-		if (!navigator.onLine) return Promise.resolve();
+		if (!canSend()) return Promise.resolve();
 		markSending(true);
 		// Returned so a caller can wait for the flush — the queue panel redraws
 		// only once the sending is actually done.
@@ -338,13 +359,12 @@
 			// Another tab is already sending this origin's queue.
 			if (!lock) return;
 			return sendAll(retryRejected);
-		}).catch(function () {}).then(function () {
-			flushing = null;
-			return refreshBadge();
-		}).then(function () {
+		}).then(refreshBadge).then(function () {
 			if (panel && !panel.hidden) return renderQueue();
+		}).finally(function () {
+			flushing = null;
 			markSending(false);
-		}).catch(function () {});
+		});
 		return flushing;
 	}
 
@@ -408,7 +428,7 @@
 		return put({ id: id, data: data, user: currentUser(), path: path, created: capturedAt.getTime() }).then(function () {
 			f.dispatchEvent(new CustomEvent("treckrr:booking-queued"));
 			rotateKeys(f);
-			refreshBadge();
+			refreshBadge().catch(function () { /* The booking already committed locally. */ });
 			toast(message || "Offline gespeichert – wird bei Verbindung gesendet.");
 		}, function () {
 			toast("Offline-Speicherung fehlgeschlagen — die Buchung ist NICHT gespeichert. Bitte die Eingaben nicht verwerfen und später erneut speichern.");
@@ -505,7 +525,7 @@
 		// entry-form.js's precheck from running: its fetch fails offline and its
 		// failure path would queue this booking a SECOND time under a fresh key.
 		form.addEventListener("submit", function (e) {
-			if (navigator.onLine) return;
+			if (canSend()) return;
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			capture(form, "/entries");
@@ -530,7 +550,7 @@
 	if (quick) {
 		stampKeys();
 		quick.addEventListener("submit", function (e) {
-			if (navigator.onLine) return;
+			if (canSend()) return;
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			capture(quick, "/entries/quick");
@@ -769,8 +789,9 @@
 			// Another tab may be sending it right now: discard only while no sender runs.
 			withQueueLock({ ifAvailable: true }, function (lock) {
 				if (!lock || flushing) { toast(busy); return; }
-				return del(item.id);
-			}).then(function () { renderQueue(); refreshBadge(); });
+				return removeItems([item.id]);
+			}).then(function () { return Promise.all([renderQueue(), refreshBadge()]); })
+				.catch(function () { toast("Löschen fehlgeschlagen. Bitte die Warteschlange erneut prüfen."); });
 		});
 		wrap.appendChild(meta);
 		actions.appendChild(backup);
@@ -815,7 +836,7 @@
 			panel.hidden = false;
 			var close = panel.querySelector("[data-offline-close]");
 			if (close) close.focus();
-		});
+		}).catch(reportQueueError);
 	}
 	/** Hides the queue sheet and restores its opener's focus without discarding or replaying queued bookings. */
 	function closePanel() {
@@ -832,8 +853,10 @@
 		var flushBtn = panel.querySelector("[data-offline-flush]");
 		if (flushBtn) {
 			flushBtn.addEventListener("click", function () {
-				if (!navigator.onLine) { toast("Keine Verbindung — die Buchungen bleiben gespeichert."); return; }
-				flush(true).then(function () { renderQueue(); });
+				checkConnection().then(function (reachable) {
+					if (!reachable) { toast("Keine Verbindung — die Buchungen bleiben gespeichert."); return; }
+					return flush(true);
+				}).catch(reportQueueError);
 			});
 		}
 		// Click on the backdrop (not the sheet) and Escape both close it.
@@ -899,7 +922,7 @@
 		// Wait for a running sender: an item it is posting must not vanish under it.
 		return Promise.resolve(flushing).then(function () {
 			return withQueueLock({}, function () {
-				return Promise.all(items.map(function (item) { return del(item.id); }));
+				return removeItems(items.map(function (item) { return item.id; }));
 			});
 		});
 	}
@@ -925,13 +948,18 @@
 					releaseSubmitLock(f);
 					openPanel();
 				});
-			}).catch(logout); // A broken local store must never block logging out.
+			}).catch(function () {
+				releaseSubmitLock(f);
+				if (window.confirm("Die Offline-Daten konnten nicht vollständig geprüft oder gelöscht werden. Sie können auf diesem Gerät verbleiben. Trotzdem abmelden?")) logout();
+			});
 		}, true);
 	});
 
-	window.addEventListener("online", function () { flush(); });
-	maintain().then(function () {
-		refreshBadge();
-		flush();
-	});
+	function connectionChanged() { checkConnection().then(function () { return flush(); }).catch(reportQueueError); }
+	window.addEventListener("online", connectionChanged);
+	window.addEventListener("offline", connectionChanged);
+	Promise.all([maintain(), checkConnection()]).then(function () {
+		refreshBadge().catch(function () { /* Queue status is unavailable until storage recovers. */ });
+		return flush();
+	}).catch(reportQueueError);
 })();

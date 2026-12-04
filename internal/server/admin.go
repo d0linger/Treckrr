@@ -129,8 +129,8 @@ func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/admin/users")
 		return
 	}
-	s.notifySecurityByID(r, id, securityEvent{Key: "admin-password", Title: "Passwort von einem Administrator zurückgesetzt", Mail: true})
-	s.setFlash(w, r, "success", "Passwort gesetzt. Bestehende Sitzungen wurden beendet und Passkeys entfernt.")
+	s.notifySecurityByID(r, id, securityEvent{Key: "admin-password", Title: "Passwort von einem Administrator zurückgesetzt", Detail: "Ein bestehendes Kalender-Abo bitte im Profil neu erstellen.", Mail: true})
+	s.setFlash(w, r, "success", "Passwort gesetzt. Bestehende Sitzungen wurden beendet und Passkeys entfernt. Ein Kalender-Abo muss neu eingerichtet werden.")
 	redirect(w, r, "/admin/users")
 }
 
@@ -261,8 +261,8 @@ func (s *Server) handleUserResetTotp(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "2fa reset", err)
 		return
 	}
-	s.notifySecurity(r, target, securityEvent{Key: "admin-2fa-reset", Title: "Zwei-Faktor-Anmeldung von einem Administrator zurückgesetzt", Mail: true})
-	s.setFlash(w, r, "success", "2FA für "+target.Username+" zurückgesetzt, bestehende Sitzungen beendet und Passkeys entfernt. Der Benutzer kann beides neu einrichten.")
+	s.notifySecurity(r, target, securityEvent{Key: "admin-2fa-reset", Title: "Zwei-Faktor-Anmeldung von einem Administrator zurückgesetzt", Detail: "Ein bestehendes Kalender-Abo bitte im Profil neu erstellen.", Mail: true})
+	s.setFlash(w, r, "success", "2FA für "+target.Username+" zurückgesetzt, bestehende Sitzungen beendet und Passkeys entfernt. Ein Kalender-Abo muss ebenfalls neu eingerichtet werden.")
 	redirect(w, r, "/admin/users")
 }
 

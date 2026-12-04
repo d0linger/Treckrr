@@ -93,6 +93,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://treckrr:treckrr-db-password-change-me@db:5432/treckrr?sslmode=disable}
       SESSION_SECRET: ${SESSION_SECRET:-change-me-please-generate-a-random-value}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PROXY_SETS_HSTS: ${PROXY_SETS_HSTS:-false}
       # This source-build profile is the explicit direct-HTTP development path.
       # Remove the opt-in and enable the secure proxy settings for production.
       ALLOW_INSECURE_HTTP: ${ALLOW_INSECURE_HTTP:-true}

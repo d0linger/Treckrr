@@ -21,8 +21,15 @@ func TestLoadRejectsPlaceholders(t *testing.T) {
 
 	t.Run("valid config loads", func(t *testing.T) {
 		setValid(t)
-		if _, err := Load(); err != nil {
-			t.Fatalf("valid config should load: %v", err)
+		for _, owner := range []string{"", "true"} {
+			t.Setenv("PROXY_SETS_HSTS", owner)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("valid config should load: %v", err)
+			}
+			if cfg.ProxySetsHSTS != (owner == "true") {
+				t.Fatalf("unexpected HSTS owner for PROXY_SETS_HSTS=%q", owner)
+			}
 		}
 	})
 

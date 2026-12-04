@@ -23,11 +23,11 @@ const fixture = `<!doctype html><html lang="de"><head><meta charset="utf-8"><met
 // A 1×1 PNG stands in for a shared photo; no real image or server is involved.
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=";
 
-async function openFixture(page: Page) {
+async function openFixture(page: Page, account = () => "1") {
   page.on("pageerror", error => { throw error; });
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
-    if (url.pathname === "/fixture") return route.fulfill({ contentType: "text/html", body: fixture });
+    if (url.pathname === "/fixture") return route.fulfill({ contentType: "text/html", body: fixture.replace('name="user-id" content="1"', 'name="user-id" content="' + account() + '"') });
     if (url.pathname === "/static/js/app.js") {
       return route.fulfill({ contentType: "application/javascript", body: readFileSync(appScript, "utf8") });
     }
@@ -37,7 +37,7 @@ async function openFixture(page: Page) {
 
 // Writes the parked share exactly as sw.js does; extra fields stand in for an
 // owner stamp or an older share.
-async function park(page: Page, count: number, id?: string, extra: Record<string, unknown> = {}) {
+async function park(page: Page, count: number, id?: string, extra: Record<string, unknown> = {}, beforePicker?: () => void) {
   await page.goto("http://share-target.test/fixture");
   await page.evaluate(async ({ png, count, id, extra }) => {
     const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
@@ -48,11 +48,12 @@ async function park(page: Page, count: number, id?: string, extra: Record<string
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const tx = open.result.transaction("pending", "readwrite");
-        tx.objectStore("pending").put({ files, at: Date.now(), ...(id ? { id } : {}), ...extra }, "shared");
+        tx.objectStore("pending").put({ files, user: "1", at: Date.now(), ...(id ? { id } : {}), ...extra }, "shared");
         tx.oncomplete = () => { open.result.close(); resolve(); };
       };
     });
   }, { png, count, id, extra });
+  beforePicker?.();
   await page.reload();
 }
 
@@ -61,7 +62,7 @@ async function park(page: Page, count: number, id?: string, extra: Record<string
 // 2026-11, pwa/share-target-account-binding).
 for (const owner of [
   { name: "another account", extra: { user: "2" } },
-  { name: "nobody, parked long ago", extra: { at: Date.now() - 60 * 60 * 1000 } },
+  { name: "nobody, including a freshly parked legacy share", extra: { user: undefined } },
 ]) {
   test(`photos claimed by ${owner.name} are neither shown nor uploadable, only discarded`, async ({ page }) => {
     await openFixture(page);
@@ -81,7 +82,19 @@ for (const owner of [
   });
 }
 
-test("a fresh share is claimed by the account that opens it first", async ({ page }) => {
+test("a writer switching accounts before the first picker cannot preview or attach the original receipt", async ({ page }) => {
+  let account = "1";
+  await openFixture(page, () => account);
+  await park(page, 1, "interrupted", { user: account }, () => { account = "2"; });
+  await expect(page.locator("[data-share-foreign]")).toBeVisible();
+  await expect(page.locator("[data-share-form]")).toBeHidden();
+  await expect(page.locator("[data-share-thumbs] img")).toHaveCount(0);
+  account = "1";
+  await page.reload();
+  await expect(page.locator("[data-share-count]")).toHaveText("1 Foto bereit");
+});
+
+test("the originating writer can open a fresh share", async ({ page }) => {
   await openFixture(page);
   await park(page, 1);
   await expect(page.locator("[data-share-count]")).toHaveText("1 Foto bereit");
@@ -94,6 +107,31 @@ test("a fresh share is claimed by the account that opens it first", async ({ pag
     };
   }));
   expect(owner).toBe("1");
+});
+
+test("an older oversized batch offers discard and split instructions without decoding previews", async ({ page }) => {
+  await openFixture(page);
+  await park(page, 1);
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("treckrr-share", 1);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction("pending", "readwrite");
+        const files = [{ name: "large.png", type: "image/png", blob: new Blob([new Uint8Array(12 * 1024 * 1024)]) }];
+        tx.objectStore("pending").put({ files, user: "1", at: Date.now(), id: "older-batch" }, "shared");
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+      open.onerror = () => reject(open.error);
+    });
+  });
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("Gruppen");
+  await expect(page.getByRole("button", { name: "Fotos anhängen" })).toBeDisabled();
+  await expect(page.locator("[data-share-thumbs] img")).toHaveCount(0);
+  await page.getByRole("button", { name: "Verwerfen", exact: true }).click();
+  await expect(page).toHaveURL("http://share-target.test/buchungen");
 });
 
 for (const identity of ["legacy timestamp", "unique ID"]) {

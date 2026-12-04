@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
@@ -243,9 +244,37 @@ func (s *Server) yearLabel(r *http.Request, id int64) string {
 func (s *Server) auditLogin(r *http.Request, username, action, detail string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
+	// Invalid names have no corresponding account. Keep one bounded value
+	// rather than filling the immutable log with arbitrary form contents.
+	username = strings.TrimSpace(username)
+	if len(username) > utf8.UTFMax*maxUsernameLen || !utf8.ValidString(username) || utf8.RuneCountInString(username) > maxUsernameLen {
+		username = "[invalid username]"
+	} else {
+		username = sanitizeLog(username)
+	}
 	if err := s.store.AddAudit(ctx, nil, username, action, "auth", "", detail, s.clientIP(r)); err != nil {
 		slog.Error("audit write failed", "action", sanitizeLog(action), "err", sanitizeLog(err.Error()))
 	}
+}
+
+// auditLoginDenial counts every throttled login and keeps one sample per
+// source and event type in each window, even across multiple app instances.
+func (s *Server) auditLoginDenial(r *http.Request, username, action, detail string) {
+	metrics.Inc(metrics.LoginBlocked)
+	if s.admitLoginAudit(r, action) {
+		s.auditLogin(r, username, action, detail)
+	}
+}
+
+func (s *Server) admitLoginAudit(r *http.Request, event string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	first, err := s.store.RateLimitAdmit(ctx, "audit:"+event+":"+s.limiterIP(r), 1, loginWindow)
+	if err != nil {
+		slog.Error("login denial audit admission failed", "err", sanitizeLog(err.Error()))
+		return false
+	}
+	return first
 }
 
 // clientIP returns the best-effort client IP. Behind a trusted reverse proxy

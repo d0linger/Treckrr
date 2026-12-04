@@ -680,7 +680,9 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// connection: over plain HTTP HSTS is ignored, and pinning it there risks
 		// locking out local non-TLS deployments.
 		if r.TLS != nil || s.cookieSecure(r) {
-			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			if !s.cfg.ProxySetsHSTS {
+				h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			}
 			h.Set("Content-Security-Policy", cspSecure)
 		} else {
 			h.Set("Content-Security-Policy", cspBase)
