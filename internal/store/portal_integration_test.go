@@ -46,9 +46,12 @@ func TestPortalBookingConcurrentFulfillmentIntegration(t *testing.T) {
 		}()
 	}
 	close(start)
-	first, second := <-results, <-results
-	if !(first == nil && errors.Is(second, store.ErrPortalRequestState) || second == nil && errors.Is(first, store.ErrPortalRequestState)) {
-		t.Fatalf("competing bookings returned %v and %v", first, second)
+	winner, loser := <-results, <-results
+	if winner != nil {
+		winner, loser = loser, winner
+	}
+	if winner != nil || !errors.Is(loser, store.ErrPortalRequestState) {
+		t.Fatalf("competing bookings returned %v and %v", winner, loser)
 	}
 	var count, linked int
 	if err := pool.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE e.id = r.entry_id)

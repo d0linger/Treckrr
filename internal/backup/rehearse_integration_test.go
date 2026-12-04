@@ -59,11 +59,17 @@ func TestRehearseRestoreIntegration(t *testing.T) {
 	if live := svc.SchemaVersion(ctx); live != laterMigration {
 		t.Fatalf("live schema = %q, want %q", live, laterMigration)
 	}
-	archive := filepath.Join(t.TempDir(), "sample.dump.enc")
-	if err := os.WriteFile(archive, enc, 0600); err != nil {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	objects, err := svc.TestRestore(ctx, archive)
+	defer root.Close()
+	const archive = "sample.dump.enc"
+	if err := root.WriteFile(archive, enc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := svc.TestRestore(ctx, filepath.Join(dir, archive))
 	if err != nil || objects <= 0 {
 		t.Fatalf("archive object count = %d, err = %v", objects, err)
 	}
