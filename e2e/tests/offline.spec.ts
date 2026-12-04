@@ -415,9 +415,38 @@ test("a failed badge read after replay restores queue controls", async ({ page, 
     };
   });
   await context.setOffline(false);
-  await expect(page.getByText("Offline-Warteschlange konnte nicht gelesen werden. Bitte erneut prüfen.")).toBeVisible();
+  await expect(page.getByText("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.")).toBeVisible();
   await expect(discard).toBeEnabled();
   expect(await queue(page)).toHaveLength(1);
+});
+
+test("an aborted deletion after acknowledgement is reported and retries the same booking key", async ({ page, context }) => {
+  const keys: (string | null)[] = [];
+  await page.route("**/entries", route => {
+    keys.push(new URLSearchParams(route.request().postData() || "").get("idempotency_key"));
+    return route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } });
+  });
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await page.locator("[data-offline-badge]").click();
+  await expect(page.getByRole("button", { name: "Verwerfen", exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      IDBObjectStore.prototype.delete = original;
+      const request = original.call(this, key);
+      this.transaction.abort();
+      return request;
+    };
+  });
+  await context.setOffline(false);
+  await expect(page.getByText("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.")).toBeVisible();
+  expect(await queue(page)).toHaveLength(1);
+  expect(keys).toHaveLength(1);
+  expect(keys[0]).toBeTruthy();
+  await page.locator("[data-offline-flush]").click();
+  await expect.poll(() => queue(page)).toHaveLength(0);
+  expect(keys).toEqual([keys[0], keys[0]]);
 });
 
 test("a replay stored with different data is shown as saved, without a correction editor", async ({ page, context }) => {

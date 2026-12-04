@@ -310,8 +310,8 @@
 					if (flagged) toast("Offline-Buchung wird vom Server nicht angenommen — bitte in der Warteschlange prüfen.");
 				});
 			}
-			// 401 (session expired), 5xx, or a network error: keep it and retry.
-		}).catch(function () { /* network died mid-flush: keep for next time */ });
+			// 401 (session expired) or 5xx: keep it and retry.
+		}, function () { /* Fetch failed. Keep the booking for the next attempt. */ });
 	}
 
 	function sendAll(retryRejected) {
@@ -347,7 +347,7 @@
 		list.querySelectorAll("[data-offline-drop]").forEach(function (b) { b.disabled = on; });
 	}
 	function reportQueueError() {
-		toast("Offline-Warteschlange konnte nicht gelesen werden. Bitte erneut prüfen.");
+		toast("Problem mit dem Offline-Speicher. Bitte die Warteschlange erneut prüfen.");
 	}
 	function flush(retryRejected) {
 		if (flushing) return flushing;
