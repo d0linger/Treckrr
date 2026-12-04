@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -247,6 +248,42 @@ func TestRateLimitRefundKeepsFailuresIntegration(t *testing.T) {
 	}
 	if err := st.RateLimitRefund(ctx, "never-seen"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCalendarFeedSessionExpiresWhileWaiting(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	user, err := st.CreateUser(ctx, "expiring-feed", "Original-password-123", models.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreateSession(ctx, user, time.Hour, "fixture", "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pid int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM users WHERE id=$1 FOR UPDATE`, user).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- st.SetCalendarFeed(ctx, user, "expired-feed", false, session, time.Hour) }()
+	waitForDatabaseBlock(t, ctx, pool, pid)
+	// Put expiry between the request's transaction start and its post-lock read.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET expires_at=clock_timestamp() WHERE token=$1`, store.HashToken(session)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("issuing a feed after session expiry: %v", err)
 	}
 }
 

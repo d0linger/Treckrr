@@ -410,7 +410,7 @@ func splitBatch(e camtEntry, bookg time.Time) []Txn {
 // entry date MMDD, debit/credit mark (C, D, RC, RD), optional funds code letter,
 // then the comma-decimal amount.
 var mt61 = regexp.MustCompile(`^(\d{6})(\d{4})?(R?[CD])[A-Z]?(\d+,\d*)`)
-var mtBalance = regexp.MustCompile(`^[CD][0-9]{6}([A-Z]{3})[0-9]+,`)
+var mtBalance = regexp.MustCompile(`^[CD][0-9]{6}([A-Z]{3})[0-9]+,[0-9]*$`)
 
 // parse86 splits a structured SEPA :86: text (?20-?29 plus ?60-?63 remittance,
 // ?32/?33 payer name, ?31 payer IBAN) into its parts. Unstructured text passes

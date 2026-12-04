@@ -466,7 +466,7 @@ func weekStart(t time.Time) time.Time {
 // Erasure preserves unrelated history whenever the links identify an active
 // subject. At delivery, strip all such personal text before it leaves the queue.
 func redactLegacyDigestBodies(ctx context.Context, tx *sql.Tx, mailID int64) error {
-	const links = `(?n)^  (?:https?://[^/[:space:]]+)?/(?:neighbors/([0-9]+)(?:[/?][^[:space:]]*)?|anfragen\?anfrage=([0-9]+)|recurring|mahnwesen\?year=[0-9]+)\r?$`
+	const links = `(?n)^  (?:https?://[^/[:space:]]+)?/(?:[^/?#[:space:]]+/)*(?:neighbors/([0-9]+)(?:[/?][^[:space:]]*)?|anfragen\?anfrage=([0-9]+)|recurring|mahnwesen\?year=[0-9]+)\r?$`
 	_, err := tx.ExecContext(ctx, `UPDATE mail_outbox m
 		SET body='Bitte die Wochenübersicht unter Benachrichtigungen in Treckrr öffnen.'
 		WHERE kind='digest' AND redacted_at IS NULL AND ($1::bigint=0 OR id=$1)

@@ -345,8 +345,8 @@ func fulfillPortalRequest(ctx context.Context, tx *sql.Tx, id, yearID, neighborI
 	actor, _ := ctx.Value(auditActorKey{}).(AuditActor)
 	var requestID int64
 	err := tx.QueryRowContext(ctx, `UPDATE neighbor_portal_requests
-		SET status='done', entry_id=$4, decided_by=$5, decided_at=now(), operator_note='',`+portalRequestTouched+`
-		WHERE id=$1 AND billing_year_id=$2 AND neighbor_id=$3 AND kind IN ('job','usage')
+		SET status='done', billing_year_id=$2, entry_id=$4, decided_by=$5, decided_at=now(), operator_note='',`+portalRequestTouched+`
+		WHERE id=$1 AND (billing_year_id=$2 OR billing_year_id IS NULL) AND neighbor_id=$3 AND kind IN ('job','usage')
 		  AND status NOT IN ('done','declined') AND entry_id IS NULL RETURNING id`,
 		id, yearID, neighborID, entryID, actor.Username).Scan(&requestID)
 	if errors.Is(err, sql.ErrNoRows) {

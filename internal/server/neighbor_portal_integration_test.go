@@ -538,6 +538,10 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	}
 
 	// The booking form is pre-filled; nothing is booked by opening it.
+	// Deleting the original billing year leaves an open request with a NULL year.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE neighbor_portal_requests SET billing_year_id=NULL WHERE id=$1`, job.ID); err != nil {
+		t.Fatal(err)
+	}
 	prefilled := e.get(fmt.Sprintf("/neighbors/%d?view=booking&anfrage=%d&year=%d", nid, job.ID, yid))
 	if !strings.Contains(prefilled, `name="portal_request" value="`+itoa64(job.ID)+`"`) || !strings.Contains(prefilled, "Vorausgefüllt aus der Anfrage") || !strings.Contains(prefilled, "Tor ist offen") {
 		t.Fatal("booking form is not pre-filled from the request")
@@ -594,7 +598,7 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		t.Fatalf("legacy linked booking retry = %d, %s", got.status, got.body)
 	}
 	req, err := e.st.GetPortalRequest(e.ctx, job.ID)
-	if err != nil || req.Status != store.PortalDone || req.EntryID == nil || req.DecidedBy != e.uname {
+	if err != nil || req.Status != store.PortalDone || req.YearID == nil || *req.YearID != yid || req.EntryID == nil || req.DecidedBy != e.uname {
 		t.Fatalf("request after its booking: %+v err=%v", req, err)
 	}
 	if got := e.countEntries("neighbor_id=$1 AND id=$2", nid, *req.EntryID); got != 1 {

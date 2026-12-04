@@ -324,7 +324,7 @@ func (s *Server) portalBookingPrefill(r *http.Request, view *neighborDetailView,
 		return nil
 	}
 	req, err := s.store.GetPortalRequest(r.Context(), id)
-	if err != nil || req.NeighborID != view.Neighbor.ID || req.YearID == nil || *req.YearID != yearID || req.Closed() || req.Kind == store.PortalKindContact {
+	if err != nil || req.NeighborID != view.Neighbor.ID || (req.YearID != nil && *req.YearID != yearID) || req.Closed() || req.Kind == store.PortalKindContact {
 		return nil
 	}
 	view.BookingPrefilled, view.Section = true, "booking"

@@ -170,6 +170,7 @@ func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 		return m.ID
 	}
 	erasedMail := legacy("erased", notice.Href)
+	prefixedMail := legacy("prefixed", "/apps/treckrr"+notice.Href)
 	retained := legacy("unrelated", "/neighbors/"+strconv.FormatInt(other, 10)+"?year=1")
 	if err := st.AnonymizeNeighbor(ctx, neighbor); err != nil {
 		t.Fatal(err)
@@ -177,13 +178,13 @@ func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		id          int64
 		wantDetails bool
-	}{{erasedMail, false}, {retained, true}} {
+	}{{erasedMail, false}, {prefixedMail, false}, {retained, true}} {
 		if err := pool.QueryRowContext(ctx, `SELECT body FROM mail_outbox WHERE id=$1`, tc.id).Scan(&body); err != nil || strings.Contains(body, notice.Detail) != tc.wantDetails {
 			t.Fatalf("stored legacy digest %d: body=%q err=%v", tc.id, body, err)
 		}
 	}
 	// Simulate a pre-upgrade queued digest for an erasure that already ran.
-	id := legacy("legacy-after-erasure", "/recurring")
+	id := legacy("legacy-after-erasure", "/apps/treckrr/recurring")
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=
 		CASE WHEN id IN ($1,$2) THEN now() ELSE now()+interval '1 day' END`, id, retained); err != nil {
 		t.Fatal(err)

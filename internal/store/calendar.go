@@ -47,8 +47,8 @@ func (s *Store) SetCalendarFeed(ctx context.Context, userID int64, tokenHash str
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO calendar_feeds (user_id, token_hash, minimal)
-		SELECT $1,$2,$3 FROM sessions WHERE user_id=$1 AND token=$4 AND expires_at>now()
-		AND created_at>now()-make_interval(secs=>$5)
+		SELECT $1,$2,$3 FROM sessions WHERE user_id=$1 AND token=$4 AND expires_at>statement_timestamp()
+		AND created_at>statement_timestamp()-make_interval(secs=>$5)
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, minimal = EXCLUDED.minimal,
 		    created_at = now(), last_used_at = NULL`, userID, tokenHash, minimal, HashToken(session), absoluteTTL.Seconds())
 	if err := activeUserUpdateResult(res, err); err != nil {

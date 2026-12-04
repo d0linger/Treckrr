@@ -39,6 +39,10 @@ test.describe("portal draft scope", () => {
     await fillQuantity(page, "Gewöhnlicher Entwurf");
     const user = await page.locator('meta[name="user-id"]').getAttribute("content");
     const scope = user + ":1:1";
+    await expect.poll(() => page.evaluate(scope => {
+      const draft = JSON.parse(localStorage.getItem("treckrr:booking-draft:v2:" + scope) || "null");
+      return draft?.fields.find((field: { name: string }) => field.name === "task_label")?.value;
+    }, scope)).toBe("Gewöhnlicher Entwurf");
     await page.evaluate(scope => {
       const ordinary = JSON.parse(localStorage.getItem("treckrr:booking-draft:v2:" + scope)!);
       ordinary.fields.find((f: {name: string}) => f.name === "task_label").value = "Alter Entwurf A";

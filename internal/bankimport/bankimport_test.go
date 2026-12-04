@@ -286,11 +286,14 @@ func TestMT940StatementCurrencies(t *testing.T) {
 		want       int
 	}{
 		{"eur blocks", block("EUR", "EUR") + block("EUR", "EUR"), 2},
+		{"eur CRLF", strings.ReplaceAll(block("EUR", "EUR"), "\n", "\r\n"), 1},
 		{"legacy without balances", ":20:REF\n:61:260101C1,00NTRF\n:86:REF", 1},
 		{"foreign", block("USD", "USD"), 0},
 		{"inconsistent", block("EUR", "USD"), 0},
 		{"foreign second block", block("EUR", "EUR") + block("GBP", "GBP"), 0},
 		{"malformed balance", block("", "EUR"), 0},
+		{"trailing currency", strings.Replace(block("EUR", "EUR"), "0,00", "0,USD", 1), 0},
+		{"whole balance", strings.Replace(block("EUR", "EUR"), "0,00", "0,", 1), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := Parse([]byte(tc.file))
