@@ -247,6 +247,7 @@ type Status struct {
 	OffhostOK     *bool     `json:"offhost_ok,omitempty"`
 	S3OK          *bool     `json:"s3_ok,omitempty"`
 	LastS3        time.Time `json:"last_s3,omitempty"`
+	LastS3Success time.Time `json:"last_s3_success,omitempty"`
 	Encrypted     bool      `json:"encrypted"`
 	SchemaVersion string    `json:"schema_version,omitempty"`
 	RestoreTested time.Time `json:"restore_tested,omitempty"`
@@ -307,7 +308,7 @@ type Options struct {
 	// SettingsFn returns the current GUI-editable schedule. When nil the service
 	// falls back to a fixed default cron and Keep. Called each scheduler tick so
 	// GUI edits apply without a restart.
-	SettingsFn func(context.Context) Settings
+	SettingsFn func(context.Context) (Settings, error)
 	// FirstTickDelay postpones the scheduler's first tick after boot, so a job
 	// that killed the previous process is not restarted within seconds of the
 	// container coming back. Zero uses a jittered default (see bootDelay);
@@ -776,12 +777,12 @@ func (s *Service) CreateEncrypted(ctx context.Context) (data []byte, filename st
 	return s.createEncrypted(ctx, false)
 }
 
-// currentSettings returns the live GUI schedule, or the Options fallback.
-func (s *Service) currentSettings(ctx context.Context) Settings {
+// Schedule reads the live policy. An unreadable policy must never authorize pruning.
+func (s *Service) Schedule(ctx context.Context) (Settings, error) {
 	if s.opt.SettingsFn != nil {
 		return s.opt.SettingsFn(ctx)
 	}
-	return Settings{VolumeCron: "0 3 * * *", VolumeKeep: s.opt.Keep, S3Cron: "0 4 * * *"}
+	return Settings{VolumeCron: "0 3 * * *", VolumeKeep: s.opt.Keep, S3Cron: "0 4 * * *"}, nil
 }
 
 // readStatus loads status.json (best-effort) so a run can update its own fields
@@ -806,7 +807,10 @@ func (s *Service) RunScheduled(ctx context.Context) error {
 	if !s.Enabled() {
 		return ErrDisabled
 	}
-	set := s.currentSettings(ctx)
+	set, err := s.Schedule(ctx)
+	if err != nil {
+		return fmt.Errorf("read backup settings: %w", err)
+	}
 	now := time.Now()
 	volumeErr := s.runVolume(ctx, set.VolumeKeep)
 	if stateErr := s.persistSchedulerResult(ctx, "volume", volumeErr == nil, now); volumeErr != nil || stateErr != nil {
@@ -887,6 +891,10 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 	if !s.S3Enabled() {
 		return nil
 	}
+	return s.recordS3Result(s.mirrorS3(ctx, s3keep))
+}
+
+func (s *Service) mirrorS3(ctx context.Context, s3keep int) error {
 	files, err := s.List()
 	if err != nil {
 		return err
@@ -900,7 +908,7 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 		// fails with 412) and silently skips retention.
 		remote, listErr := s.S3List(ctx)
 		if listErr != nil {
-			return s.recordS3Result(fmt.Errorf("s3 list: %w", listErr))
+			return fmt.Errorf("s3 list: %w", listErr)
 		}
 		for _, r := range remote {
 			if r.Name == newest { // already mirrored — verify the stored copy before trusting it
@@ -925,7 +933,7 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 				if err == nil {
 					s.pruneS3(ctx, s3keep)
 				}
-				return s.recordS3Result(err)
+				return err
 			}
 		}
 		if name == "" {
@@ -936,7 +944,7 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 			// The stored copy is compared bit for bit with these bytes, so they
 			// must pass the full drill before they are uploaded.
 			if err := s.verifyRestorable(ctx, data); err != nil {
-				return s.recordS3Result(fmt.Errorf("local dump %s not restorable: %w", newest, err))
+				return fmt.Errorf("local dump %s not restorable: %w", newest, err)
 			}
 		}
 	} else {
@@ -956,7 +964,7 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 	if uerr == nil {
 		s.pruneS3(ctx, s3keep)
 	}
-	return s.recordS3Result(uerr)
+	return uerr
 }
 
 // recordS3Result stores the outcome of one S3 mirror attempt in status.json
@@ -964,8 +972,25 @@ func (s *Service) runS3Mirror(ctx context.Context, s3keep int) error {
 func (s *Service) recordS3Result(runErr error) error {
 	ok := runErr == nil
 	now := time.Now()
-	statusErr := s.updateStatus(func(st *Status) { st.S3OK, st.LastS3 = &ok, now })
+	statusErr := s.updateStatus(func(st *Status) { st.setS3Result(ok, now) })
 	return errors.Join(runErr, statusErr)
+}
+
+// S3LastSuccess reads both current status and a successful legacy attempt.
+func (st Status) S3LastSuccess() time.Time {
+	if st.LastS3Success.IsZero() && st.S3OK != nil && *st.S3OK {
+		return st.LastS3
+	}
+	return st.LastS3Success
+}
+
+// setS3Result keeps the last attempt and last successful verification distinct.
+func (st *Status) setS3Result(ok bool, now time.Time) {
+	st.LastS3Success = st.S3LastSuccess()
+	if ok {
+		st.LastS3Success = now
+	}
+	st.S3OK, st.LastS3 = &ok, now
 }
 
 // verifyMirroredCopy re-checks an object this installation already uploaded:
@@ -1089,12 +1114,27 @@ func listArchiveFile(ctx context.Context, tmp string) (int, string, error) {
 // the backup-time drill (verifyRestorable) and the restore path (before RestoreRaw),
 // so an empty/truncated/foreign archive is rejected before it can overwrite the DB.
 func (s *Service) ValidateArchive(ctx context.Context, raw []byte) (int, error) {
+	return s.validateArchive(ctx, raw, "")
+}
+
+// ValidateRestoreArchive also checks for target-only dependencies before an
+// in-place restore enters maintenance mode.
+func (s *Service) ValidateRestoreArchive(ctx context.Context, raw []byte) (int, error) {
+	return s.validateArchive(ctx, raw, s.opt.DatabaseURL)
+}
+
+func (s *Service) validateArchive(ctx context.Context, raw []byte, targetURL string) (int, error) {
 	n, toc, err := s.listArchive(ctx, raw)
 	if err != nil {
 		return 0, err
 	}
 	if err := contentSanity(toc, n); err != nil {
 		return 0, err
+	}
+	if targetURL != "" {
+		if err := checkRestoreTarget(ctx, toc, targetURL); err != nil {
+			return 0, err
+		}
 	}
 	return n, nil
 }
@@ -1142,6 +1182,10 @@ func contentSanity(toc string, objects int) error {
 // RestoreRaw restores decrypted dump bytes into targetURL, dropping and
 // recreating objects (--clean). Destructive — callers must confirm.
 func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) error {
+	return s.restoreRaw(ctx, raw, targetURL, false)
+}
+
+func (s *Service) restoreRaw(ctx context.Context, raw []byte, targetURL string, intoEmpty bool) error {
 	if int64(len(raw)) > s.maxBytes() {
 		return errors.New("restore archive exceeds configured memory budget")
 	}
@@ -1190,8 +1234,11 @@ func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) 
 	defer removeList()
 	// Link rows carry feedback foreign keys, so their identities must survive
 	// restore while their credentials expire in the very same commit.
-	restore := exec.CommandContext(ctx, "pg_restore", "--clean", "--if-exists", "--no-owner", // #nosec G204 -- private temporary files
-		"--file=-", "--use-list="+listFile, tmp)
+	args := []string{"--no-owner", "--file=-", "--use-list=" + listFile}
+	if !intoEmpty {
+		args = append(args, "--clean", "--if-exists")
+	}
+	restore := exec.CommandContext(ctx, "pg_restore", append(args, tmp)...)                     // #nosec G204 -- private temporary files
 	target := exec.CommandContext(ctx, "psql", "-X", "--no-password", "--set=ON_ERROR_STOP=on", // #nosec G204 -- deployment database, credential in PGPASSWORD
 		"--dbname="+dbURL, "--file=-")
 	target.Env = env
@@ -1208,6 +1255,9 @@ func (s *Service) RestoreRaw(ctx context.Context, raw []byte, targetURL string) 
 	}
 	restore.Stdout = input
 	_, err = io.WriteString(input, "BEGIN;\n")
+	if err == nil && intoEmpty {
+		_, err = io.WriteString(input, requireEmptyRestoreSQL)
+	}
 	if err == nil {
 		err = restore.Run()
 	}
@@ -1229,6 +1279,10 @@ DO $$ BEGIN
   UPDATE public.neighbor_portal_shares SET token_hash='revoked:' || id, expires_at=LEAST(expires_at, now());
  END IF;
 END $$;
+CREATE TABLE IF NOT EXISTS public.treckrr_restore_guard (
+ pending boolean PRIMARY KEY CHECK (pending)
+);
+INSERT INTO public.treckrr_restore_guard VALUES (true) ON CONFLICT DO NOTHING;
 COMMIT;
 `)
 	}
@@ -1272,6 +1326,16 @@ func (s *Service) MatchesKey(keySecret string) bool {
 
 // Restore decrypts a backup file (with the service key) and restores it. CLI use.
 func (s *Service) Restore(ctx context.Context, encFile, targetURL string) error {
+	return s.restoreFile(ctx, encFile, targetURL, false)
+}
+
+// RestoreIntoEmpty recovers an older archive without replacing any object in
+// the destination. The CLI holds the offline lease through reconciliation.
+func (s *Service) RestoreIntoEmpty(ctx context.Context, encFile, targetURL string) error {
+	return s.restoreFile(ctx, encFile, targetURL, true)
+}
+
+func (s *Service) restoreFile(ctx context.Context, encFile, targetURL string, intoEmpty bool) error {
 	ctx, release, err := s.AcquireWork(ctx)
 	if err != nil {
 		return err
@@ -1294,10 +1358,14 @@ func (s *Service) Restore(ctx context.Context, encFile, targetURL string) error 
 	if err := s.CheckRestoreClient(ctx, targetURL); err != nil {
 		return err
 	}
-	if _, err := s.ValidateArchive(ctx, raw); err != nil {
+	preflightURL := targetURL
+	if intoEmpty {
+		preflightURL = "" // the restore transaction checks the destination is empty
+	}
+	if _, err := s.validateArchive(ctx, raw, preflightURL); err != nil {
 		return err
 	}
-	return s.RestoreRaw(ctx, raw, targetURL)
+	return s.restoreRaw(ctx, raw, targetURL, intoEmpty)
 }
 
 // TestRestore validates the archive and returns the number of objects in it.
@@ -1463,7 +1531,12 @@ func (s *Service) tick(ctx context.Context, logger *slog.Logger) {
 	}()
 	s.removeStalePlainTemps(plainTempMaxAge)
 
-	set := s.currentSettings(ctx)
+	set, err := s.Schedule(ctx)
+	if err != nil {
+		metrics.Inc(metrics.MaintenanceFails)
+		logger.Error("backup schedule unavailable; tick skipped", "err", err)
+		return
+	}
 	st := s.readStatus()
 	now := time.Now()
 	state, err := s.loadSchedulerState(ctx, st)
@@ -1474,7 +1547,7 @@ func (s *Service) tick(ctx context.Context, logger *slog.Logger) {
 	s.settleInterruptedAttempts(ctx, logger, state)
 	// The `now.After(retryAt)` guard bounds a persistently failing destination to
 	// one attempt per statusRetryBackoff instead of a heavy pg_dump every minute
-	// (LastBackup/LastS3 only advance on success, so cronDue stays true meanwhile).
+	// (the last success stays unchanged, so cronDue stays true meanwhile).
 	// The retry clock is also set when a run starts, so a run that kills the
 	// process counts as a failed attempt and is not repeated on the next boot.
 	if cronDue(set.VolumeCron, state.volumeLast, now) && now.After(state.volumeRetry) {
@@ -1559,6 +1632,7 @@ func (s *Service) markDestinationFailed(destination string) error {
 			return
 		}
 		failed := false
+		st.LastS3Success = st.S3LastSuccess()
 		st.S3OK = &failed
 	})
 }
@@ -1595,7 +1669,11 @@ func (s *Service) ManualVolume(ctx context.Context) error {
 	if !s.Enabled() {
 		return ErrDisabled
 	}
-	err := s.runVolume(ctx, s.currentSettings(ctx).VolumeKeep)
+	set, err := s.Schedule(ctx)
+	if err != nil {
+		return fmt.Errorf("read backup settings: %w", err)
+	}
+	err = s.runVolume(ctx, set.VolumeKeep)
 	return errors.Join(err, s.persistSchedulerResult(ctx, "volume", err == nil, time.Now()))
 }
 
@@ -1620,16 +1698,14 @@ func (s *Service) ManualS3(ctx context.Context) (string, error) {
 	// becomes an off-box copy, then re-verify the STORED object — a PUT returning nil
 	// is not proof the bytes landed complete and readable off-box.
 	enc, name, err := s.createVerifiedDump(ctx)
-	if err != nil {
-		return "", err
+	if err == nil {
+		err = s.uploadVerifiedS3(ctx, name, enc)
 	}
-	uerr := s.uploadVerifiedS3(ctx, name, enc)
-	ok := uerr == nil
 	now := time.Now()
-	statusErr := s.updateStatus(func(st *Status) { st.S3OK, st.LastS3 = &ok, now })
-	if uerr != nil || statusErr != nil {
+	statusErr := s.updateStatus(func(st *Status) { st.setS3Result(err == nil, now) })
+	if err != nil || statusErr != nil {
 		stateErr := s.persistSchedulerResult(ctx, "s3", false, now)
-		return "", errors.Join(uerr, statusErr, stateErr)
+		return "", errors.Join(err, statusErr, stateErr)
 	}
 	if err := s.persistSchedulerResult(ctx, "s3", true, now); err != nil {
 		return "", err
@@ -1639,8 +1715,7 @@ func (s *Service) ManualS3(ctx context.Context) (string, error) {
 
 // NextRuns returns when the next volume and S3 backups are due (zero = unknown or
 // disabled), for the panel.
-func (s *Service) NextRuns(ctx context.Context) (nextVolume, nextS3 time.Time) {
-	set := s.currentSettings(ctx)
+func (s *Service) NextRuns(set Settings) (nextVolume, nextS3 time.Time) {
 	now := time.Now()
 	nextVolume = cronNext(set.VolumeCron, now)
 	if s.S3Enabled() {

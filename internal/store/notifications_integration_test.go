@@ -124,6 +124,69 @@ func TestNotificationRefreshWithOneConnectionIntegration(t *testing.T) {
 	}
 }
 
+func TestDigestRecipientAtDeliveryIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := t.Context()
+	for _, scenario := range []string{"unchanged", "changed address", "disabled", "opted out", "unknown owner"} {
+		t.Run(scenario, func(t *testing.T) {
+			name := strings.ReplaceAll(scenario, " ", "-")
+			address := name + "@example.invalid"
+			user, err := st.CreateUser(ctx, name, "synthetic-password-for-digest-1", models.RoleEditor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpdateUserAccount(ctx, user, name, address); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpdateNotificationPreferences(ctx, user, true); err != nil {
+				t.Fatal(err)
+			}
+			key := "notification-digest:" + strconv.FormatInt(user, 10) + ":2026-11-02"
+			if scenario == "unknown owner" {
+				key = "legacy-without-owner"
+			}
+			intent, _, err := st.CreateMailIntent(ctx, store.OutboxMail{Kind: "digest", Recipient: address,
+				Subject: "Wochenübersicht", Body: "Bericht", DeliveryKey: key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "changed address":
+				err = st.UpdateUserAccount(ctx, user, name, "new-"+address)
+			case "disabled":
+				err = st.DeleteUserSafe(ctx, user)
+			case "opted out":
+				err = st.UpdateNotificationPreferences(ctx, user, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A newly created intent has an initial grace period for the
+			// immediate sender. Exercise the background retry after it is due.
+			if _, err := pool.ExecContext(ctx, "UPDATE mail_outbox SET next_attempt_at=now() WHERE id=$1", intent.ID); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			delivered, _, err := st.ProcessMailOutbox(ctx, func(context.Context, string, string, string, string, string, string, []byte) error {
+				calls++
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCalls, wantStatus := 0, store.MailStatusHeld
+			if scenario == "unchanged" {
+				wantCalls, wantStatus = 1, store.MailStatusSent
+			}
+			var status string
+			if err := pool.QueryRowContext(ctx, "SELECT status FROM mail_outbox WHERE id=$1", intent.ID).Scan(&status); err != nil ||
+				calls != wantCalls || delivered != wantCalls || status != wantStatus {
+				t.Fatalf("digest delivery: calls=%d delivered=%d status=%q err=%v", calls, delivered, status, err)
+			}
+		})
+	}
+}
+
 func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 	st, pool, _, neighbor := scratchBookingFixture(t)
 	ctx := t.Context()
@@ -160,18 +223,19 @@ func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 		strings.Contains(body, notice.Detail) || !strings.Contains(body, "https://example.invalid/notifications") {
 		t.Fatalf("new digest contains personal data or lacks its inbox link: %q, %v", body, err)
 	}
-	legacy := func(key, href string) int64 {
+	legacy := func(date, href string) int64 {
 		t.Helper()
 		m, _, err := st.CreateMailIntent(ctx, store.OutboxMail{Kind: "digest", Recipient: "digest@example.invalid",
-			Subject: "Wochenübersicht", Body: "- Einwand: Synthetic private text\n  https://example.invalid" + href + "\n", DeliveryKey: key})
+			Subject: "Wochenübersicht", Body: "- Einwand: Synthetic private text\n  https://example.invalid" + href + "\n",
+			DeliveryKey: "notification-digest:" + strconv.FormatInt(user, 10) + ":" + date})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return m.ID
 	}
-	erasedMail := legacy("erased", notice.Href)
-	prefixedMail := legacy("prefixed", "/apps/treckrr"+notice.Href)
-	retained := legacy("unrelated", "/neighbors/"+strconv.FormatInt(other, 10)+"?year=1")
+	erasedMail := legacy("2026-11-02", notice.Href)
+	prefixedMail := legacy("2026-11-09", "/apps/treckrr"+notice.Href)
+	retained := legacy("2026-11-16", "/neighbors/"+strconv.FormatInt(other, 10)+"?year=1")
 	if err := st.AnonymizeNeighbor(ctx, neighbor); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +248,7 @@ func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 		}
 	}
 	// Simulate a pre-upgrade queued digest for an erasure that already ran.
-	id := legacy("legacy-after-erasure", "/apps/treckrr/recurring")
+	id := legacy("2026-11-23", "/apps/treckrr/recurring")
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=
 		CASE WHEN id IN ($1,$2) THEN now() ELSE now()+interval '1 day' END`, id, retained); err != nil {
 		t.Fatal(err)

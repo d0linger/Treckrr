@@ -59,17 +59,32 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// Backup health. status.json already carries all of this; not exporting it
 	// meant a backup that had been failing for weeks was only visible to someone
 	// who happened to open the admin panel.
-	bs := s.currentBackupStatus()
+	bs := s.currentBackupStatus(r.Context())
 	okVal := func(b bool) float64 {
 		if b {
 			return 1
 		}
 		return 0
 	}
-	gauge("treckrr_backup_configured", "1 when a backup status file exists.", okVal(bs.Configured))
+	gauge("treckrr_backup_configured", "1 when the backup status file is readable and valid.", okVal(bs.Configured))
+	gauge("treckrr_backup_settings_unavailable", "1 when backup schedule settings could not be read.", okVal(bs.SettingsUnavailable))
+	rehearsal := bs.Enabled && s.cfg.BackupRehearseCron != "" && s.cfg.BackupRehearseURL != ""
+	now := time.Now()
+	for _, dest := range []struct {
+		name      string
+		scheduled bool
+		success   time.Time
+	}{
+		{"volume", bs.Enabled && bs.Settings.VolumeCron != "", bs.LastBackup},
+		{"s3", bs.Enabled && s.backup.S3Enabled() && bs.Settings.S3Cron != "", bs.S3Health.LastSuccess},
+		{"rehearsal", rehearsal, bs.RestoreTested},
+	} {
+		prefix := "treckrr_backup_" + dest.name
+		gauge(prefix+"_scheduled", "1 when the "+dest.name+" schedule is enabled.", okVal(dest.scheduled))
+		gauge(prefix+"_has_success", "1 when a successful "+dest.name+" timestamp is recorded.", okVal(!dest.success.IsZero() && !dest.success.After(now)))
+	}
 	if bs.Configured {
 		gauge("treckrr_backup_ok", "1 when the last backup run succeeded.", okVal(bs.State == "ok"))
-		now := time.Now()
 		if !bs.LastBackup.IsZero() && !bs.LastBackup.After(now) {
 			gauge("treckrr_backup_age_seconds", "Seconds since the last successful backup.",
 				now.Sub(bs.LastBackup).Seconds())

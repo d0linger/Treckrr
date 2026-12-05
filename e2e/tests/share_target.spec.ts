@@ -82,6 +82,29 @@ for (const owner of [
   });
 }
 
+test("discard reports a failed photo deletion and lets the owner retry", async ({ page }) => {
+  await openFixture(page);
+  await park(page, 1, "failed-delete", { user: "2" });
+  const button = page.getByRole("button", { name: "Fremde Fotos verwerfen" });
+  await expect(button).toBeVisible();
+  await page.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      IDBObjectStore.prototype.delete = remove;
+      const request = remove.call(this, key);
+      this.transaction.abort();
+      return request;
+    };
+  });
+  await button.click();
+  await expect(page.getByRole("status")).toContainText("nicht gelöscht");
+  await expect(button).toBeEnabled();
+  await page.reload();
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(page).toHaveURL("http://share-target.test/buchungen");
+});
+
 test("a writer switching accounts before the first picker cannot preview or attach the original receipt", async ({ page }) => {
   let account = "1";
   await openFixture(page, () => account);

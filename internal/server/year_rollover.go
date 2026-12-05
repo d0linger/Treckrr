@@ -110,7 +110,7 @@ func (s *Server) handleYearRollover(w http.ResponseWriter, r *http.Request) {
 	data["SourceMembers"], data["TargetMembers"] = len(sourceMembers), targetMembers
 	data["PendingMembers"] = pendingMembers
 	data["ActiveRules"], data["BlockedRules"] = activeRules, blockedRules
-	data["Backup"] = s.backupHealth()
+	data["Backup"] = s.currentBackupStatus(r.Context()).health()
 	s.render(w, r, "year_rollover", data)
 }
 

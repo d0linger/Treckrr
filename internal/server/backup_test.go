@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,6 +46,20 @@ func TestReadBackupStatusOK(t *testing.T) {
 	}
 	if st.AgeHours < 0 {
 		t.Errorf("AgeHours = %d, want >= 0", st.AgeHours)
+	}
+}
+
+func TestReadBackupStatusS3DeadlineUsesLastSuccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	last := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	recent := time.Now().UTC().Format(time.RFC3339)
+	body := `{"last_s3":"` + recent + `","last_s3_success":"` + last.Format(time.RFC3339) + `","s3_ok":false}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := readBackupStatus(path, backup.Settings{S3Cron: "0 * * * *"})
+	if st.S3Health.State != "failed" || !st.S3Health.LastSuccess.Equal(last) || !st.S3Health.Deadline.Before(time.Now()) {
+		t.Fatalf("last failed attempt moved the success deadline: %+v", st.S3Health)
 	}
 }
 
@@ -97,7 +113,7 @@ func TestBackupHealthTone(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := &Server{cfg: &config.Config{BackupStatusFile: writeStatus(t, c.body)}, backup: enabled}
-			if got := s.backupHealth().Tone; got != c.wantTone {
+			if got := s.currentBackupStatus(t.Context()).health().Tone; got != c.wantTone {
 				t.Errorf("tone = %q, want %q", got, c.wantTone)
 			}
 		})
@@ -105,9 +121,30 @@ func TestBackupHealthTone(t *testing.T) {
 
 	t.Run("not activated", func(t *testing.T) {
 		s := &Server{cfg: &config.Config{}} // no backup service
-		v := s.backupHealth()
+		v := s.currentBackupStatus(t.Context()).health()
 		if v.Tone != "warn" || v.Title != "Backups nicht aktiviert" {
 			t.Errorf("got tone=%q title=%q, want warn / not-activated", v.Tone, v.Title)
 		}
 	})
+}
+
+func TestRequestReusesBackupStatusAndPropagatesCancellation(t *testing.T) {
+	reads := 0
+	s := &Server{cfg: &config.Config{}, backup: backup.New(backup.Options{EncKey: "test-key",
+		SettingsFn: func(ctx context.Context) (backup.Settings, error) {
+			reads++
+			return backup.Settings{}, ctx.Err()
+		}}, nil)}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := withUserCache(httptest.NewRequestWithContext(ctx, "GET", "/admin/system", nil))
+	for range 2 {
+		st := s.currentBackupStatus(r.Context())
+		if !st.SettingsUnavailable || st.health().Tone != "bad" {
+			t.Fatalf("unavailable status = %+v", st)
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("settings reads=%d; want one per request", reads)
+	}
 }

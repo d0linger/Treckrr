@@ -1,0 +1,35 @@
+rule_files:
+  - ../treckrr-alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: Scheduled backups and rehearsals without any status
+    interval: 1m
+    input_series:
+      - {series: 'treckrr_backup_configured{instance="new"}', values: '0x65'}
+      - {series: 'treckrr_backup_volume_scheduled{instance="new"}', values: '1x65'}
+      - {series: 'treckrr_backup_volume_has_success{instance="new"}', values: '0x65'}
+      - {series: 'treckrr_backup_rehearsal_scheduled{instance="new"}', values: '1x65'}
+      - {series: 'treckrr_backup_rehearsal_has_success{instance="new"}', values: '0x65'}
+      - {series: 'treckrr_backup_configured{instance="disabled"}', values: '0x65'}
+      - {series: 'treckrr_backup_volume_scheduled{instance="disabled"}', values: '0x65'}
+      - {series: 'treckrr_backup_volume_has_success{instance="disabled"}', values: '0x65'}
+      - {series: 'treckrr_backup_rehearsal_scheduled{instance="disabled"}', values: '0x65'}
+      - {series: 'treckrr_backup_rehearsal_has_success{instance="disabled"}', values: '0x65'}
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: TreckrrBackupFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: new}
+            exp_annotations:
+              summary: "Scheduled Treckrr backup has no healthy status"
+              description: "Check the backup settings and status file in Verwaltung > Backup."
+      - eval_time: 65m
+        alertname: TreckrrBackupStale
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: new}
+            exp_annotations: {summary: "No recent successful volume backup"}
+      - eval_time: 65m
+        alertname: TreckrrRestoreTestOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: new}
+            exp_annotations: {summary: "No recent successful scheduled restore rehearsal"}

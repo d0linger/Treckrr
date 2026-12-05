@@ -529,9 +529,11 @@ func (s *Server) currentUser(r *http.Request) *models.User {
 // user is cached too (done), so an anonymous request doesn't re-query either.
 // stale records that the cookie was present but positively unknown to the store.
 type userCache struct {
-	user  *models.User
-	stale bool
-	done  bool
+	backupOnce   sync.Once
+	backupStatus backupStatus
+	user         *models.User
+	stale        bool
+	done         bool
 }
 
 const userCacheKey ctxKey = "usercache"
@@ -694,6 +696,15 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 func staticServer() http.Handler {
 	fs := http.FileServer(http.FS(web.StaticFS()))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Previously cached stylesheets use a separate URL for each weight.
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "fonts/hanken-500.woff2", "fonts/hanken-600.woff2", "fonts/hanken-700.woff2":
+			http.Redirect(w, r, "/static/fonts/hanken-400.woff2", http.StatusPermanentRedirect)
+			return
+		case "fonts/jetbrainsmono-700.woff2":
+			http.Redirect(w, r, "/static/fonts/jetbrainsmono-500.woff2", http.StatusPermanentRedirect)
+			return
+		}
 		// Templates append the content-hash as ?v=<hash>, so a versioned URL changes
 		// whenever the asset changes — it can be cached hard (immutable, 1 year). An
 		// unversioned direct hit (e.g. a bookmark) keeps the short, revalidating

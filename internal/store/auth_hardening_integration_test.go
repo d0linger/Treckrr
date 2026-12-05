@@ -209,8 +209,9 @@ func TestTouchWebauthnCredentialMonotonicIntegration(t *testing.T) {
 		{"synced", 0, true},   // counter-less passkey
 		{"missing", 9, false},
 	} {
-		got, err := st.TouchWebauthnCredential(ctx, []byte(tc.id), tc.count, false)
-		if err != nil || got != tc.want {
+		token, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", store.PasskeyAssertion{CredentialID: []byte(tc.id), PublicKey: []byte("pk"), SignCount: tc.count})
+		got := token != ""
+		if (err != nil && !errors.Is(err, store.ErrNotFound)) || got != tc.want {
 			t.Fatalf("touch %s=%d: advanced=%v err=%v, want %v", tc.id, tc.count, got, err, tc.want)
 		}
 	}
@@ -385,5 +386,78 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 				t.Fatalf("fresh proof rejected: %v", err)
 			}
 		})
+	}
+}
+
+func TestPasskeyProofsAtFinalWriteIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := t.Context()
+	const password = "Passkey-password-123"
+	uid, err := st.CreateUser(ctx, "registration", password, models.RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proof, err := st.VerifyLoginPassword(ctx, "registration", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := proof.EnrollmentBinding(session)
+	register := func(id, token, binding string) error {
+		return st.RegisterWebauthnCredential(ctx, uid, models.WebauthnCredential{
+			CredentialID: []byte(id), PublicKey: []byte("public-test-key"),
+		}, token, binding, time.Hour)
+	}
+	if err := register("first", session, binding); err != nil {
+		t.Fatal(err)
+	}
+	otherSession, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register("changed-session", otherSession, binding); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("step-up from a different session accepted: %v", err)
+	}
+	if _, err := st.DeleteSessionForUser(ctx, uid, store.HashToken(session)); err != nil {
+		t.Fatal(err)
+	}
+	if err := register("signed-out", session, binding); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("signed-out session registered a credential: %v", err)
+	}
+	assertion := store.PasskeyAssertion{CredentialID: []byte("first"), PublicKey: []byte("public-test-key"), SignCount: 1}
+	replaced := assertion
+	replaced.PublicKey = []byte("other-key")
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", replaced); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("assertion from a replaced key accepted: %v", err)
+	}
+	// A later session-write failure must roll back the counter as well.
+	if _, err := pool.ExecContext(ctx, `ALTER TABLE sessions ADD CHECK (user_agent <> 'rejected-fixture')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "rejected-fixture", "", assertion); err == nil {
+		t.Fatal("expected session insert to fail")
+	}
+	before, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", assertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPassword(ctx, uid, "New-passkey-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UserFromSession(ctx, before, time.Hour, time.Hour); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("session issued before recovery survived: %v", err)
+	}
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", assertion); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("revoked credential issued a new session: %v", err)
+	}
+	fresh, err := st.CreateSession(ctx, uid, time.Hour, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register("stale-step-up", fresh, proof.EnrollmentBinding(fresh)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rotated password proof accepted: %v", err)
 	}
 }

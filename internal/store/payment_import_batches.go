@@ -127,7 +127,7 @@ func (s *Store) CreatePaymentImportBatch(ctx context.Context, userID int64, sour
 	}
 	ids := make([]int64, 0, len(rows))
 	for _, row := range rows {
-		if erased[row.NeighborID] {
+		if row.Status == PaymentImportDuplicate || erased[row.NeighborID] {
 			row.Reference, row.PayerName, row.PayerIBAN = "", "", ""
 		}
 		var date any
@@ -399,6 +399,11 @@ func (s *Store) GetPaymentImportBatch(ctx context.Context, id int64) (PaymentImp
 		}
 		if date.Valid {
 			r.TransactionDate = &date.Time
+		}
+		if r.Status == PaymentImportDuplicate {
+			// Historical duplicates can lack a subject id after erasure, so
+			// the report and its CSV cannot rely on joining the subject.
+			r.Reference, r.PayerName, r.PayerIBAN = "", "", ""
 		}
 		out = append(out, r)
 	}

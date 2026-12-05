@@ -143,8 +143,27 @@ func (c *Config) MailEnabled() bool {
 	return strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != ""
 }
 
+func transportTLS(key string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(getenv(key, "true"))) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false", key)
+	}
+}
+
 // Load reads configuration from the environment and validates required values.
 func Load() (*Config, error) {
+	s3TLS, err := transportTLS("S3_USE_SSL")
+	if err != nil {
+		return nil, err
+	}
+	smtpTLS, err := transportTLS("SMTP_STARTTLS")
+	if err != nil {
+		return nil, err
+	}
 	c := &Config{
 		Port:                getenv("APP_PORT", "8080"),
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
@@ -168,7 +187,7 @@ func Load() (*Config, error) {
 		S3AccessKey:         os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey:         os.Getenv("S3_SECRET_KEY"),
 		S3Prefix:            os.Getenv("S3_PREFIX"),
-		S3UseSSL:            strings.EqualFold(getenv("S3_USE_SSL", "true"), "true"),
+		S3UseSSL:            s3TLS,
 		RPID:                getenv("RP_ID", "localhost"),
 		RPOrigin:            getenv("RP_ORIGIN", "http://localhost:8080"),
 		MetricsToken:        os.Getenv("METRICS_TOKEN"),
@@ -177,7 +196,7 @@ func Load() (*Config, error) {
 		SMTPUser:            os.Getenv("SMTP_USER"),
 		SMTPPassword:        os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:            os.Getenv("SMTP_FROM"),
-		SMTPStartTLS:        strings.EqualFold(getenv("SMTP_STARTTLS", "true"), "true"),
+		SMTPStartTLS:        smtpTLS,
 		DemoMode:            strings.EqualFold(getenv("DEMO_MODE", "false"), "true"),
 		UpdateCheck:         strings.EqualFold(getenv("UPDATE_CHECK", "false"), "true"),
 		UpdateCheckURL:      strings.TrimSpace(getenv("UPDATE_CHECK_URL", DefaultUpdateCheckURL)),

@@ -33,6 +33,32 @@ func TestLoadRejectsPlaceholders(t *testing.T) {
 		}
 	})
 
+	for _, key := range []string{"S3_USE_SSL", "SMTP_STARTTLS"} {
+		t.Run(key, func(t *testing.T) {
+			setValid(t)
+			for _, value := range []string{"", " TRUE ", "false", "ture"} {
+				t.Setenv(key, value)
+				cfg, err := Load()
+				if value == "ture" {
+					if err == nil || !strings.Contains(err.Error(), key) {
+						t.Fatalf("invalid TLS setting accepted: %v", err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := cfg.S3UseSSL
+				if key == "SMTP_STARTTLS" {
+					got = cfg.SMTPStartTLS
+				}
+				if got != (value != "false") {
+					t.Errorf("unexpected TLS setting for %q: %t", value, got)
+				}
+			}
+		})
+	}
+
 	t.Run("negative S3 retention is rejected", func(t *testing.T) {
 		setValid(t)
 		t.Setenv("S3_KEEP", "-1")

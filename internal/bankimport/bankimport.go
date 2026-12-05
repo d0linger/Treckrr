@@ -135,6 +135,47 @@ func parseDate(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// csvMoneyColumns selects an unambiguous EUR amount. Legacy exports without a
+// currency indicator use the documented EUR-account convention.
+func csvMoneyColumns(headers []string) (amount, currency int, err error) {
+	amount, currency = -1, -1
+	legacy := true
+	for i, header := range headers {
+		h := strings.ToLower(strings.TrimSpace(header))
+		switch {
+		case strings.Contains(h, "währ"), strings.Contains(h, "waehr"),
+			strings.Contains(h, "currency"), strings.Contains(h, "devise"),
+			strings.Contains(h, "ccy"), h == "whrg", h == "wrg", h == "whg":
+			if currency >= 0 {
+				return -1, -1, errors.New("mehrere Währungsspalten im CSV: bitte einen eindeutigen EUR-Auszug verwenden")
+			}
+			currency = i
+		case strings.Contains(h, "betrag"), strings.Contains(h, "amount"), h == "umsatz", strings.HasPrefix(h, "umsatz "), strings.HasPrefix(h, "umsatz("):
+			// A second amount or an unknown currency qualifier is ambiguous,
+			// even if another column explicitly names euros.
+			if amount >= 0 || !csvEuroAmountHeader.MatchString(h) {
+				return -1, -1, errors.New("Betragsspalte oder Währung im CSV nicht eindeutig: nur EUR wird unterstützt")
+			}
+			amount = i
+		default:
+			// Only the documented legacy format can assume EUR without a
+			// currency column or explicit EUR amount header. An unfamiliar
+			// column might be the bank's own currency indicator.
+			legacy = legacy && csvLegacyField.MatchString(h)
+		}
+	}
+	if amount >= 0 && currency < 0 && !legacy {
+		h := strings.ToLower(headers[amount])
+		if !strings.Contains(h, "eur") && !strings.Contains(h, "€") {
+			return -1, -1, errors.New("unbekannte CSV-Spalten ohne Währungsangabe: bitte eine Spalte Währung oder Betrag (EUR) verwenden")
+		}
+	}
+	return amount, currency, nil
+}
+
+var csvEuroAmountHeader = regexp.MustCompile(`^(betrag|buchungsbetrag|umsatzbetrag|umsatz|amount)(\s*(in\s+)?(eur|euro|€|\(eur\)|\[eur\]|\(€\)))?$`)
+var csvLegacyField = regexp.MustCompile(`^(datum|buchung|buchungsdatum|buchungstag|valuta|valutadatum|wertstellung|wertstellungsdatum|date|verwendungszweck|zweck|referenz|zahlungsreferenz|reference|auftraggeber|name|empfänger|zahler|iban|auftraggeber[- /]iban|auftraggeber[- /]name)$`)
+
 // ParseCSV reads a bank CSV, detecting the delimiter and the columns by header
 // name (Datum/Buchung, Betrag/Umsatz, Verwendungszweck/Referenz, Auftraggeber/Name).
 // Only positive amounts (credits) are returned.
@@ -179,7 +220,10 @@ func ParseCSV(data []byte) ([]Txn, error) {
 		return -1
 	}
 	di := find(-1, "datum", "buchung")
-	ai := find(-1, "betrag", "umsatz", "amount")
+	ai, ci, err := csvMoneyColumns(rows[0])
+	if err != nil {
+		return nil, err
+	}
 	ri := find(-1, "verwendungszweck", "zweck", "referenz", "reference")
 	ii := find(-1, "iban")
 	nameKeys := []string{"auftraggeber", "name", "empfänger", "zahler"}
@@ -189,7 +233,10 @@ func ParseCSV(data []byte) ([]Txn, error) {
 		return nil, fmt.Errorf("es braucht mindestens die Spalten Betrag und Verwendungszweck")
 	}
 	var out []Txn
-	for _, rec := range rows[1:] {
+	for i, rec := range rows[1:] {
+		if ci >= 0 && !strings.EqualFold(col(rec, ci), "EUR") {
+			return nil, fmt.Errorf("CSV-Datenzeile %d: nur eine eindeutige Währung EUR wird unterstützt", i+1)
+		}
 		amt, ok := parseAmount(col(rec, ai))
 		if !ok || !amt.IsPositive() {
 			continue // skip non-credits / unparsable
@@ -246,12 +293,27 @@ func (d camtDoc) entries() []camtEntry {
 }
 
 type camtEntry struct {
+	Status      *camtStatus  `xml:"Sts"`
 	Amt         camtAmt      `xml:"Amt"`
 	CdtDbtInd   string       `xml:"CdtDbtInd"`
 	BookgDt     camtDt       `xml:"BookgDt"`
 	AcctSvcrRef string       `xml:"AcctSvcrRef"` // bank's unique reference for the entry
 	Details     []camtTxDtls `xml:"NtryDtls>TxDtls"`
 }
+type camtStatus struct {
+	Text        string  `xml:",chardata"`
+	Code        string  `xml:"Cd"`
+	Proprietary *string `xml:"Prtry"`
+}
+
+func (s *camtStatus) booked() bool {
+	if s == nil {
+		return true // Historical exports without entry status remain supported.
+	}
+	text, code := strings.TrimSpace(s.Text), strings.TrimSpace(s.Code)
+	return s.Proprietary == nil && ((text == "BOOK" && code == "") || (code == "BOOK" && text == ""))
+}
+
 type camtAmt struct {
 	Value string `xml:",chardata"`
 	Ccy   string `xml:"Ccy,attr"`
@@ -290,9 +352,14 @@ func (d camtTxDtls) amount() (decimal.Decimal, bool) {
 
 // ParseCamt reads a camt.052/.053/.054 message and returns the incoming credits.
 func ParseCamt(data []byte) ([]Txn, error) {
+	txns, _, err := parseCamt(data)
+	return txns, err
+}
+
+func parseCamt(data []byte) ([]Txn, int, error) {
 	var doc camtDoc
 	if err := xml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("camt-Datei konnte nicht gelesen werden: %w", err)
+		return nil, 0, fmt.Errorf("camt-Datei konnte nicht gelesen werden: %w", err)
 	}
 	// A batch entry splits into one booking per detail (splitBatch), so it
 	// counts once per detail; one entry must not carry the file past MaxRows.
@@ -301,13 +368,18 @@ func ParseCamt(data []byte) ([]Txn, error) {
 	for _, e := range entries {
 		bookings += max(1, len(e.Details))
 		if bookings > MaxRows {
-			return nil, errTooManyRows
+			return nil, 0, errTooManyRows
 		}
 	}
 	var out []Txn
+	unbooked := 0
 	for _, e := range entries {
 		if !strings.EqualFold(strings.TrimSpace(e.CdtDbtInd), "CRDT") {
 			continue // only money received
+		}
+		if !e.Status.booked() {
+			unbooked++
+			continue
 		}
 		// Book only explicit-EUR credits: the amount carries a Ccy attribute and the
 		// app books plain euro. Reject a foreign currency (would be mis-booked as EUR)
@@ -367,10 +439,10 @@ func ParseCamt(data []byte) ([]Txn, error) {
 		out = append(out, t)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("keine Zahlungseingänge in der camt-Datei")
+		return nil, unbooked, fmt.Errorf("keine gebuchten EUR-Zahlungseingänge in der camt-Datei")
 	}
 	disambiguateDuplicateHashes(out)
-	return out, nil
+	return out, unbooked, nil
 }
 
 // splitBatch turns one batch entry into per-detail credits. Returns nil unless
@@ -524,12 +596,21 @@ func ParseMT940(data []byte) ([]Txn, error) {
 // Parse picks the parser by sniffing the content: XML → camt.052/053/054,
 // SWIFT tags → MT940, else CSV.
 func Parse(data []byte) ([]Txn, error) {
+	txns, _, err := ParseStatement(data)
+	return txns, err
+}
+
+// ParseStatement also reports the number of unbooked CAMT credit entries
+// excluded from the preview and from the payment deduplication journal.
+func ParseStatement(data []byte) (txns []Txn, unbooked int, err error) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(string(data), "\uFEFF"))
 	if strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<Document") {
-		return ParseCamt(data)
+		return parseCamt(data)
 	}
 	if strings.HasPrefix(trimmed, ":20:") || strings.HasPrefix(trimmed, "{1:") || strings.Contains(trimmed, "\n:61:") {
-		return ParseMT940(data)
+		txns, err = ParseMT940(data)
+	} else {
+		txns, err = ParseCSV(data)
 	}
-	return ParseCSV(data)
+	return txns, 0, err
 }

@@ -259,7 +259,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		redirect(w, r, "/payments/import")
 		return
 	}
-	txns, perr := bankimport.Parse(raw)
+	txns, unbooked, perr := bankimport.ParseStatement(raw)
 	if perr != nil {
 		s.setFlash(w, r, "error", perr.Error())
 		redirect(w, r, "/payments/import")
@@ -295,6 +295,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 	data["Rows"] = rows
 	data["Importable"] = importable
 	data["Total"] = len(rows)
+	data["Unbooked"] = unbooked
 	data["UploadToken"] = token
 	s.render(w, r, "payment_import", data)
 }

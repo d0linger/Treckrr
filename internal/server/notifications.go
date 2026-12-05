@@ -16,9 +16,9 @@ import (
 // center. It is called by the bounded maintenance loop, never by a page GET.
 func (s *Server) RefreshNotifications(ctx context.Context) error {
 	var backupNotice *store.NotificationSource
-	health := s.backupHealth()
+	status := s.currentBackupStatus(ctx)
+	health := status.health()
 	if health.Tone != "ok" {
-		status := s.currentBackupStatus()
 		identity := status.State + ":" + strconv.FormatInt(status.LastBackup.Unix(), 10)
 		if s.backup == nil || !s.backup.Enabled() {
 			identity = "disabled"

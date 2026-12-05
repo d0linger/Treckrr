@@ -32,8 +32,9 @@ func TestCoreOperationScalingIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO entries
-				(neighbor_id,billing_year_id,entry_date,task_label,tractor_label,load_label,hours,hourly_rate,cost,unit,quantity,unit_price)
-				SELECT $1,$2,'2026-03-02','Synthetic performance booking','Synthetic tractor','mittel',1,46,46,'h',1,46 FROM generate_series(1,$3)`, e.neighborID, e.yearID64, size); err != nil {
+				(neighbor_id,billing_year_id,entry_date,task_label,tractor_label,load_label,hours,hourly_rate,cost,unit,quantity,unit_price,tractor_id,meter_start,meter_end)
+				SELECT $1,$2,'2026-03-02','Synthetic performance booking','Synthetic tractor','mittel',1,46,46,'h',1,46,
+				(SELECT tractor_id FROM gespanne WHERE id=$4),step,step+1 FROM generate_series(1,$3) AS step`, e.neighborID, e.yearID64, size, e.gespannID); err != nil {
 				t.Fatal(err)
 			}
 			csrf := e.csrf("/")
@@ -45,6 +46,7 @@ func TestCoreOperationScalingIntegration(t *testing.T) {
 				{"booking_save", "/entries"},
 				{"pdf", fmt.Sprintf("/neighbors/%d/beleg.pdf?year=%d", e.neighborID, e.yearID64)},
 				{"export", fmt.Sprintf("/export/neighbor/%d?year=%d", e.neighborID, e.yearID64)},
+				{"archived_dashboard", fmt.Sprintf("/?year=%d", e.yearID64)},
 			} {
 				// The PDF route serves only a frozen invoice. Create that fixture
 				// after the save samples (issuance locks the account), outside the
@@ -56,6 +58,14 @@ func TestCoreOperationScalingIntegration(t *testing.T) {
 					}
 					if iv.Content == nil || len(iv.Content.Lines) != size+3 {
 						t.Fatal("synthetic invoice does not contain every seeded/saved booking")
+					}
+				}
+				if op.name == "archived_dashboard" {
+					e.setYearStatus("completed")
+					defer e.setYearStatus("in_progress")
+					count, err := e.st.CountInvoiceJournal(e.ctx, e.yearID64)
+					if err != nil || count != 1 {
+						t.Fatalf("closed year archive count=%d, err=%v", count, err)
 					}
 				}
 				for sample := 0; sample < 3; sample++ {
