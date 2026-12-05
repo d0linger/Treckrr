@@ -39,7 +39,7 @@ func TestSchedulerResumesAfterSettingsReadFailure(t *testing.T) {
 	if err := os.Chtimes(old, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	var readErr error = errors.New("settings database unavailable")
+	readErr := errors.New("settings database unavailable")
 	// Use a real archive source with local scheduler state to isolate these
 	// ticks from other tests using the same PostgreSQL fixture.
 	s := New(Options{DatabaseURL: dsn, EncKey: "test-key", Dir: dir, StatusFile: filepath.Join(dir, "status.json"),

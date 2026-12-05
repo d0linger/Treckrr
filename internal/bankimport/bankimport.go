@@ -154,7 +154,7 @@ func csvMoneyColumns(headers []string) (amount, currency int, err error) {
 			// A second amount or an unknown currency qualifier is ambiguous,
 			// even if another column explicitly names euros.
 			if amount >= 0 || !csvEuroAmountHeader.MatchString(h) {
-				return -1, -1, errors.New("Betragsspalte oder Währung im CSV nicht eindeutig: nur EUR wird unterstützt")
+				return -1, -1, errors.New("uneindeutige Betragsspalte oder Währung im CSV: nur EUR wird unterstützt")
 			}
 			amount = i
 		default:

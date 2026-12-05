@@ -40,7 +40,7 @@ func checkRestoreTarget(ctx context.Context, toc, targetURL string) error {
 	if err != nil {
 		return fmt.Errorf("check restore dependencies: %w", err)
 	}
-	return fmt.Errorf("Tabelle %q benötigt das aktuelle Schema. Dieses Archiv mit restore --into-empty in einer leeren Datenbank wiederherstellen", name)
+	return fmt.Errorf("die Tabelle %q benötigt das aktuelle Schema. Dieses Archiv mit restore --into-empty in einer leeren Datenbank wiederherstellen", name)
 }
 
 // Executed inside the transaction on the actual restore destination. Even an
