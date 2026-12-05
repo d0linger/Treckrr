@@ -95,7 +95,8 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	st, pool, year, neighbor := scratchBookingFixture(t)
 	ctx := t.Context()
 	rows := []store.PaymentImportRowInput{
-		{RowNo: 1, TransactionHash: "first", Amount: dec("10"), YearID: year, NeighborID: neighbor, Status: store.PaymentImportPending},
+		{RowNo: 1, TransactionHash: "first", Amount: dec("10"), YearID: year, NeighborID: neighbor, Status: store.PaymentImportPending,
+			PayerName: "synthetic", Reference: "synthetic reference", PayerIBAN: "synthetic IBAN"},
 		{RowNo: 2, TransactionHash: "second", Amount: dec("20"), YearID: year, NeighborID: neighbor, Status: store.PaymentImportPending},
 	}
 	batch, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("a", 64), rows)
@@ -147,6 +148,18 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Report reads redact historical duplicates, so inspect the persisted row
+	// before and after booking discovers the already claimed hash.
+	checkRawRetry := func(status, reference, name, iban string) {
+		t.Helper()
+		var matches bool
+		err := pool.QueryRowContext(ctx, `SELECT status=$2 AND reference=$3 AND payer_name=$4 AND payer_iban=$5
+			FROM payment_import_rows WHERE id=$1`, ids[0], status, reference, name, iban).Scan(&matches)
+		if err != nil || !matches {
+			t.Fatalf("raw retry row %d: unexpected state for %s: %v", ids[0], status, err)
+		}
+	}
+	checkRawRetry(store.PaymentImportPending, rows[0].Reference, rows[0].PayerName, rows[0].PayerIBAN)
 	for i, row := range rows {
 		if fresh, err := book(ctx, ids[i], row); err != nil || fresh != (i == 1) {
 			t.Fatalf("retry row %d: fresh=%t err=%v", i, fresh, err)
@@ -155,6 +168,7 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err := restarted.FinishPaymentImportBatch(ctx, retry, false); err != nil {
 		t.Fatal(err)
 	}
+	checkRawRetry(store.PaymentImportDuplicate, "", "", "")
 	if sum, err := restarted.NeighborPaymentSum(ctx, year, neighbor); err != nil || !sum.Equal(dec("30")) {
 		t.Fatalf("retry cash=%s err=%v", sum, err)
 	}

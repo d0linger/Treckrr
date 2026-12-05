@@ -61,7 +61,7 @@ func (s *Service) acquireSchedulerLease(ctx context.Context) (func() error, bool
 func (s *Service) loadSchedulerState(ctx context.Context, fallback Status) (schedulerState, error) {
 	state := schedulerState{
 		volumeLast: fallback.LastBackup, volumeRetry: s.volRetryAt,
-		s3Last: fallback.LastS3, s3Retry: s.s3RetryAt,
+		s3Last: fallback.S3LastSuccess(), s3Retry: s.s3RetryAt,
 	}
 	if s.db == nil {
 		return state, nil
@@ -96,11 +96,11 @@ func (s *Service) loadSchedulerState(ctx context.Context, fallback Status) (sche
 	}
 	if s3Last.Valid {
 		state.s3Last = s3Last.Time
-	} else if !fallback.LastS3.IsZero() {
+	} else if !state.s3Last.IsZero() {
 		if _, err := s.db.ExecContext(ctx, `
 			UPDATE backup_scheduler_state
 			   SET s3_last_success=$1, updated_at=now()
-			 WHERE id=1 AND s3_last_success IS NULL`, fallback.LastS3); err != nil {
+			 WHERE id=1 AND s3_last_success IS NULL`, state.s3Last); err != nil {
 			return schedulerState{}, fmt.Errorf("seed S3 scheduler state: %w", err)
 		}
 	}

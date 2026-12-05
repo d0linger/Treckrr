@@ -130,9 +130,11 @@ func TestStartSessionClearsTransitionalCookiesIntegration(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: loginCSRFCookie, Value: "login-csrf"})
 	w := httptest.NewRecorder()
 
-	if !s.startSession(w, r, user, nil) {
-		t.Fatalf("startSession status = %d, want success", w.Code)
+	token, err := st.CreateSession(t.Context(), id, sessionTTL, "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.issueSessionCookie(w, r, user, token)
 
 	cookies := responseCookiesByName(t, w)
 	for _, name := range []string{pending2FACookie, loginCSRFCookie} {

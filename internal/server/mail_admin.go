@@ -28,7 +28,7 @@ type adminStatusView struct {
 
 // adminStatus reads the same durable states used by the detailed admin pages.
 func (s *Server) adminStatus(r *http.Request) adminStatusView {
-	v := adminStatusView{Backup: s.backupHealth(), Build: buildLabel()}
+	v := adminStatusView{Backup: s.currentBackupStatus(r.Context()).health(), Build: buildLabel()}
 	ops, err := s.store.OperationsStatus(r.Context())
 	if err != nil {
 		slog.Error("admin status query failed", "err", sanitizeLog(err.Error()))

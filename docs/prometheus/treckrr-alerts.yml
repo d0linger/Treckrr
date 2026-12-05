@@ -19,35 +19,41 @@ groups:
           summary: "Treckrr is not reachable"
           description: "The metrics endpoint has not answered for 5 minutes."
 
+      - alert: TreckrrBackupSettingsUnavailable
+        expr: treckrr_backup_settings_unavailable == 1
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: "Treckrr cannot read the configured backup schedules"
+
       - alert: TreckrrBackupFailed
-        expr: treckrr_backup_configured == 1 and treckrr_backup_ok == 0
+        expr: (treckrr_backup_volume_scheduled == 1 or treckrr_backup_s3_scheduled == 1) and (treckrr_backup_configured == 0 or treckrr_backup_ok == 0)
         for: 30m
         labels: { severity: critical }
         annotations:
-          summary: "The last Treckrr backup failed"
-          description: "Check Verwaltung > Backup; the status file reports a failed run."
+          summary: "Scheduled Treckrr backup has no healthy status"
+          description: "Check the backup settings and status file in Verwaltung > Backup."
 
       - alert: TreckrrBackupStale
-        expr: treckrr_backup_age_seconds > 36 * 3600
+        expr: treckrr_backup_volume_scheduled == 1 and (treckrr_backup_volume_has_success == 0 or treckrr_backup_age_seconds > 36 * 3600)
         for: 30m
         labels: { severity: warning }
         annotations:
-          summary: "No successful Treckrr backup for more than 36 hours"
-          description: "Last success {{ $value | humanizeDuration }} ago."
+          summary: "No recent successful volume backup"
 
       - alert: TreckrrOffsiteBackupFailed
-        expr: treckrr_backup_s3_ok == 0
+        expr: treckrr_backup_s3_scheduled == 1 and (treckrr_backup_s3_has_success == 0 or treckrr_backup_s3_ok == 0)
         for: 1h
         labels: { severity: warning }
         annotations:
-          summary: "The last off-host (S3) backup upload failed"
+          summary: "Scheduled off-host backup has no recorded success or its last attempt failed"
 
       - alert: TreckrrRestoreTestOverdue
-        expr: treckrr_backup_restore_tested_age_seconds > 45 * 86400
+        expr: treckrr_backup_rehearsal_scheduled == 1 and (treckrr_backup_rehearsal_has_success == 0 or treckrr_backup_restore_tested_age_seconds > 45 * 86400)
         for: 1h
         labels: { severity: warning }
         annotations:
-          summary: "No successful restore rehearsal for more than 45 days"
+          summary: "No recent successful scheduled restore rehearsal"
 
       - alert: TreckrrServerErrors
         expr: sum(rate(treckrr_http_responses_total{class="5xx"}[10m])) > 0.05

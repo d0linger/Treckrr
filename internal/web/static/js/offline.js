@@ -425,7 +425,11 @@
 		// A single booking keeps its replay key as queue id; a quick batch carries
 		// one key per row and gets its own id.
 		var id = path === "/entries" ? (queuedField(data, "idempotency_key") || uuid()) : uuid();
-		return put({ id: id, data: data, user: currentUser(), path: path, created: capturedAt.getTime() }).then(function () {
+		var item = { id: id, data: data, user: currentUser(), path: path, created: capturedAt.getTime() };
+		if (submission && submission.rejection) item.rejection = submission.rejection;
+		return put(item).then(function () {
+			// A retained batch is edited from the queue, where saved rows stay locked.
+			if (path === "/entries/quick") f.reset();
 			f.dispatchEvent(new CustomEvent("treckrr:booking-queued"));
 			rotateKeys(f);
 			refreshBadge().catch(function () { /* The booking already committed locally. */ });
@@ -469,20 +473,39 @@
 		if (pendingForms.has(f)) return Promise.resolve();
 		pendingForms.add(f);
 		if (path === "/entries/quick") stampKeys();
-		var body = new URLSearchParams();
-		new FormData(f).forEach(function (v, key) { body.append(key, String(v)); });
+		var body = new URLSearchParams(), at = new Date();
+		new FormData(f).forEach(function (v, key) {
+			body.append(key, path === "/entries/quick" && key === "q_date" && !String(v).trim() ? localDate(at) : String(v));
+		});
 		// The exact submitted payload and keys must survive a lost response.
 		// Reading the live form again could queue different work under the key of
 		// an already-committed request. Lock editing until this attempt settles.
-		var submission = { body: body, at: new Date() };
+		var submission = { body: body, at: at };
 		var unlock = freezeForm(f);
 		var headers = { "Content-Type": "application/x-www-form-urlencoded" };
+		if (path === "/entries/quick") {
+			headers["X-Booking-Response"] = "json";
+			headers.Accept = "application/json, text/plain;q=0.9";
+		}
 		if (f.hasAttribute("data-unified-booking")) headers["X-Booking-Response"] = "json";
 		return timedFetch(path, {
 			method: "POST", credentials: "same-origin", redirect: "manual",
 			headers: headers,
 			body: body.toString()
 		}).then(function (r) {
+			if (path === "/entries/quick") {
+				if (r.status === 204 && r.headers.get("X-Treckrr-Replay") === "accepted") {
+					window.location.assign(accountURL(f));
+					return;
+				}
+				if (r.status === 400 || r.status === 422) {
+					return readReply(r).then(function (reply) {
+						submission.rejection = { status: r.status, message: reply.message, rows: reply.rows };
+						return capture(f, path, "Nicht vollständig gespeichert. Bitte die Zeilen in der Warteschlange prüfen.", submission, unlock);
+					});
+				}
+				return capture(f, path, "Speicherung nicht bestätigt. Die Zeilen bleiben in der Warteschlange. Bitte Anmeldung und Verbindung prüfen.", submission, unlock);
+			}
 			if (r.ok && headers["X-Booking-Response"] && /application\/json/.test(r.headers.get("Content-Type") || "")) {
 				return r.json().then(function (result) {
 					if (result.saved !== true) throw new Error("unconfirmed booking");

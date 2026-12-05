@@ -244,6 +244,71 @@ func TestBankImportMatchingIntegration(t *testing.T) {
 	if changed, err := e.st.DeletePayment(e.ctx, importRows[0].PaymentID); changed || !errors.Is(err, store.ErrImportedPaymentImmutable) {
 		t.Errorf("imported original can be deleted: changed=%v err=%v", changed, err)
 	}
+
+	if err := e.st.AnonymizeNeighbor(e.ctx, nid); err != nil {
+		t.Fatal(err)
+	}
+	page = e.postMultipart("/payments/import/preview", "again.xml", []byte(statement))
+	e.post("/payments/import", url.Values{"upload_token": {extractValue(t, page, "upload_token")}})
+	var duplicateBatch int64
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT batch_id FROM payment_import_rows WHERE transaction_hash=$1
+		AND status='duplicate' AND neighbor_id IS NULL ORDER BY id DESC LIMIT 1`, unmatchedHash).Scan(&duplicateBatch); err != nil {
+		t.Fatal(err)
+	}
+	_, duplicateRows, err := e.st.GetPaymentImportBatch(e.ctx, duplicateBatch)
+	if err != nil || len(duplicateRows) != 3 {
+		t.Fatalf("duplicate batch: %v, %v", duplicateRows, err)
+	}
+	for _, row := range duplicateRows {
+		if row.Status != store.PaymentImportDuplicate || row.Reference != "" || row.PayerName != "" || row.PayerIBAN != "" {
+			t.Fatalf("duplicate retained payer details: %+v", row)
+		}
+	}
+	var retained int
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT count(*) FROM payment_import_rows WHERE batch_id=$1
+		AND (reference<>'' OR payer_name<>'' OR payer_iban<>'')`, duplicateBatch).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("durable duplicate rows retain private fields: %d, %v", retained, err)
+	}
+	// Historical versions persisted this duplicate with no subject ID.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE payment_import_rows SET payer_name='IT-Zahler'
+		WHERE batch_id=$1 AND transaction_hash=$2`, duplicateBatch, unmatchedHash); err != nil {
+		t.Fatal(err)
+	}
+	report = e.get(fmt.Sprintf("/payments/import/batches/%d/report.csv", duplicateBatch))
+	if strings.Contains(report, nonce) || strings.Contains(report, n.IBAN) || strings.Contains(report, "IT-Zahler") {
+		t.Fatal("duplicate CSV report reintroduced payer details")
+	}
+	if err := e.st.AnonymizeNeighbor(e.ctx, nid); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT count(*) FROM payment_import_rows WHERE batch_id=$1
+		AND payer_name<>''`, duplicateBatch).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("erasure left old duplicate details in storage: %d, %v", retained, err)
+	}
+}
+
+func TestForeignCurrencyCSVRejectedAtPreviewAndCommitIntegration(t *testing.T) {
+	e := newItEnv(t)
+	raw := []byte("Betrag;Referenz;Währung\n42;" + e.uname + ";EUR\n10;" + e.uname + ";USD\n")
+	page := e.postMultipart("/payments/import/preview", "mixed.csv", raw)
+	if !strings.Contains(page, "CSV-Datenzeile 2") || strings.Contains(page, `name="upload_token"`) {
+		t.Fatal("mixed currency preview should reject the entire upload")
+	}
+	var uid int64
+	if err := e.pool.QueryRowContext(e.ctx, "SELECT id FROM users WHERE username=$1", e.uname).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	// A token issued by a previous binary must pass the same parser at commit.
+	token, err := e.st.SaveImportUpload(e.ctx, store.ImportUploadPayment, uid, 0, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = e.post("/payments/import", url.Values{"upload_token": {token}})
+	var batches int
+	if err := e.pool.QueryRowContext(e.ctx, "SELECT count(*) FROM payment_import_batches WHERE uploaded_by=$1", uid).Scan(&batches); err != nil ||
+		batches != 0 || !strings.Contains(page, "CSV-Datenzeile 2") {
+		t.Fatalf("mixed currency commit: batches=%d err=%v", batches, err)
+	}
 }
 
 func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {

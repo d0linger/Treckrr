@@ -71,6 +71,32 @@ test.describe("portal draft scope", () => {
   });
 });
 
+test("discard reports a storage failure and keeps the recoverable booking draft", async ({ page }) => {
+  await login(page);
+  const form = await fillQuantity(page, "Entwurf zum Verwerfen");
+  await page.reload();
+  const discard = form.locator("[data-booking-draft-discard]");
+  await expect(discard).toBeVisible();
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) {
+      if (key.startsWith("treckrr:booking-draft:")) {
+        Storage.prototype.removeItem = remove;
+        throw new DOMException("storage unavailable", "SecurityError");
+      }
+      return remove.call(this, key);
+    };
+  });
+  await discard.click();
+  await expect(form.locator("[data-booking-draft-status]")).toContainText("nicht gelöscht");
+  await expect(discard).toBeVisible();
+  await page.reload();
+  await discard.click();
+  await expect(discard).toBeHidden();
+  await page.reload();
+  await expect(discard).toBeHidden();
+});
+
 for (const version of [undefined, "2"]) {
   test(`pre-upgrade flat-rate draft ${version || "without version"} remains a visible account posting`, async ({ page }) => {
     await login(page);

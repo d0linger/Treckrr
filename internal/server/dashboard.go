@@ -199,12 +199,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		CreditCount:   creditCount,
 	}
 	if year.Completed() {
-		documents, err := s.store.ListInvoiceJournal(r.Context(), year.ID)
+		documents, err := s.store.CountInvoiceJournal(r.Context(), year.ID)
 		if err != nil {
 			s.serverError(w, "dashboard: archive documents", err)
 			return
 		}
-		view.ArchiveCount = len(documents)
+		view.ArchiveCount = documents
 	}
 	// Offer "carry over neighbors from the previous year" when one exists and
 	// there are members not yet in this year.
@@ -229,7 +229,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			view.PrevNeighbors = candidates
 		}
 	}
-	quality, err := s.loadDataQuality(r, year)
+	quality, err := s.loadDataQuality(r, year, false)
 	if err != nil {
 		s.serverError(w, "dashboard: data quality", err)
 		return
@@ -260,13 +260,13 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	view.StaleCount = staleCount
 
 	work := make([]dashboardWorkItem, 0, 8)
-	if len(quality.Issues) > 0 {
+	if count := quality.High + quality.Medium; count > 0 {
 		tone := "warn"
 		if quality.High > 0 {
 			tone = "bad"
 		}
 		work = append(work, dashboardWorkItem{
-			Tone: tone, Icon: "!", Title: strconv.Itoa(len(quality.Issues)) + " Stammdaten-Hinweis(e)",
+			Tone: tone, Icon: "!", Title: strconv.Itoa(count) + " Stammdaten-Hinweis(e)",
 			Detail: strconv.Itoa(quality.High) + " wichtig · " + strconv.Itoa(quality.Medium) + " ergänzen",
 			Href:   "/data-quality?year=" + strconv.FormatInt(year.ID, 10),
 		})
@@ -298,7 +298,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if user.IsAdmin {
-			backup := s.backupHealth()
+			backup := s.currentBackupStatus(r.Context()).health()
 			if backup.Tone != "ok" {
 				work = append(work, dashboardWorkItem{Tone: backup.Tone, Icon: "B", Title: backup.Title,
 					Detail: backup.AgeLabel, Href: "/admin/backup"})

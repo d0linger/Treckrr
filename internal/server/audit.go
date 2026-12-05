@@ -267,11 +267,15 @@ func (s *Server) auditLoginDenial(r *http.Request, username, action, detail stri
 }
 
 func (s *Server) admitLoginAudit(r *http.Request, event string) bool {
+	return s.admitAuditSample(r, "audit:"+event+":"+s.limiterIP(r))
+}
+
+func (s *Server) admitAuditSample(r *http.Request, key string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	first, err := s.store.RateLimitAdmit(ctx, "audit:"+event+":"+s.limiterIP(r), 1, loginWindow)
+	first, err := s.store.RateLimitAdmit(ctx, key, 1, loginWindow)
 	if err != nil {
-		slog.Error("login denial audit admission failed", "err", sanitizeLog(err.Error()))
+		slog.Error("denial audit admission failed", "err", sanitizeLog(err.Error()))
 		return false
 	}
 	return first

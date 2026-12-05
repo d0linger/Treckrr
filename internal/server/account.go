@@ -17,12 +17,19 @@ const recoveryCodeCount = 10
 
 func acctLimitKey(userID int64) string { return "acct:" + itoa64(userID) }
 
+// Record every blocked step-up in metrics and at most one audit entry per affected account and window.
+func (s *Server) auditSensitiveDenial(r *http.Request, userID int64) {
+	metrics.Inc(metrics.RateLimitTrips)
+	if s.admitAuditSample(r, "audit:sensitive:"+itoa64(userID)) {
+		s.audit(r, "rate_limited", "user", userID, "zu viele Versuche bei sensibler Aktion")
+	}
+}
+
 // sensitiveBlocked reports (and flashes/redirects) whether the per-user limiter
 // for password / 2FA verification is currently tripped.
 func (s *Server) sensitiveBlocked(w http.ResponseWriter, r *http.Request, userID int64, redirectTo string) bool {
 	if s.logins.blocked(r.Context(), acctLimitKey(userID)) {
-		metrics.Inc(metrics.RateLimitTrips)
-		s.audit(r, "rate_limited", "user", userID, "zu viele Versuche bei sensibler Aktion")
+		s.auditSensitiveDenial(r, userID)
 		s.setFlash(w, r, "error", "Zu viele Versuche. Bitte in einigen Minuten erneut versuchen.")
 		redirect(w, r, redirectTo)
 		return true
@@ -36,7 +43,7 @@ func (s *Server) sensitiveAdmit(w http.ResponseWriter, r *http.Request, userID i
 		return false
 	}
 	if !allowed {
-		metrics.Inc(metrics.RateLimitTrips)
+		s.auditSensitiveDenial(r, userID)
 		s.setFlash(w, r, "error", "Zu viele Versuche. Bitte in einigen Minuten erneut versuchen.")
 		redirect(w, r, redirectTo)
 	}

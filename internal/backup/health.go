@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"context"
 	"strings"
 	"time"
 )
@@ -50,6 +49,3 @@ func CheckSchedule(expr string, last time.Time, failed bool, now time.Time) Sche
 	}
 	return h
 }
-
-// Schedule returns the same live destination settings used by the scheduler.
-func (s *Service) Schedule(ctx context.Context) Settings { return s.currentSettings(ctx) }

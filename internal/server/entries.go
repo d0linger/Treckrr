@@ -1706,6 +1706,7 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 	// success nor permanent rejection: the batch would sit in the queue forever,
 	// re-POSTed on every page load, with the badge stuck.
 	replay := r.Header.Get("X-Offline-Replay") == "1"
+	interactive := r.Header.Get("X-Booking-Response") == "json"
 	var rows []*quickRow
 	// rejectRows answers a replay with the status of every row by key, so the
 	// queue can show which rows are stored and keep those read-only.
@@ -1728,7 +1729,7 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 		}{msg, states})
 	}
 	reject := func(status int, msg, redirectTo string) {
-		if replay {
+		if replay || interactive {
 			if status == http.StatusUnprocessableEntity {
 				rejectRows(msg)
 				return
@@ -1925,7 +1926,11 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 	// count, so the client surfaces the message instead of silently dropping a
 	// day of captured work. The saved rows carry idempotency keys, so nothing
 	// duplicates if the operator retries the retained batch with its original keys.
-	if replay {
+	if interactive && len(rows) == 0 {
+		rejectRows("Keine gültigen Zeilen (Gespann und Stunden erforderlich).")
+		return
+	}
+	if replay || (interactive && invalid > 0) {
 		if invalid == 0 {
 			acknowledgeOfflineReplay(w)
 			return
@@ -1952,6 +1957,10 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "success", fmt.Sprintf("%d Buchungen + %d Mannstunden gespeichert.", created, paired))
 	default:
 		s.setFlash(w, r, "success", fmt.Sprintf("%d Buchungen gespeichert.", created))
+	}
+	if interactive {
+		acknowledgeOfflineReplay(w)
+		return
 	}
 	redirect(w, r, neighborBookingsURL(neighborID, yearID))
 }
