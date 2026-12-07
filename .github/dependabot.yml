@@ -44,6 +44,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # securego/gosec is pinned to a commit that is not a release tag (see the
+    # note in security.yml), so Dependabot follows the default branch and
+    # proposes every upstream commit, none of which changes the scanner image.
+    # Move that pin by hand when gosec publishes a release.
+    ignore:
+      - dependency-name: "securego/gosec"
 
   # Playwright end-to-end suite (e2e/package.json). Its own ecosystem because the
   # e2e harness has no Go module and would otherwise go unwatched entirely.

@@ -29,8 +29,9 @@ jobs:
       - name: Run gosec
         # gosec retargets action.yml's scanner image only after tagging, so a
         # release tag's commit still runs the previous release. Pin the commit
-        # whose action.yml names that release's image, and check that label
-        # when accepting a Dependabot bump of this line.
+        # whose action.yml names that release's image. Dependabot ignores this
+        # action (see dependabot.yml): a pin that is not a tag makes it propose
+        # every upstream commit. Move the pin by hand on a gosec release.
         uses: securego/gosec@f9d10b5c8edb2590a10683c8d1e72520491621aa # v2.30.0
         env:
           # Use the patched Go 1.26 analyzer toolchain; the application builds
