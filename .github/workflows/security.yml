@@ -31,7 +31,7 @@ jobs:
         # release tag's commit still runs the previous release. Pin the commit
         # whose action.yml names that release's image, and check that label
         # when accepting a Dependabot bump of this line.
-        uses: securego/gosec@f9d10b5c8edb2590a10683c8d1e72520491621aa # v2.30.0
+        uses: securego/gosec@fefdb8b4578bf00a03535f246435ed4098ed45e8 # v2.30.0
         env:
           # Use the patched Go 1.26 analyzer toolchain; the application builds
           # on Go 1.27, whose export data this gosec build cannot read.
