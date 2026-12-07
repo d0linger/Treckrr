@@ -42,11 +42,15 @@ RUN go build -trimpath -mod=readonly \
     -o /out/treckrr ./cmd/treckrr
 
 # ---------- Runtime stage ----------
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Non-root user & CA certs (for completeness; app talks only to local DB).
 # postgresql18-client provides pg_dump/pg_restore for encrypted backups; the
 # major version must match the Postgres server (postgres:18-alpine).
+# Keep the versioned package: Alpine's default PostgreSQL may be a newer major
+# (19 on Alpine 3.25), and its shared libpq follows that default. The 18 tools
+# link against the newer libpq, which is supported; what has to stay on the
+# server's major is pg_dump/pg_restore, and only the versioned package pins it.
 # `apk upgrade` FIRST, and this is not optional hygiene. The digest pin above
 # fixes the starting layer, which means the packages baked into it stay frozen at
 # whatever Alpine shipped when that layer was built — while the Alpine repository
