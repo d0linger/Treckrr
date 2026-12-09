@@ -105,6 +105,27 @@ func TestQuickEntriesOverLimitIsRejectedBeforeAnyQuery(t *testing.T) {
 	}
 }
 
+func TestQuickEntriesMalformedFormResponse(t *testing.T) {
+	s, _ := quickServer(t)
+	for _, tc := range []struct{ header, value, contentType string }{
+		{"X-Booking-Response", "json", "text/plain"},
+		{"X-Offline-Replay", "1", "text/plain"},
+		{"", "", "text/html"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/entries/quick", strings.NewReader("q_hours=%"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if tc.header != "" {
+			req.Header.Set(tc.header, tc.value)
+		}
+		rr := httptest.NewRecorder()
+		s.handleQuickEntries(rr, req)
+		if rr.Code != http.StatusBadRequest || !strings.HasPrefix(rr.Header().Get("Content-Type"), tc.contentType) ||
+			!strings.Contains(rr.Body.String(), "Die Anfrage konnte nicht verarbeitet werden") {
+			t.Errorf("%s: got %d %q %q", tc.header, rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
+		}
+	}
+}
+
 func TestQuickEntriesAtLimitIsNotRejected(t *testing.T) {
 	s, queries := quickServer(t)
 

@@ -252,10 +252,12 @@
 		setTimeout(function () { t.remove(); }, 4000);
 	}
 
-	/** Reads a replay answer: JSON ({message, rows}) from this server, else text. */
+	/** Accepts structured or plain-text booking errors; other documents use the queue's default message. */
 	function readReply(r) {
 		if (r.type === "opaqueredirect") return Promise.resolve({ message: "" });
-		var json = (r.headers.get("Content-Type") || "").indexOf("application/json") === 0;
+		var type = (r.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+		var json = type === "application/json";
+		if (!json && type !== "text/plain") return Promise.resolve({ message: "" });
 		return (json ? r.json() : r.text().then(function (text) { return { message: text }; }))
 			.catch(function () { return { message: "" }; })
 			.then(function (reply) {

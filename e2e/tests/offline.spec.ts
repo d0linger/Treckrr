@@ -227,7 +227,7 @@ async function reportOnline(page: Page) {
   await page.evaluate(() => { Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true }); });
 }
 
-for (const outcome of ["expired", "partial", "unexpected-success"] as const) {
+for (const outcome of ["expired", "partial", "unexpected-success", "html-error"] as const) {
   test(`first online quick save retains original rows after ${outcome}`, async ({ page }) => {
     await reportOnline(page);
     let keys: string[] = [];
@@ -237,6 +237,7 @@ for (const outcome of ["expired", "partial", "unexpected-success"] as const) {
       keys = new URLSearchParams(request.postData()!).getAll("q_key");
       if (outcome === "expired") return route.fulfill({ status: 303, headers: { Location: "/login" } });
       if (outcome === "unexpected-success") return route.fulfill({ status: 204 });
+      if (outcome === "html-error") return route.fulfill({ status: 400, contentType: "text/html", body: "<!doctype html><title>Proxy error</title>" });
       return route.fulfill({ status: 422, json: {
         message: "Zeile 2 prüfen",
         rows: { [keys[0]]: { status: "saved" }, [keys[1]]: { status: "invalid" } },
@@ -251,6 +252,10 @@ for (const outcome of ["expired", "partial", "unexpected-success"] as const) {
     if (outcome === "partial") {
       expect(item.rejection.rows[keys[0]].status).toBe("saved");
       expect(item.rejection.rows[keys[1]].status).toBe("invalid");
+    }
+    if (outcome === "html-error") {
+      expect(item.rejection.status).toBe(400);
+      expect(item.rejection.message).toBe("");
     }
   });
 }
@@ -417,7 +422,7 @@ test("discarding is blocked while the booking is being sent", async ({ page, con
   await page.route("**/entries", async route => {
     started = true;
     await release;
-    await route.fulfill({ status: 422, body: "Person fehlt." });
+    await route.fulfill({ status: 422, contentType: "text/plain", body: "Person fehlt." });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();

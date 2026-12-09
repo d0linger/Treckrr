@@ -23,7 +23,7 @@ type backupStatus struct {
 	SettingsUnavailable bool
 	Enabled             bool   // a BACKUP_ENCRYPTION_KEY is configured (on-demand available)
 	Configured          bool   // a status.json exists (scheduled backups have run)
-	State               string // "ok" | "stale" | "failed" | "none"
+	State               string // "ok" | "stale" | "failed" | "none" | "unknown"
 	LastBackup          time.Time
 	AgeHours            int
 	SizeLabel           string

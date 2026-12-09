@@ -460,7 +460,7 @@
 	box-shadow: 0 0 0 4px color-mix(in srgb, var(--muted) 18%, transparent); }
 .bkp--ok .bkp__dot { background: var(--pay); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pay) 20%, transparent); }
 .bkp--stale .bkp__dot { background: #e0a03a; box-shadow: 0 0 0 4px color-mix(in srgb, #e0a03a 22%, transparent); }
-.bkp--failed .bkp__dot { background: var(--owe); box-shadow: 0 0 0 4px color-mix(in srgb, var(--owe) 22%, transparent); }
+.bkp--failed .bkp__dot, .bkp--unknown .bkp__dot { background: var(--owe); box-shadow: 0 0 0 4px color-mix(in srgb, var(--owe) 22%, transparent); }
 .bkp__state { font-size: 1.1rem; font-weight: 800; }
 /* Status overview as small tiles (matches the panel mockup). */
 .bkp__meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: .5rem; margin: .9rem 0 0; }

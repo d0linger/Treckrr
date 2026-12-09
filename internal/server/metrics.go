@@ -70,19 +70,15 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	gauge("treckrr_backup_settings_unavailable", "1 when backup schedule settings could not be read.", okVal(bs.SettingsUnavailable))
 	rehearsal := bs.Enabled && s.cfg.BackupRehearseCron != "" && s.cfg.BackupRehearseURL != ""
 	now := time.Now()
-	for _, dest := range []struct {
-		name      string
-		scheduled bool
-		success   time.Time
-	}{
-		{"volume", bs.Enabled && bs.Settings.VolumeCron != "", bs.LastBackup},
-		{"s3", bs.Enabled && s.backup.S3Enabled() && bs.Settings.S3Cron != "", bs.S3Health.LastSuccess},
-		{"rehearsal", rehearsal, bs.RestoreTested},
-	} {
-		prefix := "treckrr_backup_" + dest.name
-		gauge(prefix+"_scheduled", "1 when the "+dest.name+" schedule is enabled.", okVal(dest.scheduled))
-		gauge(prefix+"_has_success", "1 when a successful "+dest.name+" timestamp is recorded.", okVal(!dest.success.IsZero() && !dest.success.After(now)))
+	hasSuccess := func(last time.Time) float64 {
+		return okVal(!last.IsZero() && !last.After(now))
 	}
+	gauge("treckrr_backup_volume_scheduled", "1 when the volume schedule is enabled.", okVal(bs.Enabled && bs.Settings.VolumeCron != ""))
+	gauge("treckrr_backup_s3_scheduled", "1 when the s3 schedule is enabled.", okVal(bs.Enabled && s.backup.S3Enabled() && bs.Settings.S3Cron != ""))
+	gauge("treckrr_backup_rehearsal_scheduled", "1 when the rehearsal schedule is enabled.", okVal(rehearsal))
+	gauge("treckrr_backup_volume_has_success", "1 when a successful volume timestamp is recorded.", hasSuccess(bs.LastBackup))
+	gauge("treckrr_backup_s3_has_success", "1 when a successful s3 timestamp is recorded.", hasSuccess(bs.S3Health.LastSuccess))
+	gauge("treckrr_backup_rehearsal_has_success", "1 when a successful rehearsal timestamp is recorded.", hasSuccess(bs.RestoreTested))
 	if bs.Configured {
 		gauge("treckrr_backup_ok", "1 when the last backup run succeeded.", okVal(bs.State == "ok"))
 		if !bs.LastBackup.IsZero() && !bs.LastBackup.After(now) {

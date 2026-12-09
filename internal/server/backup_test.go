@@ -2,15 +2,78 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/d0linger/treckrr/internal/backup"
 	"github.com/d0linger/treckrr/internal/config"
+	"github.com/d0linger/treckrr/internal/store"
+	"github.com/d0linger/treckrr/internal/web"
 )
+
+func TestBackupPageExplainsUnavailableSettingsAndRetries(t *testing.T) {
+	t.Parallel()
+	tpl, err := web.Templates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A closed store models a database outage without opening a connection.
+	db, err := sql.Open("pgx", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	readErr := errors.New("settings read failed")
+	s := &Server{cfg: &config.Config{BackupStatusFile: path}, store: store.New(db, "test-key"), templates: tpl,
+		backup: backup.New(backup.Options{EncKey: "test-key", Dir: dir, SettingsFn: func(context.Context) (backup.Settings, error) {
+			return backup.Settings{VolumeCron: "0 3 * * *"}, readErr
+		}}, nil)}
+	get := func() string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.handleBackupStatus(w, httptest.NewRequest(http.MethodGet, "/admin/backup", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /admin/backup returned %d", w.Code)
+		}
+		return w.Body.String()
+	}
+	for _, withHistory := range []bool{false, true} {
+		if withHistory {
+			if err := os.WriteFile(path, []byte(`{"ok":true,"last_backup":"2026-03-01T04:05:00Z"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page := get()
+		for _, want := range []string{"Backup-Einstellungen nicht lesbar", "Zeitplan und Aufbewahrungsregeln", `href="/admin/backup">Einstellungen erneut laden</a>`} {
+			if !strings.Contains(page, want) {
+				t.Errorf("history=%t: missing %q", withHistory, want)
+			}
+		}
+		for _, wrong := range []string{"Kein geplantes Backup", "Noch kein Volume-Backup gelaufen", "Volume-Zeitplan", `action="/admin/backup/settings"`} {
+			if strings.Contains(page, wrong) {
+				t.Errorf("history=%t: displayed %q during settings outage", withHistory, wrong)
+			}
+		}
+		if strings.Contains(page, "Letztes Volume-Backup") != withHistory {
+			t.Errorf("history=%t: wrong historical backup visibility", withHistory)
+		}
+	}
+	readErr = nil
+	if page := get(); strings.Contains(page, "Einstellungen erneut laden") || !strings.Contains(page, `action="/admin/backup/settings"`) {
+		t.Error("reloading after settings recovery did not restore the schedule form")
+	}
+}
 
 // A future last_backup timestamp (clock skew or a bad write) must not read as
 // "ok": the age is clamped to zero and the state flagged stale.

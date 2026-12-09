@@ -1695,7 +1695,7 @@ type quickRowStatus struct {
 // (date, fixed gespann, hours).
 func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		s.badRequest(w, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
+		s.badFormRequest(w, r, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
 		return
 	}
 	neighborID := formInt64(r, "neighbor_id")
@@ -1869,7 +1869,7 @@ func (s *Server) handleQuickEntries(w http.ResponseWriter, r *http.Request) {
 	if pending > 0 {
 		year, err := s.store.GetBillingYear(r.Context(), yearID)
 		if errors.Is(err, store.ErrNotFound) {
-			s.badRequest(w, "Unbekanntes Abrechnungsjahr")
+			s.badFormRequest(w, r, "Unbekanntes Abrechnungsjahr")
 			return
 		} else if err != nil {
 			s.serverError(w, "quick entries: load year", err)

@@ -450,6 +450,7 @@ func TestPasskeyProofsAtFinalWriteIntegration(t *testing.T) {
 	if _, err := st.UserFromSession(ctx, before, time.Hour, time.Hour); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("session issued before recovery survived: %v", err)
 	}
+	assertion.SignCount++
 	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", assertion); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("revoked credential issued a new session: %v", err)
 	}

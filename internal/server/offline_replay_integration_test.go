@@ -217,6 +217,18 @@ func TestReplayValidationIntegration(t *testing.T) {
 	e := newItEnv(t)
 	nid, yid := itoa64(e.neighborID), itoa64(e.yearID64)
 
+	t.Run("quick entries for a missing year", func(t *testing.T) {
+		form := url.Values{"year_id": {"-1"}, "neighbor_id": {nid}, "q_date": {"2026-05-08"},
+			"q_gespann": {itoa64(e.gespannID)}, "q_hours": {"1"}, "q_key": {e.uname + "-missing-year"}}
+		for _, interactive := range []bool{false, true} {
+			res := e.bookingResponse("/entries/quick", form, true, interactive)
+			if res.status != http.StatusBadRequest || !strings.HasPrefix(res.header.Get("Content-Type"), "text/plain") ||
+				strings.TrimSpace(res.body) != "Unbekanntes Abrechnungsjahr" {
+				t.Fatalf("interactive=%t: got %d %q %q", interactive, res.status, res.header.Get("Content-Type"), res.body)
+			}
+		}
+	})
+
 	res := e.replay("/entries/quick", url.Values{"year_id": {yid}, "neighbor_id": {nid},
 		"q_date": {"", "2026-05-08"}, "q_gespann": {itoa64(e.gespannID), itoa64(e.gespannID)},
 		"q_hours": {"1", "2"}, "q_key": {e.uname + "-d1", e.uname + "-d2"}}, false)
