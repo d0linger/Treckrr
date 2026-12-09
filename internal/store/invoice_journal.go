@@ -61,6 +61,14 @@ func (r JournalRow) CountsForRevenue() bool {
 	}
 }
 
+// CountInvoiceJournal counts the exact document set used by ListInvoiceJournal.
+func (s *Store) CountInvoiceJournal(ctx context.Context, yearID int64) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM invoices iv
+		JOIN neighbors n ON n.id=iv.neighbor_id WHERE iv.billing_year_id=$1`, yearID).Scan(&count)
+	return count, err
+}
+
 // ListInvoiceJournal returns every invoice-family document of a year in
 // chronological order.
 func (s *Store) ListInvoiceJournal(ctx context.Context, yearID int64) ([]JournalRow, error) {

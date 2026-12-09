@@ -9,3 +9,7 @@ go.sum text eol=lf
 *.sh text eol=lf
 graphify-out/graph.json merge=graphify
 Dockerfile text eol=lf
+internal/web/assets/css/*.css text eol=lf
+internal/web/assets/js/*.js text eol=lf
+internal/web/static/css/app.css text eol=lf
+internal/web/static/js/app.js text eol=lf

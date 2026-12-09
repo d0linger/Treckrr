@@ -24,13 +24,22 @@ type replayResult struct {
 // token, no redirect following, and optionally JSON for per-row answers.
 func (e *itEnv) replay(path string, form url.Values, acceptJSON bool) replayResult {
 	e.t.Helper()
+	return e.bookingResponse(path, form, acceptJSON, false)
+}
+
+func (e *itEnv) bookingResponse(path string, form url.Values, acceptJSON, interactive bool) replayResult {
+	e.t.Helper()
 	form.Set("csrf_token", e.csrf("/"))
 	req, err := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Offline-Replay", "1")
+	if interactive {
+		req.Header.Set("X-Booking-Response", "json")
+	} else {
+		req.Header.Set("X-Offline-Replay", "1")
+	}
 	if acceptJSON {
 		req.Header.Set("Accept", "application/json, text/plain;q=0.9")
 	}
@@ -154,8 +163,8 @@ func TestReplayDedupesBeforeValidationIntegration(t *testing.T) {
 				"q_date": {"2026-05-06", "2026-05-07"}, "q_gespann": {itoa64(e.gespannID), itoa64(e.gespannID)},
 				"q_hours": {hours1, "2"}, "q_key": {k1, k2}}
 		}
-		if res := e.replay("/entries/quick", batch("1"), true); res.status != http.StatusNoContent {
-			t.Fatalf("first replay = %d %s", res.status, res.body)
+		if res := e.bookingResponse("/entries/quick", batch("1"), true, true); res.status != http.StatusNoContent {
+			t.Fatalf("first online batch = %d %s", res.status, res.body)
 		}
 		var ids []int64
 		rows, err := e.pool.QueryContext(e.ctx, `SELECT id FROM entries WHERE idempotency_key IN ($1,$2)`, k1, k2)
@@ -178,7 +187,7 @@ func TestReplayDedupesBeforeValidationIntegration(t *testing.T) {
 		e.setYearStatus(models.YearInProgress)
 		// SYN-03: a saved row "corrected" under its old key is a conflict, not a
 		// silent no-op, and the answer names each row's state by key.
-		res := e.replay("/entries/quick", batch("4"), true)
+		res := e.bookingResponse("/entries/quick", batch("4"), true, true)
 		if res.status != http.StatusUnprocessableEntity {
 			t.Fatalf("changed batch retry = %d %s, want 422", res.status, res.body)
 		}
@@ -207,6 +216,18 @@ func TestReplayDedupesBeforeValidationIntegration(t *testing.T) {
 func TestReplayValidationIntegration(t *testing.T) {
 	e := newItEnv(t)
 	nid, yid := itoa64(e.neighborID), itoa64(e.yearID64)
+
+	t.Run("quick entries for a missing year", func(t *testing.T) {
+		form := url.Values{"year_id": {"-1"}, "neighbor_id": {nid}, "q_date": {"2026-05-08"},
+			"q_gespann": {itoa64(e.gespannID)}, "q_hours": {"1"}, "q_key": {e.uname + "-missing-year"}}
+		for _, interactive := range []bool{false, true} {
+			res := e.bookingResponse("/entries/quick", form, true, interactive)
+			if res.status != http.StatusBadRequest || !strings.HasPrefix(res.header.Get("Content-Type"), "text/plain") ||
+				strings.TrimSpace(res.body) != "Unbekanntes Abrechnungsjahr" {
+				t.Fatalf("interactive=%t: got %d %q %q", interactive, res.status, res.header.Get("Content-Type"), res.body)
+			}
+		}
+	})
 
 	res := e.replay("/entries/quick", url.Values{"year_id": {yid}, "neighbor_id": {nid},
 		"q_date": {"", "2026-05-08"}, "q_gespann": {itoa64(e.gespannID), itoa64(e.gespannID)},

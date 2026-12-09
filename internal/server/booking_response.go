@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+// badFormRequest returns a plain-text reason to booking clients and renders the error page for native forms.
+func (s *Server) badFormRequest(w http.ResponseWriter, r *http.Request, message string) {
+	if isOfflineReplay(r) || r.Header.Get("X-Booking-Response") == "json" {
+		http.Error(w, message, http.StatusBadRequest)
+		return
+	}
+	s.badRequest(w, message)
+}
+
 // bookingSuccess answers the progressive form only after storage succeeded.
 // Validation redirects deliberately do not carry this acknowledgement, so a
 // browser cannot discard an unsaved draft just because it received a redirect.

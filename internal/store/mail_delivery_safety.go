@@ -235,12 +235,12 @@ func (s *Store) ProcessMailOutbox(ctx context.Context,
 func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly bool,
 	send MailSender,
 ) (status string, attempted bool, err error) {
-	current, err := s.dunningMailCurrent(ctx, m)
+	current, err := s.mailIntentCurrent(ctx, m)
 	if err != nil {
 		return "", false, err
 	}
 	if !current {
-		status, err := s.holdStaleDunningMail(ctx, m, MailStatusPending, 0)
+		status, err := s.holdStaleMail(ctx, m, MailStatusPending, 0)
 		return status, false, err
 	}
 	var attempts, attemptSeq int
@@ -286,12 +286,12 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 	// that write fails the transport aborts before DATA, so the mail is
 	// definitely not delivered and the ordinary retry path applies.
 	sendCtx := mail.WithDataStartHook(ctx, func(hookCtx context.Context) error {
-		current, err := s.dunningMailCurrent(hookCtx, m)
+		current, err := s.mailIntentCurrent(hookCtx, m)
 		if err != nil {
 			return err
 		}
 		if !current {
-			return errStaleDunningMail
+			return errStaleMail
 		}
 		tx, err := s.db.BeginTx(hookCtx, nil)
 		if err != nil {
@@ -318,8 +318,8 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 		return tx.Commit()
 	})
 	sendErr := send(sendCtx, m.MessageID, m.Recipient, m.Subject, m.Body, m.AttName, m.AttType, m.AttData)
-	if errors.Is(sendErr, errStaleDunningMail) {
-		status, err := s.holdStaleDunningMail(ctx, m, MailStatusSending, attemptSeq)
+	if errors.Is(sendErr, errStaleMail) {
+		status, err := s.holdStaleMail(ctx, m, MailStatusSending, attemptSeq)
 		return status, true, err
 	}
 	if sendErr == nil {

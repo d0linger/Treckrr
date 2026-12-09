@@ -90,7 +90,7 @@ func setupLogging() {
 }
 
 // newBackup builds the backup service. The schedule is read live from the DB
-// (GUI-editable) via SettingsFn, falling back to the BACKUP_* env.
+// (GUI-editable) via SettingsFn; environment defaults only seed new settings.
 func newBackup(cfg *config.Config, pool *sql.DB, st *store.Store, maxBytes int64, cli bool) *backup.Service {
 	return backup.New(backup.Options{
 		DatabaseURL:        cfg.DatabaseURL,
@@ -111,15 +111,9 @@ func newBackup(cfg *config.Config, pool *sql.DB, st *store.Store, maxBytes int64
 			LegacyPrefix: cfg.S3LegacyPrefix,
 			UseSSL:       cfg.S3UseSSL,
 		},
-		SettingsFn: func(ctx context.Context) backup.Settings {
-			s, err := st.GetBackupSettings(ctx)
-			if err != nil {
-				return backup.Settings{
-					VolumeCron: "0 3 * * *", VolumeKeep: cfg.BackupKeep,
-					S3Cron: "0 4 * * *", S3Keep: cfg.S3Keep,
-				}
-			}
-			return backup.Settings(s)
+		SettingsFn: func(ctx context.Context) (backup.Settings, error) {
+			settings, err := st.GetBackupSettings(ctx)
+			return backup.Settings(settings), err
 		},
 	}, pool)
 }
@@ -168,6 +162,9 @@ func run() error {
 	}
 
 	st := store.New(pool, cfg.EncryptionSecret)
+	if err := st.HoldMailOnRecovery(ctx); err != nil {
+		return fmt.Errorf("quarantine mail after interrupted restore: %w", err)
+	}
 	if err := st.EnsureAdmin(ctx, cfg.AdminUsername, cfg.AdminPassword, cfg.AdminPasswordReset); err != nil {
 		return err
 	}
@@ -225,21 +222,6 @@ func run() error {
 		return err
 	}
 	srv.SetRestoreLease(appLease.Exclusive)
-	var leaseWG sync.WaitGroup
-	leaseWG.Add(1)
-	go func() {
-		defer leaseWG.Done()
-		// A heartbeat every 5s; each ping has its own longer timeout inside
-		// Monitor, so one slow round trip under load is not a lost lease.
-		if err := appLease.Monitor(ctx, 5*time.Second); err != nil {
-			// The advisory lock vanished with its PostgreSQL session. Do not
-			// attempt to reacquire it: an offline restore may already own the
-			// exclusive lock. Remove readiness first, then begin shutdown.
-			srv.FailClosed()
-			slog.Error("application maintenance lease lost; shutting down", "err", err)
-			stop()
-		}
-	}()
 	go func() { defer purgeWG.Done(); purgeLoop(ctx, cfg, st, srv) }()
 
 	httpServer := &http.Server{
@@ -255,19 +237,42 @@ func run() error {
 		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 	}
 
-	go func() {
-		slog.Info("listening", "addr", ":"+cfg.Port)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("server error", "err", err)
+	monitor := func() error {
+		if err := appLease.Monitor(ctx, 5*time.Second); err != nil {
+			// Remove readiness before stopping: an offline restore may already
+			// own the exclusive database lease.
+			srv.FailClosed()
+			return fmt.Errorf("application maintenance lease lost: %w", err)
+		}
+		return nil
+	}
+	slog.Info("listening", "addr", ":"+cfg.Port)
+	return supervise(ctx, stop, monitor, httpServer.ListenAndServe, func() error {
+		slog.Info("shutting down")
+		return drainAndStop(srv, httpServer, &bkWG, &purgeWG, time.Now().Add(shutdownBudget))
+	})
+}
+
+// supervise preserves worker failures while still allowing an orderly drain.
+func supervise(ctx context.Context, stop context.CancelFunc, monitor, serve, drain func() error) error {
+	var workers sync.WaitGroup
+	var leaseErr, listenerErr error
+	workers.Go(func() {
+		leaseErr = monitor()
+		if leaseErr != nil {
 			stop()
 		}
-	}()
-
+	})
+	workers.Go(func() {
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			listenerErr = fmt.Errorf("HTTP listener: %w", err)
+			stop()
+		}
+	})
 	<-ctx.Done()
-	slog.Info("shutting down")
-	err = drainAndStop(srv, httpServer, &bkWG, &purgeWG, time.Now().Add(shutdownBudget))
-	leaseWG.Wait()
-	return err
+	drainErr := drain()
+	workers.Wait()
+	return errors.Join(leaseErr, listenerErr, drainErr)
 }
 
 // Shutdown bounds. Every mail send (single, batch or outbox) has its own
@@ -346,11 +351,13 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 			})
 			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
 				if err := st.PurgeStaleRateLimits(bg); err != nil {
+					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("purge rate limits", "err", err)
 				}
 			})
 			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
 				if err := st.PurgeExpiredWebauthnCeremonies(bg); err != nil {
+					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("purge webauthn ceremonies", "err", err)
 				}
 			})
@@ -435,6 +442,7 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 			}
 			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
 				if err := st.PurgeSentMail(bg, time.Now().Add(-30*24*time.Hour)); err != nil {
+					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("purge sent mail", "err", err)
 				}
 			})
@@ -472,6 +480,7 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("verify audit chain", "err", err)
 				} else if !report.OK() {
+					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("audit chain verification failed", "problems", report.Problems)
 				} else {
 					slog.Info("audit chain verified", "rows", report.Checked)
@@ -553,22 +562,25 @@ func openBackup(ctx context.Context) (*config.Config, *sql.DB, *backup.Service, 
 	return cfg, pool, bk, nil
 }
 
-// runRestore handles `treckrr restore [--test] <file.dump.enc>`.
+// runRestore handles `treckrr restore [--test | --into-empty] <file.dump.enc>`.
 func runRestore(parent context.Context, args []string) error {
 	var file string
 	test := false
+	intoEmpty := false
 	for _, a := range args {
 		switch {
 		case a == "--test":
 			test = true
+		case a == "--into-empty":
+			intoEmpty = true
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown flag %q", a)
 		default:
 			file = a
 		}
 	}
-	if file == "" {
-		return fmt.Errorf("usage: treckrr restore [--test] <file.dump.enc>")
+	if file == "" || (test && intoEmpty) {
+		return fmt.Errorf("usage: treckrr restore [--test | --into-empty] <file.dump.enc>")
 	}
 	cfg, pool, bk, err := openBackup(parent)
 	if err != nil {
@@ -598,7 +610,11 @@ func runRestore(parent context.Context, args []string) error {
 		return err
 	}
 	defer lease.Close()
-	if err := bk.Restore(ctx, file, cfg.DatabaseURL); err != nil {
+	restore := bk.Restore
+	if intoEmpty {
+		restore = bk.RestoreIntoEmpty
+	}
+	if err := restore(ctx, file, cfg.DatabaseURL); err != nil {
 		return err
 	}
 	reconcileCtx, cancelReconcile := restoreReconcileContext(ctx)

@@ -209,8 +209,9 @@ func TestTouchWebauthnCredentialMonotonicIntegration(t *testing.T) {
 		{"synced", 0, true},   // counter-less passkey
 		{"missing", 9, false},
 	} {
-		got, err := st.TouchWebauthnCredential(ctx, []byte(tc.id), tc.count, false)
-		if err != nil || got != tc.want {
+		token, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", store.PasskeyAssertion{CredentialID: []byte(tc.id), PublicKey: []byte("pk"), SignCount: tc.count})
+		got := token != ""
+		if (err != nil && !errors.Is(err, store.ErrNotFound)) || got != tc.want {
 			t.Fatalf("touch %s=%d: advanced=%v err=%v, want %v", tc.id, tc.count, got, err, tc.want)
 		}
 	}
@@ -357,7 +358,7 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, proof, err := st.VerifyLoginPassword(ctx, name, "Original-password-123")
+			_, proof, err := st.VerifyLogin(ctx, name, "Original-password-123")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +378,7 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 			if _, err := st.CreatePasswordSession(ctx, id, time.Hour, "fixture", "192.0.2.1", proof); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("stale proof accepted: %v", err)
 			}
-			_, fresh, err := st.VerifyLoginPassword(ctx, name, "Rotated-password-456")
+			_, fresh, err := st.VerifyLogin(ctx, name, "Rotated-password-456")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -385,5 +386,136 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 				t.Fatalf("fresh proof rejected: %v", err)
 			}
 		})
+	}
+}
+
+func TestPasskeyProofsAtFinalWriteIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := t.Context()
+	const password = "Passkey-password-123"
+	uid, err := st.CreateUser(ctx, "registration", password, models.RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proof, err := st.VerifyLogin(ctx, "registration", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := proof.EnrollmentBinding(session)
+	register := func(id, token, binding string) error {
+		return st.RegisterWebauthnCredential(ctx, uid, models.WebauthnCredential{
+			CredentialID: []byte(id), PublicKey: []byte("public-test-key"),
+		}, token, binding, time.Hour)
+	}
+	if err := register("first", session, binding); err != nil {
+		t.Fatal(err)
+	}
+	otherSession, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register("changed-session", otherSession, binding); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("step-up from a different session accepted: %v", err)
+	}
+	if _, err := st.DeleteSessionForUser(ctx, uid, store.HashToken(session)); err != nil {
+		t.Fatal(err)
+	}
+	if err := register("signed-out", session, binding); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("signed-out session registered a credential: %v", err)
+	}
+	assertion := store.PasskeyAssertion{CredentialID: []byte("first"), PublicKey: []byte("public-test-key"), SignCount: 1}
+	replaced := assertion
+	replaced.PublicKey = []byte("other-key")
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", replaced); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("assertion from a replaced key accepted: %v", err)
+	}
+	// A later session-write failure must roll back the counter as well.
+	if _, err := pool.ExecContext(ctx, `ALTER TABLE sessions ADD CHECK (user_agent <> 'rejected-fixture')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "rejected-fixture", "", assertion); err == nil {
+		t.Fatal("expected session insert to fail")
+	}
+	before, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", assertion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetPassword(ctx, uid, "New-passkey-password-123", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UserFromSession(ctx, before, time.Hour, time.Hour); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("session issued before recovery survived: %v", err)
+	}
+	assertion.SignCount++
+	if _, err := st.CreatePasskeySession(ctx, uid, time.Hour, "", "", assertion); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("revoked credential issued a new session: %v", err)
+	}
+	fresh, err := st.CreateSession(ctx, uid, time.Hour, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := register("stale-step-up", fresh, proof.EnrollmentBinding(fresh)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("rotated password proof accepted: %v", err)
+	}
+}
+
+// A logout deletes the session and then writes its audit row, whose foreign-key
+// check takes KEY SHARE on the user. An enrollment that already locked the user
+// and now waits for that session must not block the check: with FOR UPDATE on
+// the user the two deadlocked and PostgreSQL aborted one of them.
+func TestPasskeyEnrollmentYieldsToConcurrentLogoutIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	const password = "Logout-password-123"
+	uid, err := st.CreateUser(ctx, "enroll-logout", password, models.RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proof, err := st.VerifyLogin(ctx, "enroll-logout", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logout, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logout.Rollback() }()
+	var pid int
+	if err := logout.QueryRowContext(ctx, `DELETE FROM sessions WHERE token=$1 RETURNING pg_backend_pid()`,
+		store.HashToken(session)).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- st.RegisterWebauthnCredential(ctx, uid, models.WebauthnCredential{
+			CredentialID: []byte("during-logout"), PublicKey: []byte("public-test-key"),
+		}, session, proof.EnrollmentBinding(session), time.Hour)
+	}()
+	waitForDatabaseBlock(t, ctx, pool, pid)
+	// The lock the logout's audit insert takes through audit_log.user_id.
+	if _, err := logout.ExecContext(ctx, `SELECT 1 FROM users WHERE id=$1 FOR KEY SHARE`, uid); err != nil {
+		t.Fatalf("logout audit check against the enrolling user: %v", err)
+	}
+	if err := logout.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("enrollment for a logged-out session: %v", err)
+	}
+	var credentials int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id=$1`, uid).Scan(&credentials); err != nil {
+		t.Fatal(err)
+	}
+	if credentials != 0 {
+		t.Fatalf("credential registered for a logged-out session: %d", credentials)
 	}
 }

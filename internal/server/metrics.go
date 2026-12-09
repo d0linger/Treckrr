@@ -59,17 +59,28 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	// Backup health. status.json already carries all of this; not exporting it
 	// meant a backup that had been failing for weeks was only visible to someone
 	// who happened to open the admin panel.
-	bs := s.currentBackupStatus()
+	bs := s.currentBackupStatus(r.Context())
 	okVal := func(b bool) float64 {
 		if b {
 			return 1
 		}
 		return 0
 	}
-	gauge("treckrr_backup_configured", "1 when a backup status file exists.", okVal(bs.Configured))
+	gauge("treckrr_backup_configured", "1 when the backup status file is readable and valid.", okVal(bs.Configured))
+	gauge("treckrr_backup_settings_unavailable", "1 when backup schedule settings could not be read.", okVal(bs.SettingsUnavailable))
+	rehearsal := bs.Enabled && s.cfg.BackupRehearseCron != "" && s.cfg.BackupRehearseURL != ""
+	now := time.Now()
+	hasSuccess := func(last time.Time) float64 {
+		return okVal(!last.IsZero() && !last.After(now))
+	}
+	gauge("treckrr_backup_volume_scheduled", "1 when the volume schedule is enabled.", okVal(bs.Enabled && bs.Settings.VolumeCron != ""))
+	gauge("treckrr_backup_s3_scheduled", "1 when the s3 schedule is enabled.", okVal(bs.Enabled && s.backup.S3Enabled() && bs.Settings.S3Cron != ""))
+	gauge("treckrr_backup_rehearsal_scheduled", "1 when the rehearsal schedule is enabled.", okVal(rehearsal))
+	gauge("treckrr_backup_volume_has_success", "1 when a successful volume timestamp is recorded.", hasSuccess(bs.LastBackup))
+	gauge("treckrr_backup_s3_has_success", "1 when a successful s3 timestamp is recorded.", hasSuccess(bs.S3Health.LastSuccess))
+	gauge("treckrr_backup_rehearsal_has_success", "1 when a successful rehearsal timestamp is recorded.", hasSuccess(bs.RestoreTested))
 	if bs.Configured {
 		gauge("treckrr_backup_ok", "1 when the last backup run succeeded.", okVal(bs.State == "ok"))
-		now := time.Now()
 		if !bs.LastBackup.IsZero() && !bs.LastBackup.After(now) {
 			gauge("treckrr_backup_age_seconds", "Seconds since the last successful backup.",
 				now.Sub(bs.LastBackup).Seconds())

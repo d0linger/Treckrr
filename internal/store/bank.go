@@ -189,7 +189,8 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if n == 0 {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE payment_import_rows
-			   SET status='duplicate', reason='Bereits in einem anderen Import verbucht'
+			   SET status='duplicate', reason='Bereits in einem anderen Import verbucht',
+			       reference='', payer_name='', payer_iban=''
 			 WHERE id=$1`, rowID); err != nil {
 			return false, err
 		}

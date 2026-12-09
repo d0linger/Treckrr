@@ -152,10 +152,8 @@
 			// Werkblatt: Manrope is retired — headings render in JetBrains Mono,
 			// so the export inlines only the faces the page actually uses.
 			var faces = [
-				["Hanken Grotesk", 400, "/static/fonts/hanken-400.woff2"],
-				["Hanken Grotesk", 600, "/static/fonts/hanken-600.woff2"],
-				["JetBrains Mono", 500, "/static/fonts/jetbrainsmono-500.woff2"],
-				["JetBrains Mono", 700, "/static/fonts/jetbrainsmono-700.woff2"]
+				["Hanken Grotesk", "400 700", "/static/fonts/hanken-400.woff2"],
+				["JetBrains Mono", "500 700", "/static/fonts/jetbrainsmono-500.woff2"]
 			];
 			return Promise.all(faces.map(function (f) {
 				return fetch(f[2]).then(function (r) {

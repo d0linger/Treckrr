@@ -18,7 +18,7 @@ var ErrSecondFactorRequired = errors.New("security policy requires a second fact
 // a concurrent removal commits; a count inside the locking statement would not.
 func checkFactorRemovalTx(ctx context.Context, tx *sql.Tx, userID, credentialID int64, removingTOTP bool) error {
 	var u models.User
-	err := tx.QueryRowContext(ctx, `SELECT role, totp_enabled FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).
+	err := tx.QueryRowContext(ctx, `SELECT role, totp_enabled FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).
 		Scan(&u.Role, &u.TotpEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound

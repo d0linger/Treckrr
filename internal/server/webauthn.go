@@ -120,11 +120,17 @@ func fromWACred(c *webauthn.Credential, name string) models.WebauthnCredential {
 // waCeremonyTTL bounds how long a begin→finish ceremony stays valid server-side.
 const waCeremonyTTL = 5 * time.Minute
 
+// The single-use registration ceremony also carries proof of the initiating step-up.
+type waSession struct {
+	webauthn.SessionData
+	EnrollmentBinding string `json:"enrollmentBinding,omitempty"`
+}
+
 // saveWASession stores the ceremony session server-side under a random id (SH-03)
 // and puts only that id — HMAC-signed against tampering — in the short-lived
 // cookie. The server-side row carries the expiry and is single-use on finish.
-func (s *Server) saveWASession(w http.ResponseWriter, r *http.Request, sd *webauthn.SessionData) error {
-	b, err := json.Marshal(sd)
+func (s *Server) saveWASession(w http.ResponseWriter, r *http.Request, sd *webauthn.SessionData, binding string) error {
+	b, err := json.Marshal(waSession{SessionData: *sd, EnrollmentBinding: binding})
 	if err != nil {
 		return err
 	}
@@ -151,7 +157,7 @@ func (s *Server) saveWASession(w http.ResponseWriter, r *http.Request, sd *webau
 // loadWASession verifies the cookie's signed id and atomically consumes the
 // server-side ceremony (single-use, server-expiring). A replayed or expired
 // ceremony returns false.
-func (s *Server) loadWASession(r *http.Request) (*webauthn.SessionData, bool) {
+func (s *Server) loadWASession(r *http.Request) (*waSession, bool) {
 	c, err := s.cookie(r, waCookie)
 	if err != nil {
 		return nil, false
@@ -169,7 +175,7 @@ func (s *Server) loadWASession(r *http.Request) (*webauthn.SessionData, bool) {
 	if err != nil {
 		return nil, false
 	}
-	var sd webauthn.SessionData
+	var sd waSession
 	if err := json.Unmarshal(b, &sd); err != nil {
 		return nil, false
 	}
@@ -254,7 +260,7 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !allowed {
-		s.audit(r, "rate_limited", "user", user.ID, "zu viele Versuche bei sensibler Aktion")
+		s.auditSensitiveDenial(r, user.ID)
 		http.Error(w, "Zu viele Versuche. Bitte in einigen Minuten erneut versuchen.",
 			http.StatusTooManyRequests)
 		return
@@ -265,12 +271,13 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	if user.TotpEnabled {
 		denied = "Passwort oder Zwei‑Faktor‑Code falsch."
 	}
-	if _, err := s.store.AuthenticateUser(r.Context(), user.Username, body.Password); err != nil {
+	verified, proof, err := s.store.VerifyLogin(r.Context(), user.Username, body.Password)
+	if err != nil || verified.ID != user.ID {
 		s.audit(r, "passkey_add_denied", "user", user.ID, "Passwort falsch")
 		http.Error(w, denied, http.StatusForbidden)
 		return
 	}
-	if user.TotpEnabled && !s.verifySecondFactor(r, user.ID, strings.TrimSpace(body.Code)) {
+	if verified.TotpEnabled && !s.verifySecondFactor(r, user.ID, strings.TrimSpace(body.Code)) {
 		s.audit(r, "passkey_add_denied", "user", user.ID, "Zwei-Faktor-Code falsch")
 		http.Error(w, denied, http.StatusForbidden)
 		return
@@ -294,7 +301,12 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Interner Fehler", http.StatusInternalServerError)
 		return
 	}
-	if err := s.saveWASession(w, r, sd); err != nil {
+	session, err := s.cookie(r, sessionCookie)
+	if err != nil || session.Value == "" {
+		http.Error(w, "Anmeldung abgelaufen.", http.StatusUnauthorized)
+		return
+	}
+	if err := s.saveWASession(w, r, sd, proof.EnrollmentBinding(session.Value)); err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
@@ -304,7 +316,8 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
 	user := userFromCtx(r)
 	sd, ok := s.loadWASession(r)
-	if !ok {
+	session, err := s.cookie(r, sessionCookie)
+	if !ok || sd.EnrollmentBinding == "" || err != nil || session.Value == "" {
 		http.Error(w, "Challenge abgelaufen. Bitte erneut versuchen.", http.StatusBadRequest)
 		return
 	}
@@ -314,7 +327,7 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	cred, err := s.wa.FinishRegistration(wu, *sd, r)
+	cred, err := s.wa.FinishRegistration(wu, sd.SessionData, r)
 	if err != nil {
 		reason := webauthnErrReason(err)
 		slog.Warn("passkey register finish failed",
@@ -324,7 +337,12 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	name := deviceName(r.UserAgent())
-	if err := s.store.AddWebauthnCredential(r.Context(), user.ID, fromWACred(cred, name)); err != nil {
+	err = s.store.RegisterWebauthnCredential(r.Context(), user.ID, fromWACred(cred, name), session.Value, sd.EnrollmentBinding, sessionAbsoluteTTL)
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "Anmeldung geändert. Bitte Passkey-Registrierung erneut beginnen.", http.StatusForbidden)
+		return
+	}
+	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
@@ -372,7 +390,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Interner Fehler", http.StatusInternalServerError)
 		return
 	}
-	if err := s.saveWASession(w, r, sd); err != nil {
+	if err := s.saveWASession(w, r, sd, ""); err != nil {
 		slog.Error("passkey login begin: save ceremony failed", "ip", sanitizeLog(ip), "err", sanitizeLog(err.Error()))
 		http.Error(w, "Interner Fehler", http.StatusInternalServerError)
 		return
@@ -382,7 +400,7 @@ func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	sd, ok := s.loadWASession(r)
-	if !ok {
+	if !ok || sd.EnrollmentBinding != "" {
 		// The begin→finish challenge cookie is missing or failed HMAC/decoding.
 		// Common behind a misconfigured proxy (cookie dropped, or Secure/SameSite
 		// mismatch), so record it instead of returning silently.
@@ -419,7 +437,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		loggedIn = u
 		return wu, nil
 	}
-	cred, err := s.wa.FinishDiscoverableLogin(handler, *sd, r)
+	cred, err := s.wa.FinishDiscoverableLogin(handler, sd.SessionData, r)
 	if err != nil || loggedIn == nil {
 		s.logins.fail(r.Context(), rlKey)
 		reason := webauthnErrReason(err)
@@ -450,16 +468,18 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, us
 	// hide a later regression; losing that race counts as a regression too.
 	// Either way the login is refused: counter-based clone detection that only
 	// logs lets a cloned hardware key keep working unnoticed.
-	advanced := false
+	var token string
 	if !cred.Authenticator.CloneWarning {
 		var err error
-		advanced, err = s.store.TouchWebauthnCredential(r.Context(), cred.ID, cred.Authenticator.SignCount, cred.Flags.BackupState)
-		if err != nil {
+		token, err = s.store.CreatePasskeySession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r), store.PasskeyAssertion{
+			CredentialID: cred.ID, PublicKey: cred.PublicKey, SignCount: cred.Authenticator.SignCount, BackupState: cred.Flags.BackupState,
+		})
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
 	}
-	if !advanced {
+	if token == "" {
 		s.logins.fail(r.Context(), rlKey)
 		slog.Warn("passkey login refused: possible clone (signature counter did not advance)",
 			"user", sanitizeLog(user.Username), "ip", sanitizeLog(s.clientIP(r)))
@@ -473,9 +493,7 @@ func (s *Server) completePasskeyLogin(w http.ResponseWriter, r *http.Request, us
 	// times doesn't carry the count into their next login.
 	s.logins.ceremonyReset(r.Context(), rlKey)
 	s.auditLogin(r, user.Username, "login_passkey", "")
-	if !s.startSession(w, r, user, nil) {
-		return
-	}
+	s.issueSessionCookie(w, r, user, token)
 	writeJSON(w, map[string]string{"status": "ok", "redirect": "/"})
 }
 

@@ -25,8 +25,8 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "system status: operations", err)
 		return
 	}
-	backupView := s.backupHealth()
-	backupState := s.currentBackupStatus()
+	backupState := s.currentBackupStatus(r.Context())
+	backupView := backupState.health()
 	policy, err := s.securityPolicy(r.Context())
 	if err != nil {
 		s.serverError(w, "security policy", err)

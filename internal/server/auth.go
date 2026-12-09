@@ -117,7 +117,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, proof, err := s.store.VerifyLoginPassword(r.Context(), username, password)
+	user, proof, err := s.store.VerifyLogin(r.Context(), username, password)
 	if errors.Is(err, store.ErrNotFound) {
 		metrics.Inc(metrics.LoginFailed)
 		s.auditLogin(r, username, "login_failed", "falsche Zugangsdaten")
@@ -280,31 +280,20 @@ func (s *Server) consumeRecovery(r *http.Request, userID int64, input string) bo
 
 // establishSession creates the login session cookie and finishes the login.
 func (s *Server) establishSession(w http.ResponseWriter, r *http.Request, user *models.User, proof store.PasswordProof) {
-	if !s.startSession(w, r, user, &proof) {
+	token, err := s.store.CreatePasswordSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r), proof)
+	if errors.Is(err, store.ErrNotFound) {
+		s.expiredLogin(w, r)
 		return
-	}
-	redirect(w, r, "/")
-}
-
-// startSession creates the session, sets the cookie and audits the login,
-// without writing a response body. Returns false (after emitting a 500) on
-// failure. Used directly by API-style logins (e.g. passkeys) that return JSON.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *models.User, proof *store.PasswordProof) bool {
-	var token string
-	var err error
-	if proof == nil {
-		token, err = s.store.CreateSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r))
-	} else {
-		token, err = s.store.CreatePasswordSession(r.Context(), user.ID, sessionTTL, r.UserAgent(), s.clientIP(r), *proof)
-		if errors.Is(err, store.ErrNotFound) {
-			s.expiredLogin(w, r)
-			return false
-		}
 	}
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
-		return false
+		return
 	}
+	s.issueSessionCookie(w, r, user, token)
+	redirect(w, r, "/")
+}
+
+func (s *Server) issueSessionCookie(w http.ResponseWriter, r *http.Request, user *models.User, token string) {
 	s.clearTransitionalAuthCookies(w, r)
 	s.setCookie(w, r, &http.Cookie{
 		Name:   sessionCookie,
@@ -312,7 +301,6 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *mode
 		MaxAge: int(sessionTTL.Seconds()),
 	})
 	s.noteSignIn(r, user)
-	return true
 }
 
 func (s *Server) expiredLogin(w http.ResponseWriter, r *http.Request) {

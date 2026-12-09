@@ -156,6 +156,26 @@ after the restore commit cannot resurrect a revoked login.
 Review restored passwords, disabled accounts, recovery credentials and revoked
 share links against post-backup security changes before reopening access.
 
+An older archive can lack tables that the running schema references. If the
+preflight reports a target-only dependency, use a fresh database on the same
+PostgreSQL major. Create it from template0, owned by the recovery role. Keep
+the original database and its backup intact. Stop writers and supply the
+fresh database's connection string as DATABASE_URL to the one-off process:
+
+```bash
+docker compose run --rm --no-deps -e DATABASE_URL app restore --into-empty /backups/<file.dump.enc>
+```
+
+Set DATABASE_URL in the calling shell to the fresh destination before running
+this command. The mode checks that the database is empty and omits the archive
+cleanup commands. The CLI migrates the recovered schema, invalidates logins and
+holds restored mail. Verify balances, invoice snapshots, the migration ledger
+and held-mail counts with delivery disabled before pointing serving instances
+at the recovered database. Retain the former database for rollback. A restore
+that stops between the archive commit and reconciliation leaves a durable
+marker. On the next boot the server holds pending and in-flight mail before
+starting senders or accepting requests.
+
 ### Archive size and S3
 
 Online archives and dump output are capped at **128 MiB**, with one memory-heavy
@@ -278,11 +298,15 @@ RP_ORIGIN=https://treckrr.example.org
 ## Rootless and hardened deployment
 
 The database uses the digest-pinned official PostgreSQL 18 Alpine image. On
-4 December 2026 its published digest was still `0115267ab5a5…`. It includes
+5 December 2026 its published digest was still `0115267ab5a5…`. It includes
 BusyBox, OpenSSL and libxml2 packages below Alpine 3.24's security fixes.
 Keep this update pending until an official PG18 image includes BusyBox
 1.37.0-r32, OpenSSL 3.5.10-r0 and libxml2 2.13.9-r5 or later fixed versions.
-Check the installed package versions in the candidate image, run the PG18
+The scheduled supply-chain workflow scans this exact Compose reference for both
+supported architectures. Its application-image results do not cover the database.
+The December 5 AMD64 scan reported 14 fixable High detections in Alpine packages
+and 26 High/Critical detections in the Go standard library embedded in gosu.
+Check the entire candidate image, including gosu, with current advisory data. Run the PG18
 financial and restore tests, and update the Compose profiles and the billing
 parity harness together. [Alpine 3.24 security data](https://secdb.alpinelinux.org/v3.24/)
 

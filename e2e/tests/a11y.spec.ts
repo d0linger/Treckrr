@@ -150,10 +150,10 @@ for (const { scheme, width } of [
   { scheme: "light", width: 390 },
   { scheme: "dark", width: 390 },
 ] as const) {
-  // All 38 routes remain covered. A bounded batch avoids one huge 90-second
-  // deadline for an entire palette and limits retries to six expensive scans.
-  for (let start = 0; start < PAGES.length; start += 6) {
-    const routes = PAGES.slice(start, start + 6);
+  // Give slow routes enough of the test deadline when running axe on a shared host.
+  const routesPerTest = 3;
+  for (let start = 0; start < PAGES.length; start += routesPerTest) {
+    const routes = PAGES.slice(start, start + routesPerTest);
     test(`authenticated pages ${start + 1}-${start + routes.length} pass in ${scheme} mode at ${width}px`, async ({ page }, testInfo) => {
       test.slow();
       await page.setViewportSize({ width, height: 900 });

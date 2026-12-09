@@ -74,12 +74,20 @@
 		}
 		catch (_) { conflicted = true; status.textContent = "Entwurf kann auf diesem Gerät nicht gesichert werden. Bitte die Seite bis zum Speichern geöffnet lassen."; }
 	}
-	function clear() {
+	// confirmed: the server saved the booking or the offline queue holds it, so
+	// nothing on this page is unsaved any more, even if the stored draft cannot
+	// be removed. An explicit discard keeps its state until removal succeeds.
+	function clear(confirmed) {
+		var removed = true;
 		try {
 			// A confirmation for this form must never erase another tab's draft.
 			if (localStorage.getItem(key) === lastStored) { localStorage.removeItem(key); lastStored = null; }
-		} catch (_) { /* Optional storage. */ }
-		saved = null; dirty = false; conflicted = false; offer.hidden = true; resumeEditing();
+		} catch (_) {
+			removed = false;
+			status.textContent = "Der Entwurf konnte auf diesem Gerät nicht gelöscht werden. Bitte erneut versuchen.";
+		}
+		if (removed || confirmed) { saved = null; dirty = false; conflicted = false; offer.hidden = true; resumeEditing(); }
+		return removed;
 	}
 	function changed() {
 		if (!restoring) {
@@ -96,7 +104,7 @@
 		if (button && (button.hasAttribute("data-person-add") || button.hasAttribute("data-person-remove"))) changed();
 	}, true);
 	form.addEventListener("submit", function (event) { if (saved) { event.preventDefault(); event.stopImmediatePropagation(); offer.querySelector("button").focus(); return; } save(); }, true);
-	form.querySelector("[data-booking-draft-discard]").addEventListener("click", function () { clear(); status.textContent = "Gesicherter Entwurf verworfen. Aktuelle Eingaben bleiben unverändert."; });
+	form.querySelector("[data-booking-draft-discard]").addEventListener("click", function () { if (clear()) status.textContent = "Gesicherter Entwurf verworfen. Aktuelle Eingaben bleiben unverändert."; });
 	form.querySelector("[data-booking-draft-restore]").addEventListener("click", function () {
 		if (!saved || form.hasAttribute("data-booking-locked") || !form.treckrrBooking) return;
 		restoring = true;
@@ -136,8 +144,13 @@
 		saved = null; offer.hidden = true; restoring = false; dirty = true; save();
 		status.textContent = "Entwurf wiederhergestellt. Bitte Datum, aktuelle Preise und Personen prüfen; gespeichert wird erst beim Absenden.";
 	});
-	form.addEventListener("treckrr:booking-saved", function () { clear(); });
-	form.addEventListener("treckrr:booking-queued", function () { clear(); queued = true; status.textContent = "Buchung in der Offline-Warteschlange – nicht nochmals eingeben. Die Warteschlange zeigt den Sendestatus."; });
+	form.addEventListener("treckrr:booking-saved", function () { clear(true); });
+	form.addEventListener("treckrr:booking-queued", function () {
+		queued = true;
+		var cleared = clear(true);
+		status.textContent = "Buchung in der Offline-Warteschlange – nicht nochmals eingeben." +
+			(cleared ? " Die Warteschlange zeigt den Sendestatus." : " Der lokale Entwurf konnte nicht gelöscht werden.");
+	});
 	window.addEventListener("pagehide", save);
 	window.addEventListener("storage", function (event) {
 		if (event.key === key && dirty) save();

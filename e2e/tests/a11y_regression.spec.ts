@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
 
 // Run with the populated CI fixture, before booking/invoice/session specs write
 // to it. The latter deliberately void all bookings and close the billing year.
@@ -14,23 +14,33 @@ async function login(page: Page) {
   await expect(page.locator(".appbar")).toBeVisible();
 }
 
+async function csrfFromPage(response: APIResponse) {
+  expect(response.status()).toBe(200);
+  const token = (await response.text()).match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+  if (!token) throw new Error("Missing CSRF token in fixture response");
+  return token;
+}
+
 /**
  * Exercises keyboard revocation through the collapsed list and checks that other sessions survive.
  * Creates and cleans up its own auxiliary sessions without revoking sessions owned by other tests.
  */
-test("collapsed sessions remain keyboard-accessible and revoke only the selected session", async ({ page, browser, baseURL }) => {
+test("collapsed sessions remain keyboard-accessible and revoke only the selected session", async ({ page, playwright, baseURL }) => {
   test.setTimeout(90_000);
-  const sessions: { context: BrowserContext; page: Page; label: string }[] = [];
+  const sessions: { request: APIRequestContext; label: string }[] = [];
   const sessionGroup = Date.now();
   try {
     // Own every auxiliary session. Do not rely on sessions left by earlier specs
     // or use the global revoke-others action to clean up another test's session.
     for (let i = 0; i < 5; i++) {
       const label = `Treckrr disclosure regression ${sessionGroup}-${i}`;
-      const context = await browser.newContext({ baseURL, userAgent: label });
-      const auxiliary = await context.newPage();
-      sessions.push({ context, page: auxiliary, label });
-      await login(auxiliary);
+      const request = await playwright.request.newContext({ baseURL, userAgent: label });
+      sessions.push({ request, label });
+      const csrf = await csrfFromPage(await request.get("/login"));
+      const signedIn = await request.post("/login", {
+        form: { username: USER, password: PASS, csrf_token: csrf }, maxRedirects: 0,
+      });
+      expect(signedIn.headers().location).toBe("/");
     }
     await login(page);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -52,26 +62,28 @@ test("collapsed sessions remain keyboard-accessible and revoke only the selected
       page.waitForResponse(response => response.url().endsWith("/account/sessions/revoke") && response.request().method() === "POST"),
       page.keyboard.press("Enter"),
     ]);
-    await page.waitForLoadState("networkidle");
     await expect(page.locator(".appbar")).toBeVisible();
     await expect(page.getByText(sessions[0].label, { exact: false })).toHaveCount(0);
-    await sessions[0].page.goto("/profile");
-    await expect(sessions[0].page).toHaveURL(/\/login/);
-    await sessions[1].page.goto("/profile");
-    await expect(sessions[1].page.locator(".appbar")).toBeVisible();
+    const revoked = await sessions[0].request.get("/profile", { maxRedirects: 0 });
+    expect(revoked.headers().location).toMatch(/^\/login(?:\?|$)/);
+    for (const survivor of sessions.slice(1)) {
+      expect((await survivor.request.get("/profile", { maxRedirects: 0 })).status()).toBe(200);
+    }
   } finally {
-    for (const session of sessions) {
+    const cleanup = await Promise.allSettled(sessions.map(async ({ request }) => {
       try {
-        await session.page.goto("/profile");
-        const logout = session.page.locator('main form[action="/logout"] button');
-        if (await logout.count()) {
-          await logout.click();
-          await session.page.waitForURL(/\/login/);
+        const profile = await request.get("/profile", { maxRedirects: 0 });
+        if (profile.status() === 200) {
+          const logout = await request.post("/logout", {
+            form: { csrf_token: await csrfFromPage(profile) }, maxRedirects: 0,
+          });
+          expect(logout.headers().location).toBe("/login");
         }
       } finally {
-        await session.context.close();
+        await request.dispose();
       }
-    }
+    }));
+    for (const result of cleanup) if (result.status === "rejected") throw result.reason;
   }
 });
 

@@ -688,7 +688,7 @@
 		var status = document.createElement("p");
 		status.className = "muted small";
 		status.setAttribute("role", "status");
-		form.appendChild(status);
+		root.appendChild(status);
 		/** Runs one request against the parked-share store and resolves with its result. */
 		function withStore(mode, work) {
 			return new Promise(function (resolve, reject) {
@@ -798,7 +798,11 @@
 		});
 		root.querySelectorAll("[data-share-discard]").forEach(function (discard) {
 			discard.addEventListener("click", function () {
-				forget().then(function () { window.location.href = "/buchungen"; }, function () { window.location.href = "/buchungen"; });
+				discard.disabled = true;
+				forget().then(function () { window.location.href = "/buchungen"; }, function () {
+					discard.disabled = false;
+					status.textContent = "Die Fotos konnten auf diesem Gerät nicht gelöscht werden. Bitte erneut verwerfen.";
+				});
 			});
 		});
 	});
@@ -1346,10 +1350,8 @@
 			// Werkblatt: Manrope is retired — headings render in JetBrains Mono,
 			// so the export inlines only the faces the page actually uses.
 			var faces = [
-				["Hanken Grotesk", 400, "/static/fonts/hanken-400.woff2"],
-				["Hanken Grotesk", 600, "/static/fonts/hanken-600.woff2"],
-				["JetBrains Mono", 500, "/static/fonts/jetbrainsmono-500.woff2"],
-				["JetBrains Mono", 700, "/static/fonts/jetbrainsmono-700.woff2"]
+				["Hanken Grotesk", "400 700", "/static/fonts/hanken-400.woff2"],
+				["JetBrains Mono", "500 700", "/static/fonts/jetbrainsmono-500.woff2"]
 			];
 			return Promise.all(faces.map(function (f) {
 				return fetch(f[2]).then(function (r) {

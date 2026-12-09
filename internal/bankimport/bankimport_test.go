@@ -27,6 +27,60 @@ func TestParseCSV_NameAfterIBAN(t *testing.T) {
 	}
 }
 
+func TestCSVPaymentCurrency(t *testing.T) {
+	const legacy = "Betrag;Referenz\n9;eins\n"
+	want, err := Parse([]byte(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, csv := range []string{
+		"Betrag (EUR);Referenz\n9;eins\n",
+		"Amount,Currency,Reference\n9,EUR,eins\n",
+		"Betrag;Währung;Referenz\n9;eur;eins\n",
+	} {
+		got, err := Parse([]byte(csv))
+		if err != nil || len(got) != 1 || got[0].Hash != want[0].Hash {
+			t.Errorf("compatible EUR input %q: %+v, %v", csv, got, err)
+		}
+	}
+	for _, csv := range []string{
+		"Betrag (CHF);Referenz\n9;eins\n",
+		"Betrag;Referenz;Währung\n9;eins;EUR\n10;zwei;USD\n",
+		"Betrag;Referenz;Currency\n9;eins\n",
+		"Betrag EUR;Betrag USD;Referenz\n9;11;eins\n",
+		"Betrag;Currency;Kontowährung;Referenz\n9;EUR;EUR;eins\n",
+		"Amount;Moneda;Reference\n9;USD;eins\n",
+	} {
+		if got, err := Parse([]byte(csv)); err == nil || len(got) != 0 {
+			t.Errorf("ambiguous or non-EUR input %q produced %+v, %v", csv, got, err)
+		}
+	}
+}
+
+func TestCamtEntryBookingStatus(t *testing.T) {
+	const open = "<Document><BkToCstmrAcctRpt><Rpt>"
+	const end = "</Rpt></BkToCstmrAcctRpt></Document>"
+	entry := func(status string) string {
+		return "<Ntry><Amt Ccy=\"EUR\">42.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>" +
+			"<AcctSvcrRef>same-credit</AcctSvcrRef>" + status + "</Ntry>"
+	}
+	legacy, err := Parse([]byte(open + entry("") + end))
+	if err != nil || len(legacy) != 1 {
+		t.Fatalf("legacy import: %+v, %v", legacy, err)
+	}
+	for _, status := range []string{"<Sts>PDNG</Sts>", "<Sts><Cd>PDNG</Cd></Sts>", "<Sts><Prtry>BOOK</Prtry></Sts>", "<Sts/>"} {
+		if got, err := Parse([]byte(open + entry(status) + end)); err == nil || len(got) != 0 {
+			t.Fatalf("accepted non-booked status %q", status)
+		}
+		for _, booked := range []string{"<Sts>BOOK</Sts>", "<Sts><Cd>BOOK</Cd></Sts>"} {
+			got, skipped, err := ParseStatement([]byte(open + entry(status) + entry(booked) + end))
+			if err != nil || len(got) != 1 || skipped != 1 || got[0].Hash != legacy[0].Hash {
+				t.Fatalf("pending then booked: %+v, skipped %d, %v", got, skipped, err)
+			}
+		}
+	}
+}
+
 func TestParseCamt_BatchTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name, total string

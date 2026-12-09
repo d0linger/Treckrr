@@ -3,12 +3,8 @@
 /* Self-hosted brand typefaces (served same-origin, allowed by the CSP).
    Werkblatt identity: JetBrains Mono LEADS (display/headings/KPIs/labels — the
    machine-ledger voice), Hanken Grotesk stays on body duty. Manrope retired. */
-@font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:400;font-display:swap;src:url('/static/fonts/hanken-400.woff2') format('woff2');}
-@font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:500;font-display:swap;src:url('/static/fonts/hanken-500.woff2') format('woff2');}
-@font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:600;font-display:swap;src:url('/static/fonts/hanken-600.woff2') format('woff2');}
-@font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:700;font-display:swap;src:url('/static/fonts/hanken-700.woff2') format('woff2');}
-@font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:500;font-display:swap;src:url('/static/fonts/jetbrainsmono-500.woff2') format('woff2');}
-@font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:700;font-display:swap;src:url('/static/fonts/jetbrainsmono-700.woff2') format('woff2');}
+@font-face{font-family:'Hanken Grotesk';font-style:normal;font-weight:400 700;font-display:swap;src:url('/static/fonts/hanken-400.woff2') format('woff2');}
+@font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:500 700;font-display:swap;src:url('/static/fonts/jetbrainsmono-500.woff2') format('woff2');}
 
 :root {
 	color-scheme: light;
@@ -2154,7 +2150,7 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 	box-shadow: 0 0 0 4px color-mix(in srgb, var(--muted) 18%, transparent); }
 .bkp--ok .bkp__dot { background: var(--pay); box-shadow: 0 0 0 4px color-mix(in srgb, var(--pay) 20%, transparent); }
 .bkp--stale .bkp__dot { background: #e0a03a; box-shadow: 0 0 0 4px color-mix(in srgb, #e0a03a 22%, transparent); }
-.bkp--failed .bkp__dot { background: var(--owe); box-shadow: 0 0 0 4px color-mix(in srgb, var(--owe) 22%, transparent); }
+.bkp--failed .bkp__dot, .bkp--unknown .bkp__dot { background: var(--owe); box-shadow: 0 0 0 4px color-mix(in srgb, var(--owe) 22%, transparent); }
 .bkp__state { font-size: 1.1rem; font-weight: 800; }
 /* Status overview as small tiles (matches the panel mockup). */
 .bkp__meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: .5rem; margin: .9rem 0 0; }

@@ -124,6 +124,11 @@ func (s *Store) UpdateUserAccount(ctx context.Context, userID int64, username, e
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// The only user-row lock that stays FOR UPDATE: changing the UNIQUE username
+	// takes that mode anyway, so locking it up front avoids an upgrade while a
+	// foreign-key check holds KEY SHARE. Every other account-state lock uses
+	// FOR NO KEY UPDATE, which still excludes them but lets audit and session
+	// inserts for the same user pass.
 	previous, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -197,7 +202,7 @@ func (s *Store) SetRoleSafe(ctx context.Context, userID int64, role string) erro
 		return err
 	}
 	var wasAdmin bool
-	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&wasAdmin); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&wasAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -237,7 +242,7 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 		return err
 	}
 	var isAdmin bool
-	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&isAdmin); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&isAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -273,7 +278,7 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 
 // AuthenticateUser validates credentials and returns the user on success.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (*models.User, error) {
-	u, _, err := s.VerifyLoginPassword(ctx, username, password)
+	u, _, err := s.VerifyLogin(ctx, username, password)
 	return u, err
 }
 
@@ -281,15 +286,19 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 // Its fields stay private so callers can only present a proof obtained from the store.
 type PasswordProof struct{ digest [sha256.Size]byte }
 
-func passwordProof(userID int64, hash string, enabled bool, seed string) PasswordProof {
+// accountStateProof fingerprints the stored credential state: the user ID, the
+// bcrypt verifier and the active second factor. The submitted password never
+// reaches it; that value is only compared by bcrypt in VerifyLogin.
+func accountStateProof(userID int64, hash string, enabled bool, seed string) PasswordProof {
 	if !enabled {
 		seed = "" // pending seeds have no authentication authority
 	}
 	return PasswordProof{sha256.Sum256([]byte(fmt.Sprintf("%d|%q|%t|%q", userID, hash, enabled, seed)))}
 }
 
-// VerifyLoginPassword returns the proof to carry through second-factor verification and session issuance.
-func (s *Store) VerifyLoginPassword(ctx context.Context, username, password string) (*models.User, PasswordProof, error) {
+// VerifyLogin checks the username and password and returns the account-state
+// proof to carry through second-factor verification and session issuance.
+func (s *Store) VerifyLogin(ctx context.Context, username, password string) (*models.User, PasswordProof, error) {
 	// Reject oversized credentials before any DB query or bcrypt work: an
 	// over-limit value can never match an account, so this keeps a huge
 	// username/password from driving a query or a (dummy) bcrypt comparison.
@@ -332,7 +341,7 @@ func (s *Store) VerifyLoginPassword(ctx context.Context, username, password stri
 		return nil, PasswordProof{}, ErrNotFound
 	}
 	u.IsAdmin = u.Role == models.RoleAdmin
-	return &u, passwordProof(u.ID, hash, u.TotpEnabled, seed), nil
+	return &u, accountStateProof(u.ID, hash, u.TotpEnabled, seed), nil
 }
 
 const (
@@ -505,15 +514,15 @@ func HashToken(token string) string {
 // CreateSession stores a new session token for a user with client metadata. The
 // raw token is returned to the caller (for the cookie); only its hash is stored.
 func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string) (string, error) {
-	return s.createSession(ctx, userID, ttl, userAgent, ip, nil)
+	return s.createSession(ctx, userID, ttl, userAgent, ip, nil, nil)
 }
 
 // CreatePasswordSession rejects a password or factor rotation that committed after verification.
 func (s *Store) CreatePasswordSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof PasswordProof) (string, error) {
-	return s.createSession(ctx, userID, ttl, userAgent, ip, &proof)
+	return s.createSession(ctx, userID, ttl, userAgent, ip, &proof, nil)
 }
 
-func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof *PasswordProof) (string, error) {
+func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof *PasswordProof, assertion *PasskeyAssertion) (string, error) {
 	token, err := auth.NewToken()
 	if err != nil {
 		return "", err
@@ -526,14 +535,19 @@ func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Durati
 	var username, hash, seed string
 	var enabled bool
 	if err := tx.QueryRowContext(ctx, `SELECT username, password_hash, totp_enabled, totp_secret FROM users
-		WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&username, &hash, &enabled, &seed); err != nil {
+		WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&username, &hash, &enabled, &seed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}
 		return "", err
 	}
-	if proof != nil && *proof != passwordProof(userID, hash, enabled, seed) {
+	if proof != nil && *proof != accountStateProof(userID, hash, enabled, seed) {
 		return "", ErrNotFound
+	}
+	if assertion != nil {
+		if err := assertion.advance(ctx, tx, userID); err != nil {
+			return "", err
+		}
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO sessions (token, user_id, expires_at, user_agent, ip)

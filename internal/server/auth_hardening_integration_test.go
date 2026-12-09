@@ -290,8 +290,19 @@ func TestPasskeyEnrollmentRequiresSecondFactorIntegration(t *testing.T) {
 	if code, _ := begin(`{"password":"wrong-password","code":"` + current + `"}`); code != http.StatusForbidden {
 		t.Fatalf("wrong password = %d", code)
 	}
-	if code, text := begin(`{"password":"` + password + `","code":"` + current + `"}`); code != http.StatusOK || !strings.Contains(text, "publicKey") {
-		t.Fatalf("password + code = %d %s", code, text)
+	response, text := e.do(http.MethodPost, "/account/passkeys/register/begin", "application/json",
+		`{"password":"`+password+`","code":"`+current+`"}`, hdr, sess)
+	if response.StatusCode != http.StatusOK || !strings.Contains(text, "publicKey") {
+		t.Fatalf("password + code = %d %s", response.StatusCode, text)
+	}
+	finish := httptest.NewRequest(http.MethodPost, "/account/passkeys/register/finish", nil)
+	for _, cookie := range response.Cookies() {
+		finish.AddCookie(cookie)
+	}
+	ceremony, ok := e.srv.loadWASession(finish)
+	_, proof, err := e.st.VerifyLogin(t.Context(), "enroll-user", password)
+	if err != nil || !ok || ceremony.EnrollmentBinding != proof.EnrollmentBinding(sess.Value) {
+		t.Fatal("registration challenge did not preserve the initiating session and step-up")
 	}
 	if code, _ := begin(`{"password":"` + password + `","code":"` + current + `"}`); code != http.StatusForbidden {
 		t.Fatalf("replayed code = %d, want it consumed", code)
@@ -528,7 +539,7 @@ func TestPasskeyCloneWarningRefusesLoginIntegration(t *testing.T) {
 	}
 	s := &Server{cfg: &config.Config{SessionSecret: "test-session-secret"}, store: st, logins: newLoginLimiter(st)}
 	finish := func(count uint32, cloneWarning bool) *httptest.ResponseRecorder {
-		cred := &webauthn.Credential{ID: credID, Authenticator: webauthn.Authenticator{SignCount: count, CloneWarning: cloneWarning}}
+		cred := &webauthn.Credential{ID: credID, PublicKey: []byte("pk"), Authenticator: webauthn.Authenticator{SignCount: count, CloneWarning: cloneWarning}}
 		r := httptest.NewRequest(http.MethodPost, "/login/passkey/finish", nil).WithContext(ctx)
 		rr := httptest.NewRecorder()
 		s.completePasskeyLogin(rr, r, user, cred, "192.0.2.77")
@@ -609,5 +620,30 @@ func TestLoginAuditBoundsIdentifiersAndDenials(t *testing.T) {
 	}
 	if failures != loginMaxFails || blocked != 1 || unbounded != 0 {
 		t.Fatalf("failed=%d blocked=%d unbounded=%d", failures, blocked, unbounded)
+	}
+}
+
+func TestPasskeyRegistrationDenialsAreSampled(t *testing.T) {
+	e := newHardeningEnv(t)
+	uid := e.user("throttled-register", "Enroll-password-123")
+	sess, hdr := e.session(uid)
+	before := loginMetric(t, metrics.RateLimitTrips)
+	for range loginMaxFails {
+		if allowed, err := e.st.RateLimitAdmit(t.Context(), acctLimitKey(uid), loginMaxFails, loginWindow); err != nil || !allowed {
+			t.Fatalf("reserve verification attempts: %v %v", allowed, err)
+		}
+	}
+	for range 3 {
+		res, _ := e.do(http.MethodPost, "/account/passkeys/register/begin", "application/json", `{"password":"invalid"}`, hdr, sess)
+		if res.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("denied registration returned %d", res.StatusCode)
+		}
+	}
+	var n int
+	if err := e.pool.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM audit_log WHERE action='rate_limited'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("durable denials=%d, error=%v", n, err)
+	}
+	if delta := loginMetric(t, metrics.RateLimitTrips) - before; delta != 3 {
+		t.Fatalf("denial metric increased by %d, want 3", delta)
 	}
 }

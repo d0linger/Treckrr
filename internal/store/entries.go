@@ -156,7 +156,9 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			 WHERE neighbor_id = $1 AND (description <> '' OR void_reason <> '' OR booking IS NOT NULL)`,
 			`UPDATE payments SET note = '' WHERE neighbor_id = $1 AND note <> ''`,
 			`UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
-			 WHERE neighbor_id = $1 AND (reference <> '' OR payer_name <> '' OR payer_iban <> '')`,
+			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND
+			       (neighbor_id = $1 OR (status = 'duplicate' AND neighbor_id IS NULL AND transaction_hash IN (
+			         SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)))`,
 			`DELETE FROM mail_outbox WHERE neighbor_id = $1`,
 			// What came in through the links deleted above. Portal requests
 			// hold the person's own words and proposed contact data.

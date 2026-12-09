@@ -40,7 +40,7 @@ func (s *Store) SetCalendarFeed(ctx context.Context, userID int64, tokenHash str
 	// session in a new statement after that lock, so a stale request cannot
 	// publish a new bearer once the administrator has finished recovery.
 	var id int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

@@ -161,11 +161,11 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 				got := r.Header.Get(csrfHeaderName)
 				if got == "" {
 					if err := r.ParseForm(); err != nil {
-						s.badRequest(w, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
+						s.badFormRequest(w, r, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
 						return
 					}
 					if err := r.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
-						s.badRequest(w, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
+						s.badFormRequest(w, r, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
 						return
 					}
 					got = r.FormValue(csrfFieldName)

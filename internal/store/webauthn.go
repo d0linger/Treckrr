@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/d0linger/treckrr/internal/models"
 )
@@ -90,13 +92,64 @@ func (s *Store) ListWebauthnCredentials(ctx context.Context, userID int64) ([]mo
 	return out, rows.Err()
 }
 
-// AddWebauthnCredential stores a newly registered passkey.
+// EnrollmentBinding ties the verified account state to the session that completed step-up.
+func (p PasswordProof) EnrollmentBinding(sessionToken string) string {
+	return fmt.Sprintf("%x", sha256.Sum256(append(p.digest[:], sessionToken...)))
+}
+
+// RegisterWebauthnCredential revalidates the initiating session and factor state under the recovery lock.
+func (s *Store) RegisterWebauthnCredential(ctx context.Context, userID int64, c models.WebauthnCredential, sessionToken, binding string, absoluteTTL time.Duration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var hash, seed string
+	var enabled bool
+	// NO KEY UPDATE: a concurrent logout deletes the session this transaction
+	// waits for below and then writes an audit row, whose foreign-key check needs
+	// KEY SHARE on this user. FOR UPDATE would deadlock the two.
+	err = tx.QueryRowContext(ctx, `SELECT password_hash, totp_enabled, totp_secret FROM users
+		WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&hash, &enabled, &seed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if accountStateProof(userID, hash, enabled, seed).EnrollmentBinding(sessionToken) != binding {
+		return ErrNotFound
+	}
+	var valid bool
+	err = tx.QueryRowContext(ctx, `SELECT true FROM sessions WHERE user_id=$1 AND token=$2
+		AND expires_at > clock_timestamp() AND created_at > clock_timestamp() - make_interval(secs => $3)
+		FOR SHARE`, userID, HashToken(sessionToken), absoluteTTL.Seconds()).Scan(&valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := addWebauthnCredential(ctx, tx, userID, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AddWebauthnCredential stores a credential for a trusted caller.
 func (s *Store) AddWebauthnCredential(ctx context.Context, userID int64, c models.WebauthnCredential) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if err := addWebauthnCredential(ctx, tx, userID, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func addWebauthnCredential(ctx context.Context, tx *sql.Tx, userID int64, c models.WebauthnCredential) error {
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO webauthn_credentials
 		   (user_id, credential_id, public_key, aaguid, sign_count, transports, name, backup_eligible, backup_state)
@@ -113,37 +166,34 @@ func (s *Store) AddWebauthnCredential(ctx context.Context, userID int64, c model
 	if n == 0 {
 		return ErrNotFound
 	}
-	if err := addAuditTx(ctx, tx, "passkey_add", "user", strconv.FormatInt(userID, 10), c.Name); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return addAuditTx(ctx, tx, "passkey_add", "user", strconv.FormatInt(userID, 10), c.Name)
 }
 
-// TouchWebauthnCredential updates the signature counter, current backup state
-// and last-used time after a successful login. Backup-State (BS) can change over
-// a credential's life (it flips when the authenticator first syncs), so the
-// latest value is tracked here for the next assertion.
-//
-// The counter only moves forward: the row is updated when the stored count is
-// below the asserted one, or when both are 0 (a counter-less synced passkey).
-// An unconditional write was last-writer-wins, so of two racing assertions the
-// lower count could land and mask a later regression. advanced=false means the
-// counter did not advance — a regression, or a lost race against a higher
-// count — and the caller must treat it as a possible clone. A credential that
-// no longer exists also reports false.
-func (s *Store) TouchWebauthnCredential(ctx context.Context, credentialID []byte, signCount uint32, backupState bool) (advanced bool, err error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE webauthn_credentials SET sign_count=$1, backup_state=$2, last_used_at=now()
-		  WHERE credential_id=$3 AND (sign_count < $1 OR (sign_count = 0 AND $1 = 0))`,
-		int64(signCount), backupState, credentialID)
+// PasskeyAssertion identifies a verified assertion whose counter must advance before a session is issued.
+type PasskeyAssertion struct {
+	CredentialID []byte
+	PublicKey    []byte
+	SignCount    uint32
+	BackupState  bool
+}
+
+// CreatePasskeySession records the verified assertion and session atomically under the account lock.
+func (s *Store) CreatePasskeySession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, assertion PasskeyAssertion) (string, error) {
+	return s.createSession(ctx, userID, ttl, userAgent, ip, nil, &assertion)
+}
+
+func (a PasskeyAssertion) advance(ctx context.Context, tx *sql.Tx, userID int64) error {
+	res, err := tx.ExecContext(ctx, `UPDATE webauthn_credentials SET sign_count=$1, backup_state=$2, last_used_at=now()
+		WHERE user_id=$3 AND credential_id=$4 AND public_key=$5 AND (sign_count < $1 OR (sign_count = 0 AND $1 = 0))`,
+		int64(a.SignCount), a.BackupState, userID, a.CredentialID, a.PublicKey)
 	if err != nil {
-		return false, err
+		return err
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
+	if err == nil && n == 0 {
+		return ErrNotFound
 	}
-	return n > 0, nil
+	return err
 }
 
 // DeleteWebauthnCredential removes one of the user's passkeys and returns its name,

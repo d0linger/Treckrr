@@ -23,23 +23,42 @@ type DataQualityIssue struct {
 // master data. It never changes or auto-fills operator-owned values.
 type DataQualityReport struct {
 	Issues []DataQualityIssue
+	DataQualitySummary
 }
 
-// NeighborIssueCounts returns the number of findings for each year member.
-func (r DataQualityReport) NeighborIssueCounts() map[int64]int {
-	out := make(map[int64]int)
-	for _, issue := range r.Issues {
+// DataQualitySummary is the dashboard projection of the same completeness checks.
+type DataQualitySummary struct {
+	NeighborCounts map[int64]int
+	High, Medium   int
+}
+
+// YearDataQuality includes detailed findings for the correction list.
+func (s *Store) YearDataQuality(ctx context.Context, yearID, baseID int64) (DataQualityReport, error) {
+	return s.yearDataQuality(ctx, yearID, baseID, true)
+}
+
+// YearDataQualitySummary counts each issue without retaining its details.
+func (s *Store) YearDataQualitySummary(ctx context.Context, yearID, baseID int64) (DataQualitySummary, error) {
+	report, err := s.yearDataQuality(ctx, yearID, baseID, false)
+	return report.DataQualitySummary, err
+}
+
+func (s *Store) yearDataQuality(ctx context.Context, yearID, baseID int64, details bool) (DataQualityReport, error) {
+	var report DataQualityReport
+	report.NeighborCounts = make(map[int64]int)
+	add := func(issue DataQualityIssue) {
 		if issue.NeighborID != 0 {
-			out[issue.NeighborID]++
+			report.NeighborCounts[issue.NeighborID]++
+		}
+		if issue.Severity == "high" {
+			report.High++
+		} else {
+			report.Medium++
+		}
+		if details {
+			report.Issues = append(report.Issues, issue)
 		}
 	}
-	return out
-}
-
-// YearDataQuality checks the selected year's people and pricing basis. Every
-// rule is advisory: existing booking, invoice and closing workflows stay valid.
-func (s *Store) YearDataQuality(ctx context.Context, yearID, baseID int64) (DataQualityReport, error) {
-	report := DataQualityReport{Issues: make([]DataQualityIssue, 0)}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT n.id, n.name, btrim(n.address)='', btrim(n.email)='', btrim(n.iban)=''
 		  FROM billing_year_neighbors byn
@@ -58,13 +77,13 @@ func (s *Store) YearDataQuality(ctx context.Context, yearID, baseID int64) (Data
 			return report, err
 		}
 		if addressMissing {
-			report.Issues = append(report.Issues, DataQualityIssue{Code: "neighbor_address", Severity: "high", NeighborID: id, Subject: name})
+			add(DataQualityIssue{Code: "neighbor_address", Severity: "high", NeighborID: id, Subject: name})
 		}
 		if emailMissing {
-			report.Issues = append(report.Issues, DataQualityIssue{Code: "neighbor_email", Severity: "medium", NeighborID: id, Subject: name})
+			add(DataQualityIssue{Code: "neighbor_email", Severity: "medium", NeighborID: id, Subject: name})
 		}
 		if ibanMissing {
-			report.Issues = append(report.Issues, DataQualityIssue{Code: "neighbor_iban", Severity: "medium", NeighborID: id, Subject: name})
+			add(DataQualityIssue{Code: "neighbor_iban", Severity: "medium", NeighborID: id, Subject: name})
 		}
 	}
 	_ = rows.Close()
@@ -90,7 +109,7 @@ func (s *Store) YearDataQuality(ctx context.Context, yearID, baseID int64) (Data
 		{machines, "catalog_machines", "Maschinen"},
 	} {
 		if missing.count == 0 {
-			report.Issues = append(report.Issues, DataQualityIssue{Code: missing.code, Severity: "high", Subject: missing.name})
+			add(DataQualityIssue{Code: missing.code, Severity: "high", Subject: missing.name})
 		}
 	}
 
@@ -111,19 +130,15 @@ func (s *Store) YearDataQuality(ctx context.Context, yearID, baseID int64) (Data
 			return report, err
 		}
 		if rateMissing {
-			report.Issues = append(report.Issues, DataQualityIssue{Code: "machine_rate", Severity: "high", EntityID: id, Subject: name})
+			add(DataQualityIssue{Code: "machine_rate", Severity: "high", EntityID: id, Subject: name})
 		}
 	}
 	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return report, err
 	}
-	meter, err := s.meterIssues(ctx, yearID)
-	if err != nil {
-		return report, err
-	}
-	report.Issues = append(report.Issues, meter...)
-	return report, nil
+	err = s.meterIssues(ctx, yearID, details, add)
+	return report, err
 }
 
 // meterReading is one booking's hour-meter pair, for the per-tractor checks.
@@ -139,7 +154,7 @@ type meterReading struct {
 // an overlap, a start above it is meter time without a booking (summed per
 // tractor), and a reading that disagrees with the typed hours by more than a
 // quarter hour and a tenth is flagged. Advisory only: the hours stay billed.
-func (s *Store) meterIssues(ctx context.Context, yearID int64) ([]DataQualityIssue, error) {
+func (s *Store) meterIssues(ctx context.Context, yearID int64, details bool, add func(DataQualityIssue)) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT e.id, e.neighbor_id, COALESCE(NULLIF(btrim(t.ident), ''), t.id::text) || ' ' || t.name,
 		       CASE WHEN btrim(t.ident) <> '' THEN 'ident:' || btrim(t.ident) ELSE 'id:' || t.id::text END,
@@ -148,38 +163,35 @@ func (s *Store) meterIssues(ctx context.Context, yearID int64) ([]DataQualityIss
 		 WHERE e.billing_year_id = $1 AND NOT e.voided AND e.meter_end IS NOT NULL
 		 ORDER BY 4, e.entry_date, e.meter_start, e.id`, yearID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var readings []meterReading
-	for rows.Next() {
-		var m meterReading
-		if err := rows.Scan(&m.entryID, &m.neighborID, &m.tractor, &m.tractorKey, &m.date, &m.start, &m.end, &m.hours); err != nil {
-			return nil, err
-		}
-		readings = append(readings, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	var issues []DataQualityIssue
+	var prev meterReading
 	quarter, tenth := decimal.RequireFromString("0.25"), decimal.RequireFromString("0.1")
 	gapHours, gapCount, gapEntry := decimal.Zero, 0, int64(0)
 	flushGaps := func(tractor string) {
 		if gapCount > 0 {
-			issues = append(issues, DataQualityIssue{Code: "meter_gaps", Severity: "medium", EntityID: gapEntry,
-				Subject: tractor + " · " + strconv.Itoa(gapCount) + " Lücke(n), " + germanDecimal(gapHours) + " h"})
+			issue := DataQualityIssue{Code: "meter_gaps", Severity: "medium", EntityID: gapEntry}
+			if details {
+				issue.Subject = tractor + " · " + strconv.Itoa(gapCount) + " Lücke(n), " + germanDecimal(gapHours) + " h"
+			}
+			add(issue)
 		}
 		gapHours, gapCount, gapEntry = decimal.Zero, 0, 0
 	}
-	for i, m := range readings {
-		day := m.date.Format("02.01.2006")
-		if i > 0 && readings[i-1].tractorKey == m.tractorKey {
-			prev := readings[i-1]
+	for rows.Next() {
+		var m meterReading
+		if err := rows.Scan(&m.entryID, &m.neighborID, &m.tractor, &m.tractorKey, &m.date, &m.start, &m.end, &m.hours); err != nil {
+			return err
+		}
+		if prev.tractorKey == m.tractorKey {
 			switch {
 			case m.start.LessThan(prev.end):
-				issues = append(issues, DataQualityIssue{Code: "meter_overlap", Severity: "high", NeighborID: m.neighborID, EntityID: m.entryID,
-					Subject: m.tractor + " · " + day + " · Anfang " + germanDecimal(m.start) + " h vor Ende " + germanDecimal(prev.end) + " h"})
+				issue := DataQualityIssue{Code: "meter_overlap", Severity: "high", NeighborID: m.neighborID, EntityID: m.entryID}
+				if details {
+					issue.Subject = m.tractor + " · " + m.date.Format("02.01.2006") + " · Anfang " + germanDecimal(m.start) + " h vor Ende " + germanDecimal(prev.end) + " h"
+				}
+				add(issue)
 			case m.start.GreaterThan(prev.end):
 				if gapCount == 0 {
 					gapEntry = m.entryID
@@ -187,19 +199,21 @@ func (s *Store) meterIssues(ctx context.Context, yearID int64) ([]DataQualityIss
 				gapCount++
 				gapHours = gapHours.Add(m.start.Sub(prev.end))
 			}
-		} else if i > 0 {
-			flushGaps(readings[i-1].tractor)
+		} else {
+			flushGaps(prev.tractor)
 		}
 		metered := m.end.Sub(m.start)
 		if metered.Sub(m.hours).Abs().GreaterThan(decimal.Max(quarter, m.hours.Mul(tenth))) {
-			issues = append(issues, DataQualityIssue{Code: "meter_deviation", Severity: "medium", NeighborID: m.neighborID, EntityID: m.entryID,
-				Subject: m.tractor + " · " + day + " · Zähler " + germanDecimal(metered) + " h, gebucht " + germanDecimal(m.hours) + " h"})
+			issue := DataQualityIssue{Code: "meter_deviation", Severity: "medium", NeighborID: m.neighborID, EntityID: m.entryID}
+			if details {
+				issue.Subject = m.tractor + " · " + m.date.Format("02.01.2006") + " · Zähler " + germanDecimal(metered) + " h, gebucht " + germanDecimal(m.hours) + " h"
+			}
+			add(issue)
 		}
+		prev = m
 	}
-	if len(readings) > 0 {
-		flushGaps(readings[len(readings)-1].tractor)
-	}
-	return issues, nil
+	flushGaps(prev.tractor)
+	return rows.Err()
 }
 
 // germanDecimal writes a decimal with a decimal comma and no trailing zeros.
