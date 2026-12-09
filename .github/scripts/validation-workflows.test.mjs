@@ -40,7 +40,7 @@ test('publication needs both financial parity and its own browser validation', (
   assert.doesNotMatch(browser, /continue-on-error:|secrets:/);
   const promote = job(workflow, 'promote');
   const needs = promote.match(/needs: \[([^\]]+)\]/)?.[1].split(',').map((name) => name.trim());
-  assert.deepEqual(needs, ['build-push', 'scan-candidate', 'billing-parity', 'browser-validation']);
+  assert.deepEqual(needs, ['build-push', 'scan-candidate', 'provenance', 'billing-parity', 'browser-validation']);
   // No always()/failure() escape: a failed or cancelled required job must block promotion.
   assert.match(promote, /if: github.event_name != 'pull_request'/);
   assert.doesNotMatch(promote, /always\(\)|failure\(\)|cancelled\(\)|continue-on-error:/);
@@ -93,7 +93,9 @@ test('billing parity runs on the same reviewed image pins as the app', () => {
   // Dependabot only scans the root Dockerfile and Compose files. The parity
   // harness copies their pins, so an update that misses it must fail here
   // instead of leaving the gate on an older image.
-  const golang = read('../../Dockerfile').match(/^FROM (golang:\S+@sha256:[0-9a-f]{64})/m)?.[1];
+  // The build stage runs on the build platform (FROM --platform=$BUILDPLATFORM),
+  // which Dependabot still updates; only the image reference has to match.
+  const golang = read('../../Dockerfile').match(/^FROM (?:--platform=\S+ )?(golang:\S+@sha256:[0-9a-f]{64})/m)?.[1];
   assert.ok(golang, 'root Dockerfile has no digest-pinned golang image');
   assert.ok(read('./billing-parity.Dockerfile').includes(`FROM ${golang}\n`), 'billing-parity.Dockerfile golang pin drifted');
   const postgres = read('../../docker-compose.yml').match(/^    image: (postgres:18-alpine@sha256:[0-9a-f]{64})$/m)?.[1];

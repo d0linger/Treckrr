@@ -13,7 +13,11 @@
 # pinning without that discipline freezes a known-vulnerable base, which is worse
 # than following the tag. The weekly image scan in sbom.yml is the backstop that
 # makes a stale pin visible.
-FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+#
+# The build stage runs on the builder's own platform and cross-compiles for the
+# target: a CGO-free Go build needs no emulation, so an arm64 image does not
+# compile under QEMU. BuildKit sets BUILDPLATFORM, TARGETOS and TARGETARCH.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 
 WORKDIR /src
 
@@ -36,8 +40,12 @@ COPY internal ./internal
 # TRECKRR_VERSION names the release (the publish workflow passes the git tag);
 # the system page and the optional update check compare against it.
 ARG TRECKRR_VERSION=dev
-ENV CGO_ENABLED=0 GOOS=linux
-RUN go build -trimpath -mod=readonly \
+# Declared without a value so BuildKit's own platform values apply; an empty
+# value (a builder without them) means the build stage's own platform.
+ARG TARGETOS
+ARG TARGETARCH
+ENV CGO_ENABLED=0
+RUN GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -mod=readonly \
     -ldflags="-s -w -X github.com/d0linger/treckrr/internal/server.releaseVersion=${TRECKRR_VERSION}" \
     -o /out/treckrr ./cmd/treckrr
 
@@ -65,10 +73,10 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 # Cache buster for the layer below, and only for that layer. `apk upgrade` pulls
 # whatever Alpine currently ships, so a cached copy of this step silently ships
 # the versions from whenever it was last built — which is precisely the staleness
-# the upgrade exists to prevent. The publish workflow passes the run id here, so
-# every published image resolves packages afresh while the Go module and build
-# layers above stay cached. Local builds leave it at the default and keep full
-# caching.
+# the upgrade exists to prevent. Publishing builds use no cache at all; the
+# publish workflow still passes the run id here so its cached pull-request
+# builds resolve packages afresh too. Local builds leave it at the default and
+# keep full caching.
 ARG APK_REFRESH=2026-12-02
 RUN apk upgrade --no-cache \
 	&& apk add --no-cache ca-certificates tzdata wget postgresql18-client \
