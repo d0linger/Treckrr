@@ -11,7 +11,7 @@
 	{{if .User.CanWrite}}<form method="post" action="/payments/import/preview" enctype="multipart/form-data" class="card form">
 		<label class="field"><span>Datei (CSV, camt-XML oder MT940, höchstens 4 MB)</span>
 			<input class="input" type="file" name="file" accept=".csv,.xml,.sta,.mt940,.txt,text/csv,application/xml,text/xml,text/plain" required></label>
-		<p class="muted small">MT940-Dateien ohne Währungsangabe werden als EUR-Auszüge behandelt. Bitte nur Auszüge von Euro-Konten hochladen.</p>
+		<p class="muted small">Bitte nur Auszüge von Euro-Konten hochladen. CSV: Betrag und Verwendungszweck, optional Datum, Name und IBAN. Bei weiteren Spalten muss die Währung ausdrücklich angegeben sein. CSV- und MT940-Auszüge ohne Währungsangabe gelten als EUR. Bei camt gelten ältere Exporte ohne Buchungsstatus als gebucht.</p>
 		<div class="btnrow"><button class="btn btn--ghost btn--sm" type="submit">Vorschau</button></div>
 	</form>{{end}}
 	{{if .Batches}}
@@ -33,6 +33,7 @@
 	{{end}}
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
+	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
 		<p class="muted small">Die Zuordnung ist die bevorzugte Rechnung. Ein Überschuss wird auf weitere offene Rechnungen verteilt; der verbleibende Rest bleibt im Jahreskonto. Der Importbericht bleibt als ursprünglicher Nachweis unverändert.</p>
 	<form method="post" action="/payments/import" data-confirm="Ausgewählte Zahlungen wie zugeordnet verbuchen?">
 		<input type="hidden" name="upload_token" value="{{.UploadToken}}">

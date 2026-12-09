@@ -1,7 +1,8 @@
 // Treckrr service worker — app-shell caching with network-first navigation.
 // __CACHE_VERSION__ is replaced at serve time with the asset content hash, so a
 // new build produces a new cache name and evicts the previous one on activate.
-const CACHE = "treckrr-__CACHE_VERSION__";
+const CACHE_PREFIX = "treckrr-shell-";
+const CACHE = CACHE_PREFIX + "__CACHE_VERSION__";
 const VERSION = "__CACHE_VERSION__";
 // Pages reference scripts and styles as ?v=<asset hash>; precaching the same
 // URLs is what makes the cached shell usable offline. Icons and the manifest are
@@ -53,7 +54,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
 	event.waitUntil(
 		caches.keys().then((keys) =>
-			Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
+			Promise.all(keys.filter((k) => k !== CACHE && (k.startsWith(CACHE_PREFIX) || /^treckrr-[a-f0-9]{10}$/.test(k))).map((k) => caches.delete(k)))
 		).then(() => self.clients.claim())
 	);
 });
@@ -72,32 +73,28 @@ self.addEventListener("fetch", (event) => {
 	// Static assets: stale-while-revalidate. Serve from cache for speed, but
 	// always refresh in the background so new builds propagate on next load.
 	if (url.pathname.startsWith("/static/")) {
-		event.respondWith(
-			caches.match(req).then((hit) => {
-				const fetching = fetch(req).then((res) => {
-					if (cacheable(req.url, res)) {
-						const copy = res.clone();
-						caches.open(CACHE).then((c) => c.put(req, copy));
-					}
-					return res;
-				}).catch(() => hit);
-				return hit || fetching;
-			})
-		);
+		const cache = caches.open(CACHE);
+		const hit = cache.then(c => c.match(req)).catch(() => undefined);
+		const network = fetch(req);
+		event.waitUntil(network.then(res => {
+			if (cacheable(req.url, res)) {
+				const copy = res.clone();
+				return cache.then(c => c.put(req, copy));
+			}
+		}).catch(() => {}));
+		event.respondWith(hit.then(cached => cached || network));
 		return;
 	}
 
-	// Navigations: network-first, fall back to the cached page, then the cached
+	// Navigations: network-first, falling back only to our anonymous cached
 	// /offline shell, and — as a last resort if even that isn't cached yet (first
 	// visit already offline) — a minimal branded inline page, so a navigation
 	// offline never resolves to a raw browser error.
 	if (req.mode === "navigate") {
 		event.respondWith(
-			fetch(req).catch(() =>
-				caches.match(req).then((hit) =>
-					hit || caches.match("/offline").then((off) => off || OFFLINE_FALLBACK())
-				)
-			)
+			fetch(req).catch(() => caches.open(CACHE)
+				.then(cache => cache.match("/offline"))
+				.then(off => off || OFFLINE_FALLBACK(), () => OFFLINE_FALLBACK()))
 		);
 	}
 });

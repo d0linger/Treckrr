@@ -19,22 +19,24 @@ import (
 
 // backupStatus is the admin-panel view of the backup status.json.
 type backupStatus struct {
-	Enabled         bool   // a BACKUP_ENCRYPTION_KEY is configured (on-demand available)
-	Configured      bool   // a status.json exists (scheduled backups have run)
-	State           string // "ok" | "stale" | "failed" | "none"
-	LastBackup      time.Time
-	AgeHours        int
-	SizeLabel       string
-	Offhost         string
-	Encrypted       bool
-	SchemaVersion   string
-	RestoreTested   time.Time
-	ArchiveVerified time.Time
-	S3              string
-	VolumeHealth    backup.ScheduleHealth
-	S3Health        backup.ScheduleHealth
-	RehearsalNote   string
-	RehearsalFailed bool
+	Settings            backup.Settings
+	SettingsUnavailable bool
+	Enabled             bool   // a BACKUP_ENCRYPTION_KEY is configured (on-demand available)
+	Configured          bool   // a status.json exists (scheduled backups have run)
+	State               string // "ok" | "stale" | "failed" | "none" | "unknown"
+	LastBackup          time.Time
+	AgeHours            int
+	SizeLabel           string
+	Offhost             string
+	Encrypted           bool
+	SchemaVersion       string
+	RestoreTested       time.Time
+	ArchiveVerified     time.Time
+	S3                  string
+	VolumeHealth        backup.ScheduleHealth
+	S3Health            backup.ScheduleHealth
+	RehearsalNote       string
+	RehearsalFailed     bool
 }
 
 // readBackupStatus loads and classifies the backup status file. Any problem
@@ -62,8 +64,8 @@ func readBackupStatus(path string, schedules ...backup.Settings) backupStatus {
 	if err != nil {
 		return backupStatus{State: "none"}
 	}
-	var d backup.Status
-	if err := json.Unmarshal(b, &d); err != nil {
+	var d *backup.Status
+	if err := json.Unmarshal(b, &d); err != nil || d == nil {
 		return backupStatus{State: "none"}
 	}
 	st := backupStatus{
@@ -98,7 +100,7 @@ func readBackupStatus(path string, schedules ...backup.Settings) backupStatus {
 	}
 	now := time.Now()
 	st.VolumeHealth = backup.CheckSchedule(set.VolumeCron, d.LastBackup, !d.OK, now)
-	st.S3Health = backup.CheckSchedule(set.S3Cron, d.LastS3, d.S3OK != nil && !*d.S3OK, now)
+	st.S3Health = backup.CheckSchedule(set.S3Cron, d.S3LastSuccess(), d.S3OK != nil && !*d.S3OK, now)
 	age := now.Sub(d.LastBackup)
 	// A future timestamp (clock skew or a bad write) is not trustworthy: clamp the
 	// reported age to zero and treat it as stale rather than silently "ok".
@@ -128,21 +130,36 @@ func backupOverallState(states ...string) string {
 	return result
 }
 
-// currentBackupStatus uses the configured cadence, with a bounded settings read.
-func (s *Server) currentBackupStatus() backupStatus {
-	if s.backup == nil {
-		return readBackupStatus(s.cfg.BackupStatusFile)
+// currentBackupStatus shares a single policy and status snapshot across a request.
+func (s *Server) currentBackupStatus(ctx context.Context) backupStatus {
+	if memo, ok := ctx.Value(userCacheKey).(*userCache); ok {
+		memo.backupOnce.Do(func() { memo.backupStatus = s.loadBackupStatus(ctx) })
+		return memo.backupStatus
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	return s.loadBackupStatus(ctx)
+}
+
+func (s *Server) loadBackupStatus(ctx context.Context) backupStatus {
+	if s.backup == nil || !s.backup.Enabled() {
+		return readBackupStatus(s.cfg.BackupStatusFile, backup.Settings{})
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	set := s.backup.Schedule(ctx)
+	set, err := s.backup.Schedule(ctx)
+	effective := set
 	if !s.backup.S3Enabled() {
-		set.S3Cron = ""
+		effective.S3Cron = ""
 	}
-	st := readBackupStatus(s.cfg.BackupStatusFile, set)
+	st := readBackupStatus(s.cfg.BackupStatusFile, effective)
+	st.Enabled, st.Settings = true, set
+	if err != nil {
+		st.State, st.SettingsUnavailable = "unknown", true
+		return st
+	}
 	if !st.Configured {
-		st.VolumeHealth = backup.CheckSchedule(set.VolumeCron, time.Time{}, false, time.Now())
-		st.S3Health = backup.CheckSchedule(set.S3Cron, time.Time{}, false, time.Now())
+		now := time.Now()
+		st.VolumeHealth = backup.CheckSchedule(effective.VolumeCron, time.Time{}, false, now)
+		st.S3Health = backup.CheckSchedule(effective.S3Cron, time.Time{}, false, now)
 		st.State = backupOverallState(st.VolumeHealth.State, st.S3Health.State)
 	}
 	return st
@@ -199,11 +216,13 @@ type backupHealthView struct {
 
 // backupHealth builds the dashboard tile from the same status.json + classifier the
 // admin panel uses, so the two never disagree. Callers gate this on the admin role.
-func (s *Server) backupHealth() backupHealthView {
-	if s.backup == nil || !s.backup.Enabled() {
+func (st backupStatus) health() backupHealthView {
+	if !st.Enabled {
 		return backupHealthView{Tone: "warn", Title: "Backups nicht aktiviert"}
 	}
-	st := s.currentBackupStatus()
+	if st.SettingsUnavailable {
+		return backupHealthView{Tone: "bad", Title: "Backup-Einstellungen nicht lesbar"}
+	}
 	if !st.Configured {
 		if st.State == "none" {
 			return backupHealthView{Tone: "warn", Title: "Backup-Zeitpläne deaktiviert"}
@@ -235,8 +254,7 @@ func (s *Server) backupHealth() backupHealthView {
 
 // handleBackupStatus renders the admin Backup panel from status.json.
 func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
-	st := s.currentBackupStatus()
-	st.Enabled = s.backup != nil && s.backup.Enabled()
+	st := s.currentBackupStatus(r.Context())
 	data := s.newPage(w, r, "Backup", "backup")
 	data["Backup"] = st
 	s3on := st.Enabled && s.backup.S3Enabled()
@@ -259,15 +277,11 @@ func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
 			data["S3Error"] = sanitizeLog(err.Error())
 		}
 	}
-	if st.Enabled {
-		if bs, err := s.store.GetBackupSettings(r.Context()); err == nil {
-			data["Settings"] = bs
-			data["VolumeCronDesc"] = backup.DescribeCron(bs.VolumeCron)
-			data["S3CronDesc"] = backup.DescribeCron(bs.S3Cron)
-		} else {
-			slog.Error("backup panel: load backup settings", "err", sanitizeLog(err.Error()))
-		}
-		nv, ns := s.backup.NextRuns(r.Context())
+	if st.Enabled && !st.SettingsUnavailable {
+		data["Settings"] = st.Settings
+		data["VolumeCronDesc"] = backup.DescribeCron(st.Settings.VolumeCron)
+		data["S3CronDesc"] = backup.DescribeCron(st.Settings.S3Cron)
+		nv, ns := s.backup.NextRuns(st.Settings)
 		data["NextVolume"] = fmtNext(nv)
 		data["NextS3"] = fmtNext(ns)
 	}
@@ -639,9 +653,13 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 			return
 		}
 	}
-	objects, err := s.backup.ValidateArchive(ctx, raw)
+	validate := s.backup.ValidateArchive
+	if doRestore {
+		validate = s.backup.ValidateRestoreArchive
+	}
+	objects, err := validate(ctx, raw)
 	if err != nil {
-		s.setFlash(w, r, "error", "Kein gültiges Backup-Archiv: "+sanitizeLog(err.Error()))
+		s.setFlash(w, r, "error", "Backup-Prüfung fehlgeschlagen: "+sanitizeLog(err.Error()))
 		redirect(w, r, "/admin/backup")
 		return
 	}

@@ -547,7 +547,7 @@
 		var status = document.createElement("p");
 		status.className = "muted small";
 		status.setAttribute("role", "status");
-		form.appendChild(status);
+		root.appendChild(status);
 		/** Runs one request against the parked-share store and resolves with its result. */
 		function withStore(mode, work) {
 			return new Promise(function (resolve, reject) {
@@ -657,7 +657,11 @@
 		});
 		root.querySelectorAll("[data-share-discard]").forEach(function (discard) {
 			discard.addEventListener("click", function () {
-				forget().then(function () { window.location.href = "/buchungen"; }, function () { window.location.href = "/buchungen"; });
+				discard.disabled = true;
+				forget().then(function () { window.location.href = "/buchungen"; }, function () {
+					discard.disabled = false;
+					status.textContent = "Die Fotos konnten auf diesem Gerät nicht gelöscht werden. Bitte erneut verwerfen.";
+				});
 			});
 		});
 	});

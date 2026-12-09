@@ -505,15 +505,15 @@ func HashToken(token string) string {
 // CreateSession stores a new session token for a user with client metadata. The
 // raw token is returned to the caller (for the cookie); only its hash is stored.
 func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string) (string, error) {
-	return s.createSession(ctx, userID, ttl, userAgent, ip, nil)
+	return s.createSession(ctx, userID, ttl, userAgent, ip, nil, nil)
 }
 
 // CreatePasswordSession rejects a password or factor rotation that committed after verification.
 func (s *Store) CreatePasswordSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof PasswordProof) (string, error) {
-	return s.createSession(ctx, userID, ttl, userAgent, ip, &proof)
+	return s.createSession(ctx, userID, ttl, userAgent, ip, &proof, nil)
 }
 
-func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof *PasswordProof) (string, error) {
+func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Duration, userAgent, ip string, proof *PasswordProof, assertion *PasskeyAssertion) (string, error) {
 	token, err := auth.NewToken()
 	if err != nil {
 		return "", err
@@ -534,6 +534,11 @@ func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Durati
 	}
 	if proof != nil && *proof != passwordProof(userID, hash, enabled, seed) {
 		return "", ErrNotFound
+	}
+	if assertion != nil {
+		if err := assertion.advance(ctx, tx, userID); err != nil {
+			return "", err
+		}
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO sessions (token, user_id, expires_at, user_agent, ip)

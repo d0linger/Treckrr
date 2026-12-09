@@ -2,9 +2,33 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"github.com/d0linger/treckrr/internal/db"
 )
+
+// HoldMailOnRecovery resumes the delivery fence before starting any request
+// handler or sender. Concurrent boots wait for the same marker transaction.
+func (s *Store) HoldMailOnRecovery(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	var pending bool
+	err = tx.QueryRowContext(ctx, `DELETE FROM public.treckrr_restore_guard WHERE pending RETURNING pending`).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := holdOutboxAfterRestoreTx(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 // ReconcileAfterRestore brings the database back in step with THIS binary right
 // after an in-place restore (GUI upload / S3), so no container restart is needed.
@@ -43,6 +67,9 @@ func (s *Store) ReconcileAfterRestore(ctx context.Context) error {
 			return err
 		}
 		if _, err := holdOutboxAfterRestoreTx(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM public.treckrr_restore_guard WHERE pending`); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

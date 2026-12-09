@@ -170,6 +170,24 @@ func TestMeterContinuityAcrossRenamedBasisTractorsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	summary, err := e.st.YearDataQualitySummary(e.ctx, e.yearID64, e.baseID64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var high, medium, member int
+	for _, issue := range report.Issues {
+		if issue.Severity == "high" {
+			high++
+		} else {
+			medium++
+		}
+		if issue.NeighborID == e.neighborID {
+			member++
+		}
+	}
+	if summary.High != high || summary.Medium != medium || summary.NeighborCounts[e.neighborID] != member {
+		t.Fatalf("dashboard/detail mismatch: summary=%+v details=%+v", summary, report.Issues)
+	}
 	for _, issue := range report.Issues {
 		if issue.Code == "meter_overlap" {
 			return

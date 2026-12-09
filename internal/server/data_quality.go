@@ -27,52 +27,61 @@ type dataQualityView struct {
 }
 
 // loadDataQuality converts stable finding codes into concise German guidance.
-func (s *Server) loadDataQuality(r *http.Request, year *models.BillingYear) (dataQualityView, error) {
-	report, err := s.store.YearDataQuality(r.Context(), year.ID, year.BaseID)
-	if err != nil {
-		return dataQualityView{}, err
-	}
-	out := dataQualityView{Issues: make([]qualityIssueView, 0), NeighborCounts: report.NeighborIssueCounts()}
-	for _, issue := range report.Issues {
-		view := qualityIssueView{Severity: issue.Severity, Group: "Grundlage", Href: fmt.Sprintf("/prices?base=%d", year.BaseID)}
-		switch issue.Code {
-		case "neighbor_address":
-			view.Group, view.Title = "Nachbar", issue.Subject+": Adresse fehlt"
-			view.Detail = "Eine Rechnung kann ohne Empfängeradresse nicht festgeschrieben werden."
-			view.Href = neighborURL(issue.NeighborID, year.ID)
-		case "neighbor_email":
-			view.Group, view.Title = "Nachbar", issue.Subject+": E-Mail fehlt"
-			view.Detail = "Belege können nur manuell übergeben werden."
-			view.Href = neighborURL(issue.NeighborID, year.ID)
-		case "neighbor_iban":
-			view.Group, view.Title = "Nachbar", issue.Subject+": IBAN fehlt"
-			view.Detail = "Der Zahlungsimport kann diesen Nachbarn nicht anhand des Kontos zuordnen."
-			view.Href = neighborURL(issue.NeighborID, year.ID)
-		case "catalog_tractors":
-			view.Title, view.Detail = "Keine aktiven Traktoren", "Maschinenbuchungen können nicht vollständig kalkuliert werden."
-		case "catalog_load_levels":
-			view.Title, view.Detail = "Keine Belastungsstufen", "Traktorkosten benötigen mindestens eine Belastungsstufe."
-		case "catalog_machines":
-			view.Title, view.Detail = "Keine aktiven Maschinen", "Die Grundlage enthält keine verwendbare Maschine."
-		case "machine_rate":
-			view.Title, view.Detail = issue.Subject+": Preissatz unvollständig", "Arbeitsbreite und Preis je AB·h müssen positiv sein."
-			view.Href += fmt.Sprintf("#machine-%d", issue.EntityID)
-		case "meter_overlap":
-			view.Group, view.Title = "Betriebsstunden", "Zählerstände überschneiden sich: "+issue.Subject
-			view.Detail = "Der Anfangsstand liegt unter dem Endstand der vorigen Buchung dieses Traktors. Einer der Stände ist vermutlich falsch."
-			view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
-		case "meter_gaps":
-			view.Group, view.Title = "Betriebsstunden", "Zählerstunden ohne Buchung: "+issue.Subject
-			view.Detail = "Zwischen Buchungen lief der Zähler weiter – eigene Arbeit oder eine vergessene Buchung? Die erste Lücke ist verlinkt."
-			view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
-		case "meter_deviation":
-			view.Group, view.Title = "Betriebsstunden", "Stunden weichen vom Zähler ab: "+issue.Subject
-			view.Detail = "Verrechnet werden die eingegebenen Stunden; der Zählerstand dient als Nachweis. Bitte prüfen."
-			view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
-		default:
-			continue
+func (s *Server) loadDataQuality(r *http.Request, year *models.BillingYear, details bool) (dataQualityView, error) {
+	var out dataQualityView
+	if details {
+		report, err := s.store.YearDataQuality(r.Context(), year.ID, year.BaseID)
+		if err != nil {
+			return out, err
 		}
-		out.add(view)
+		out.NeighborCounts = report.NeighborCounts
+		for _, issue := range report.Issues {
+			view := qualityIssueView{Severity: issue.Severity, Group: "Grundlage", Href: fmt.Sprintf("/prices?base=%d", year.BaseID)}
+			switch issue.Code {
+			case "neighbor_address":
+				view.Group, view.Title = "Nachbar", issue.Subject+": Adresse fehlt"
+				view.Detail = "Eine Rechnung kann ohne Empfängeradresse nicht festgeschrieben werden."
+				view.Href = neighborURL(issue.NeighborID, year.ID)
+			case "neighbor_email":
+				view.Group, view.Title = "Nachbar", issue.Subject+": E-Mail fehlt"
+				view.Detail = "Belege können nur manuell übergeben werden."
+				view.Href = neighborURL(issue.NeighborID, year.ID)
+			case "neighbor_iban":
+				view.Group, view.Title = "Nachbar", issue.Subject+": IBAN fehlt"
+				view.Detail = "Der Zahlungsimport kann diesen Nachbarn nicht anhand des Kontos zuordnen."
+				view.Href = neighborURL(issue.NeighborID, year.ID)
+			case "catalog_tractors":
+				view.Title, view.Detail = "Keine aktiven Traktoren", "Maschinenbuchungen können nicht vollständig kalkuliert werden."
+			case "catalog_load_levels":
+				view.Title, view.Detail = "Keine Belastungsstufen", "Traktorkosten benötigen mindestens eine Belastungsstufe."
+			case "catalog_machines":
+				view.Title, view.Detail = "Keine aktiven Maschinen", "Die Grundlage enthält keine verwendbare Maschine."
+			case "machine_rate":
+				view.Title, view.Detail = issue.Subject+": Preissatz unvollständig", "Arbeitsbreite und Preis je AB·h müssen positiv sein."
+				view.Href += fmt.Sprintf("#machine-%d", issue.EntityID)
+			case "meter_overlap":
+				view.Group, view.Title = "Betriebsstunden", "Zählerstände überschneiden sich: "+issue.Subject
+				view.Detail = "Der Anfangsstand liegt unter dem Endstand der vorigen Buchung dieses Traktors. Einer der Stände ist vermutlich falsch."
+				view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
+			case "meter_gaps":
+				view.Group, view.Title = "Betriebsstunden", "Zählerstunden ohne Buchung: "+issue.Subject
+				view.Detail = "Zwischen Buchungen lief der Zähler weiter – eigene Arbeit oder eine vergessene Buchung? Die erste Lücke ist verlinkt."
+				view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
+			case "meter_deviation":
+				view.Group, view.Title = "Betriebsstunden", "Stunden weichen vom Zähler ab: "+issue.Subject
+				view.Detail = "Verrechnet werden die eingegebenen Stunden; der Zählerstand dient als Nachweis. Bitte prüfen."
+				view.Href = fmt.Sprintf("/entries/%d/edit", issue.EntityID)
+			default:
+				continue
+			}
+			out.add(view)
+		}
+	} else {
+		summary, err := s.store.YearDataQualitySummary(r.Context(), year.ID, year.BaseID)
+		if err != nil {
+			return out, err
+		}
+		out.High, out.Medium, out.NeighborCounts = summary.High, summary.Medium, summary.NeighborCounts
 	}
 
 	company, err := s.store.GetCompany(r.Context())
@@ -131,7 +140,7 @@ func (s *Server) handleDataQuality(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	quality, err := s.loadDataQuality(r, year)
+	quality, err := s.loadDataQuality(r, year, true)
 	if err != nil {
 		s.serverError(w, "data quality", err)
 		return

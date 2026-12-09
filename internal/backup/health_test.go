@@ -1,6 +1,12 @@
 package backup
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -57,5 +63,71 @@ func TestCheckScheduleDSTAndDeadline(t *testing.T) {
 	}
 	if got := CheckSchedule("0 3 * * *", last, false, h.Deadline.Add(time.Nanosecond)); got.State != "stale" {
 		t.Fatal(got)
+	}
+}
+
+func TestUnreadableRetentionSkipsBackup(t *testing.T) {
+	want := errors.New("settings unavailable")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	s := New(Options{EncKey: "test-key", Dir: dir, StatusFile: path, SettingsFn: func(context.Context) (Settings, error) {
+		return Settings{VolumeKeep: 1, VolumeCron: "* * * * *"}, want
+	}}, nil)
+	s.tick(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for _, run := range []func(context.Context) error{s.RunScheduled, s.ManualVolume} {
+		if err := run(t.Context()); !errors.Is(err, want) {
+			t.Fatalf("got %v, want settings error", err)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected backup status: %v", err)
+	}
+}
+
+func TestLastSuccessfulS3SurvivesFailedAttempt(t *testing.T) {
+	last := time.Now().Add(-24 * time.Hour).UTC()
+	dir := t.TempDir()
+	s := newFakeS3Service(t, &fakeS3{}, Options{
+		Dir: dir, EncKey: "test-key", StatusFile: filepath.Join(dir, "status.json"),
+	})
+	if err := s.updateStatus(func(st *Status) {
+		ok := true
+		st.LastS3, st.S3OK = last, &ok // legacy status with no last_s3_success
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Interrupt the first post-upgrade run before any S3 result was written.
+	if err := s.markDestinationFailed("s3"); err != nil {
+		t.Fatal(err)
+	}
+	assertFailed := func() Status {
+		t.Helper()
+		st := s.readStatus()
+		if !st.LastS3Success.Equal(last) || st.S3OK == nil || *st.S3OK {
+			t.Fatalf("failure status lost the previous success: %+v", st)
+		}
+		state, err := s.loadSchedulerState(t.Context(), st)
+		if err != nil || !state.s3Last.Equal(last) {
+			t.Fatalf("scheduler success clock = %v, error = %v", state.s3Last, err)
+		}
+		return st
+	}
+	assertFailed()
+	// Both scheduled and manual S3-only runs may fail before uploading.
+	t.Setenv("PATH", t.TempDir())
+	if err := s.runS3Mirror(t.Context(), 1); err == nil {
+		t.Fatal("scheduled S3 backup succeeded without pg_dump")
+	}
+	if st := assertFailed(); !st.LastS3.After(last) {
+		t.Fatalf("scheduled attempt did not update its own clock: %+v", st)
+	}
+	if err := s.updateStatus(func(st *Status) { st.setS3Result(true, last) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ManualS3(t.Context()); err == nil {
+		t.Fatal("manual S3 backup succeeded without pg_dump")
+	}
+	if st := assertFailed(); !st.LastS3.After(last) {
+		t.Fatalf("manual attempt did not update its own clock: %+v", st)
 	}
 }

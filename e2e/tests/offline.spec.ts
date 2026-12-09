@@ -222,6 +222,53 @@ test("offline capture coordinates all submit handlers and releases the save butt
   expect(prechecks).toBe(0);
 });
 
+// HTTP is mocked. Select the initial online-submit branch even on a loopback-only runner.
+async function reportOnline(page: Page) {
+  await page.evaluate(() => { Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true }); });
+}
+
+for (const outcome of ["expired", "partial", "unexpected-success", "html-error"] as const) {
+  test(`first online quick save retains original rows after ${outcome}`, async ({ page }) => {
+    await reportOnline(page);
+    let keys: string[] = [];
+    await page.route("**/entries/quick", async route => {
+      const request = route.request();
+      expect(request.headers()["x-booking-response"]).toBe("json");
+      keys = new URLSearchParams(request.postData()!).getAll("q_key");
+      if (outcome === "expired") return route.fulfill({ status: 303, headers: { Location: "/login" } });
+      if (outcome === "unexpected-success") return route.fulfill({ status: 204 });
+      if (outcome === "html-error") return route.fulfill({ status: 400, contentType: "text/html", body: "<!doctype html><title>Proxy error</title>" });
+      return route.fulfill({ status: 422, json: {
+        message: "Zeile 2 prüfen",
+        rows: { [keys[0]]: { status: "saved" }, [keys[1]]: { status: "invalid" } },
+      } });
+    });
+    await page.getByRole("button", { name: "Schnell speichern" }).click();
+    await expect.poll(async () => (await queue(page)).length).toBe(1);
+    const item = (await queue(page))[0];
+    expect(item.user).toBe("7");
+    expect(item.data.__pairs.filter(([k]: string[]) => k === "q_key").map(([,v]: string[]) => v)).toEqual(keys);
+    expect(item.data.__pairs.filter(([k]: string[]) => k === "q_hours").map(([,v]: string[]) => v)).toEqual(["1", "2"]);
+    if (outcome === "partial") {
+      expect(item.rejection.rows[keys[0]].status).toBe("saved");
+      expect(item.rejection.rows[keys[1]].status).toBe("invalid");
+    }
+    if (outcome === "html-error") {
+      expect(item.rejection.status).toBe(400);
+      expect(item.rejection.message).toBe("");
+    }
+  });
+}
+
+test("first online quick save navigates after explicit acknowledgement", async ({ page }) => {
+  await reportOnline(page);
+  await page.route("**/entries/quick", route => route.fulfill({ status: 204, headers: { "X-Treckrr-Replay": "accepted" } }));
+  await page.route("**/neighbors/11?year=22&view=bookings", route => route.fulfill({ contentType: "text/html", body: "gespeichert" }));
+  await page.getByRole("button", { name: "Schnell speichern" }).click();
+  await expect(page.locator("body")).toHaveText("gespeichert");
+  expect(await queue(page)).toHaveLength(0);
+});
+
 test("online save still reaches exactly one POST after the precheck", async ({ page }) => {
   let prechecks = 0, posts = 0;
   await page.route("**/api/entries/precheck?*", route => { prechecks++; return route.fulfill({ json: {} }); });
@@ -375,7 +422,7 @@ test("discarding is blocked while the booking is being sent", async ({ page, con
   await page.route("**/entries", async route => {
     started = true;
     await release;
-    await route.fulfill({ status: 422, body: "Person fehlt." });
+    await route.fulfill({ status: 422, contentType: "text/plain", body: "Person fehlt." });
   });
   await context.setOffline(true);
   await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();

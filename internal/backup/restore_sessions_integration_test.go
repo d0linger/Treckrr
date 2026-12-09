@@ -88,6 +88,11 @@ func TestRestoreOmitsSessionsBeforeReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const key = "synthetic-backup-restore-test-key"
+	if _, err := pool.ExecContext(t.Context(), `INSERT INTO mail_outbox(kind,recipient,subject,body,status)
+		VALUES ('beleg','fixture@example.invalid','restore','fixture','pending'),
+		       ('beleg','fixture@example.invalid','restore','fixture','sending')`); err != nil {
+		t.Fatal(err)
+	}
 	svc := backup.New(backup.Options{DatabaseURL: u.String(), EncKey: key, Dir: t.TempDir()}, pool)
 	enc, _, err := svc.CreateEncrypted(t.Context())
 	if err != nil {
@@ -124,6 +129,21 @@ func TestRestoreOmitsSessionsBeforeReconciliation(t *testing.T) {
 		t.Fatalf("restored live bearers: %d %v", stale, err)
 	}
 	st := store.New(pool, key)
+	if err := st.HoldMailOnRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := st.HeldMailCount(t.Context()); err != nil || held != 2 {
+		t.Fatalf("boot after raw commit held %d messages: %v", held, err)
+	}
+	if _, _, err := st.ProcessMailOutbox(t.Context(), func(context.Context, string, string, string, string, string, string, []byte) error {
+		t.Fatal("sent mail from interrupted recovery")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.HoldMailOnRecovery(t.Context()); err != nil {
+		t.Fatalf("second startup: %v", err)
+	}
 	if _, err := st.CreateStatementShare(t.Context(), "new-statement", neighborID, yearID, time.Now().Add(time.Hour), "fixture"); err != nil {
 		t.Fatal(err)
 	}

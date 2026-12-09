@@ -6,13 +6,18 @@
 	<div class="card bkp bkp--{{.State}}">
 		<div class="bkp__head">
 			<span class="bkp__dot" aria-hidden="true"></span>
-			<strong class="bkp__state">{{if eq .State "ok"}}Aktuell{{else if eq .State "stale"}}Veraltet{{else if eq .State "failed"}}Fehlgeschlagen{{else}}Kein geplantes Backup{{end}}</strong>
+			<strong class="bkp__state">{{if .SettingsUnavailable}}Backup-Einstellungen nicht lesbar{{else if eq .State "ok"}}Aktuell{{else if eq .State "stale"}}Veraltet{{else if eq .State "failed"}}Fehlgeschlagen{{else}}Kein geplantes Backup{{end}}</strong>
 			{{if .Encrypted}}<span class="bkp__badge">verschlüsselt</span>{{end}}
 		</div>
+		{{if .SettingsUnavailable}}
+		<p class="bkp__hint">Zeitplan und Aufbewahrungsregeln konnten nicht geladen werden. Treckrr prüft sie automatisch erneut und führt fällige Backups aus, sobald die Einstellungen wieder lesbar sind. <a class="link" href="/admin/backup">Einstellungen erneut laden</a></p>
+		{{end}}
 		{{if .Configured}}
 		<dl class="bkp__meta">
+			{{if not .SettingsUnavailable}}
 			<div><dt>Volume-Zeitplan</dt><dd>{{if eq .VolumeHealth.State "disabled"}}Deaktiviert{{else if .VolumeHealth.Expected.IsZero}}Noch nie erfolgreich{{else}}Erwarteter Lauf: {{.VolumeHealth.Expected.Format "02.01.2006 15:04 MST"}}{{if not .VolumeHealth.Deadline.IsZero}} · Warnung ab {{.VolumeHealth.Deadline.Format "02.01.2006 15:04 MST"}}{{end}}{{end}}</dd></div>
 			{{if $.S3Enabled}}<div><dt>S3-Zeitplan</dt><dd>{{if eq .S3Health.State "disabled"}}Deaktiviert{{else if .S3Health.LastSuccess.IsZero}}Noch nie erfolgreich{{else}}Letzter Erfolg: {{.S3Health.LastSuccess.Format "02.01.2006 15:04 MST"}} · Erwarteter Lauf: {{.S3Health.Expected.Format "02.01.2006 15:04 MST"}}{{end}}</dd></div>{{end}}
+			{{end}}
 			<div><dt>Letztes Volume-Backup</dt><dd>{{if .LastBackup.IsZero}}—{{else}}{{date .LastBackup}} · vor {{.AgeHours}} h{{end}}</dd></div>
 			<div><dt>Größe</dt><dd>{{.SizeLabel}}</dd></div>
 			<div><dt>Archiv geprüft</dt><dd>{{if .ArchiveVerified.IsZero}}<span class="bkp__warn">nie</span>{{else}}{{date .ArchiveVerified}}{{end}}</dd></div>
@@ -21,7 +26,7 @@
 			{{if $.S3Enabled}}<div><dt>S3-Kopie</dt><dd>{{if .S3}}{{.S3}}{{else}}—{{end}}</dd></div>{{end}}
 		</dl>
 		{{if .RehearsalNote}}<p class="bkp__note">{{.RehearsalNote}}</p>{{end}}
-		{{else}}
+		{{else if not .SettingsUnavailable}}
 		<p class="bkp__hint">Noch kein Volume-Backup gelaufen. Zeitplan unten einstellen oder „Jetzt sichern“.</p>
 		{{end}}
 	</div>
