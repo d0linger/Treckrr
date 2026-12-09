@@ -340,6 +340,3 @@ jobs:
           DIGEST: ${{ needs.build-push.outputs.digest }}
           RELEASE_TAGS: ${{ needs.build-push.outputs.tags }}
         run: bash .github/scripts/promote-image.sh
-      - name: Sign out of the container registry
-        if: always()
-        run: docker logout ${{ env.REGISTRY }}
