@@ -300,7 +300,7 @@ func TestPasskeyEnrollmentRequiresSecondFactorIntegration(t *testing.T) {
 		finish.AddCookie(cookie)
 	}
 	ceremony, ok := e.srv.loadWASession(finish)
-	_, proof, err := e.st.VerifyLoginPassword(t.Context(), "enroll-user", password)
+	_, proof, err := e.st.VerifyLogin(t.Context(), "enroll-user", password)
 	if err != nil || !ok || ceremony.EnrollmentBinding != proof.EnrollmentBinding(sess.Value) {
 		t.Fatal("registration challenge did not preserve the initiating session and step-up")
 	}

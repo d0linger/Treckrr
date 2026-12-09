@@ -273,7 +273,7 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 
 // AuthenticateUser validates credentials and returns the user on success.
 func (s *Store) AuthenticateUser(ctx context.Context, username, password string) (*models.User, error) {
-	u, _, err := s.VerifyLoginPassword(ctx, username, password)
+	u, _, err := s.VerifyLogin(ctx, username, password)
 	return u, err
 }
 
@@ -281,15 +281,19 @@ func (s *Store) AuthenticateUser(ctx context.Context, username, password string)
 // Its fields stay private so callers can only present a proof obtained from the store.
 type PasswordProof struct{ digest [sha256.Size]byte }
 
-func passwordProof(userID int64, hash string, enabled bool, seed string) PasswordProof {
+// accountStateProof fingerprints the stored credential state: the user ID, the
+// bcrypt verifier and the active second factor. The submitted password never
+// reaches it; that value is only compared by bcrypt in VerifyLogin.
+func accountStateProof(userID int64, hash string, enabled bool, seed string) PasswordProof {
 	if !enabled {
 		seed = "" // pending seeds have no authentication authority
 	}
 	return PasswordProof{sha256.Sum256([]byte(fmt.Sprintf("%d|%q|%t|%q", userID, hash, enabled, seed)))}
 }
 
-// VerifyLoginPassword returns the proof to carry through second-factor verification and session issuance.
-func (s *Store) VerifyLoginPassword(ctx context.Context, username, password string) (*models.User, PasswordProof, error) {
+// VerifyLogin checks the username and password and returns the account-state
+// proof to carry through second-factor verification and session issuance.
+func (s *Store) VerifyLogin(ctx context.Context, username, password string) (*models.User, PasswordProof, error) {
 	// Reject oversized credentials before any DB query or bcrypt work: an
 	// over-limit value can never match an account, so this keeps a huge
 	// username/password from driving a query or a (dummy) bcrypt comparison.
@@ -332,7 +336,7 @@ func (s *Store) VerifyLoginPassword(ctx context.Context, username, password stri
 		return nil, PasswordProof{}, ErrNotFound
 	}
 	u.IsAdmin = u.Role == models.RoleAdmin
-	return &u, passwordProof(u.ID, hash, u.TotpEnabled, seed), nil
+	return &u, accountStateProof(u.ID, hash, u.TotpEnabled, seed), nil
 }
 
 const (
@@ -532,7 +536,7 @@ func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Durati
 		}
 		return "", err
 	}
-	if proof != nil && *proof != passwordProof(userID, hash, enabled, seed) {
+	if proof != nil && *proof != accountStateProof(userID, hash, enabled, seed) {
 		return "", ErrNotFound
 	}
 	if assertion != nil {

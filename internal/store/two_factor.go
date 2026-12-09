@@ -56,7 +56,7 @@ func (s *Store) PendingLoginState(ctx context.Context, userID int64) ([]byte, Pa
 	}
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%q|%t|%q|%t|%d|%d", passwordHash, enabled, secret, lastStep.Valid, lastStep.Int64, unused)
-	return h.Sum(nil), passwordProof(userID, passwordHash, enabled, secret), nil
+	return h.Sum(nil), accountStateProof(userID, passwordHash, enabled, secret), nil
 }
 
 // ConfigureTwoFactor commits the factor, recovery codes and audit as one unit.

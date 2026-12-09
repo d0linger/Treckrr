@@ -117,7 +117,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, proof, err := s.store.VerifyLoginPassword(r.Context(), username, password)
+	user, proof, err := s.store.VerifyLogin(r.Context(), username, password)
 	if errors.Is(err, store.ErrNotFound) {
 		metrics.Inc(metrics.LoginFailed)
 		s.auditLogin(r, username, "login_failed", "falsche Zugangsdaten")

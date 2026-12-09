@@ -114,7 +114,7 @@ func (s *Store) RegisterWebauthnCredential(ctx context.Context, userID int64, c 
 	if err != nil {
 		return err
 	}
-	if passwordProof(userID, hash, enabled, seed).EnrollmentBinding(sessionToken) != binding {
+	if accountStateProof(userID, hash, enabled, seed).EnrollmentBinding(sessionToken) != binding {
 		return ErrNotFound
 	}
 	var valid bool

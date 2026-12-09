@@ -271,7 +271,7 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	if user.TotpEnabled {
 		denied = "Passwort oder Zwei‑Faktor‑Code falsch."
 	}
-	verified, proof, err := s.store.VerifyLoginPassword(r.Context(), user.Username, body.Password)
+	verified, proof, err := s.store.VerifyLogin(r.Context(), user.Username, body.Password)
 	if err != nil || verified.ID != user.ID {
 		s.audit(r, "passkey_add_denied", "user", user.ID, "Passwort falsch")
 		http.Error(w, denied, http.StatusForbidden)

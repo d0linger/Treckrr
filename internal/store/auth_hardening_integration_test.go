@@ -358,7 +358,7 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, proof, err := st.VerifyLoginPassword(ctx, name, "Original-password-123")
+			_, proof, err := st.VerifyLogin(ctx, name, "Original-password-123")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -378,7 +378,7 @@ func TestPasswordLoginRejectsRotationBeforeIssuance(t *testing.T) {
 			if _, err := st.CreatePasswordSession(ctx, id, time.Hour, "fixture", "192.0.2.1", proof); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("stale proof accepted: %v", err)
 			}
-			_, fresh, err := st.VerifyLoginPassword(ctx, name, "Rotated-password-456")
+			_, fresh, err := st.VerifyLogin(ctx, name, "Rotated-password-456")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -397,7 +397,7 @@ func TestPasskeyProofsAtFinalWriteIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, proof, err := st.VerifyLoginPassword(ctx, "registration", password)
+	_, proof, err := st.VerifyLogin(ctx, "registration", password)
 	if err != nil {
 		t.Fatal(err)
 	}
