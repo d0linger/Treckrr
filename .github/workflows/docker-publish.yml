@@ -7,11 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Least privilege by default. packages: write is granted ONLY to the job that
-# pushes — at workflow level it also applied to pull_request runs, which never
-# push and therefore never need it.
-permissions:
-  contents: read
+# No permissions by default: every job states what it needs. packages: write and
+# the signing permissions go only to jobs that push or attest, never to
+# pull_request runs, which only build.
+permissions: {}
 
 env:
   # Kept in step with ci.yml's GO_VERSION.
@@ -47,6 +46,9 @@ jobs:
   verify:
     name: Verify (build, vet, test)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:18-alpine
@@ -110,6 +112,7 @@ jobs:
   build-push:
     name: Build candidate (linux/amd64, linux/arm64)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: verify
     outputs:
       image: ${{ steps.image.outputs.name }}
@@ -142,11 +145,15 @@ jobs:
             node --check "$f"
           done
 
+      # Only the runtime stage's package steps still run emulated for arm64; the
+      # Go build stage cross-compiles on the runner's own platform.
       - name: Set up QEMU (for arm64 emulation)
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -186,66 +193,127 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.image.outputs.name }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Forces the Dockerfile's `apk upgrade` layer to re-resolve on every
-          # published build. Without it the deployable image can be assembled from
-          # a cached package layer and ship Alpine packages from whenever that
-          # layer was built — the weekly image scan would be current while the
-          # artifact people actually run is not. Only this one layer is busted;
-          # the Go module and build layers keep their cache.
+          # Forces the Dockerfile's `apk upgrade` layer to re-resolve in the
+          # cached pull-request builds as well, so they validate against current
+          # Alpine packages.
           build-args: |
             APK_REFRESH=${{ github.run_id }}
             TRECKRR_VERSION=${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # A publishing build takes nothing from a cache that another run
+          # filled: every layer, the Go build and the Alpine packages included,
+          # is built afresh for the image that ships. Pull requests only
+          # validate the Dockerfile and keep the cache.
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha' || '' }}
+          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,mode=max' || '' }}
 
+  # Scan, SBOM and SBOM attestation all name the same platform manifest of the
+  # pushed index, never a rebuild and never the other architecture.
   scan-candidate:
-    name: Scan published candidate (${{ matrix.arch }})
+    name: Scan and attest candidate (${{ matrix.arch }})
     if: github.event_name != 'pull_request'
     needs: build-push
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
-      packages: read
+      packages: write # the attestation is stored next to the image
+      id-token: write # Sigstore signing certificate
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
     env:
-      TRIVY_PLATFORM: linux/${{ matrix.arch }}
-      TRIVY_USERNAME: ${{ github.actor }}
-      TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ${{ needs.build-push.outputs.image }}
+      DIGEST: ${{ needs.build-push.outputs.digest }}
+      ARCH: ${{ matrix.arch }}
     steps:
-      - name: Gate exact candidate digest
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          scan-type: image
-          image-ref: ${{ needs.build-push.outputs.image }}@${{ needs.build-push.outputs.digest }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
+      # Trivy and the attestation read the registry sign-in from here.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve the platform manifest of the candidate
+        id: platform
+        run: |
+          set -euo pipefail
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          digest=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --raw | jq -r --arg arch "$ARCH" '
+            [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)]
+            | if length == 1 then .[0].digest else error("expected one linux/\($arch) manifest") end')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Trivy
+        run: bash .github/scripts/install-trivy.sh
+      - name: Gate the platform image
+        env:
+          REF: ${{ needs.build-push.outputs.image }}@${{ steps.platform.outputs.digest }}
+        run: trivy image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$REF"
       - name: Generate candidate SBOM
-        if: always()
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: ${{ needs.build-push.outputs.image }}@${{ needs.build-push.outputs.digest }}
-          format: cyclonedx
-          output: sbom-${{ matrix.arch }}.cdx.json
-          exit-code: "0"
+        if: always() && steps.platform.outputs.digest != ''
+        env:
+          REF: ${{ needs.build-push.outputs.image }}@${{ steps.platform.outputs.digest }}
+        run: trivy image --image-src remote --format cyclonedx --output "sbom-$ARCH.cdx.json" "$REF"
       - name: Upload candidate SBOM
-        if: always()
+        if: always() && steps.platform.outputs.digest != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-sbom-${{ matrix.arch }}
+          name: release-sbom-${{ matrix.arch }}-${{ github.run_attempt }}
           path: sbom-${{ matrix.arch }}.cdx.json
           if-no-files-found: error
+      # Only a candidate that passed the gate gets an attested inventory.
+      - name: Attest the SBOM against the platform image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.build-push.outputs.image }}
+          subject-digest: ${{ steps.platform.outputs.digest }}
+          sbom-path: sbom-${{ matrix.arch }}.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+  # Signed build provenance for the index digest a host pulls, created once and
+  # only after both platforms passed the gate.
+  provenance:
+    name: Attest build provenance
+    if: github.event_name != 'pull_request'
+    needs: [build-push, scan-candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sign build provenance for the candidate digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ needs.build-push.outputs.image }}
+          subject-digest: ${{ needs.build-push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
   promote:
     name: Promote verified digest (no rebuild)
     if: github.event_name != 'pull_request'
-    needs: [build-push, scan-candidate, billing-parity, browser-validation]
+    needs: [build-push, scan-candidate, provenance, billing-parity, browser-validation]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Approval gate: the release environment must exist with a required
+    # reviewer and be limited to main and v* tags. If it is missing, GitHub
+    # creates it unprotected and promotion no longer waits (docs/operations.md).
+    environment: release
     concurrency:
       group: treckrr-release-promotion
       cancel-in-progress: false
@@ -257,6 +325,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -265,7 +335,11 @@ jobs:
       - name: Promote only the still-current ref
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IMAGE: ${{ needs.build-push.outputs.image }}
           DIGEST: ${{ needs.build-push.outputs.digest }}
           RELEASE_TAGS: ${{ needs.build-push.outputs.tags }}
         run: bash .github/scripts/promote-image.sh
+      - name: Sign out of the container registry
+        if: always()
+        run: docker logout ${{ env.REGISTRY }}

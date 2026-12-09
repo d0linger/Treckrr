@@ -203,13 +203,45 @@ remain authoritative.
 
 ## Verified release images
 
-The release workflow publishes a candidate, scans that exact digest for both
-amd64 and arm64, attaches per-platform SBOM artifacts, and promotes the same
-manifest index without rebuilding only after the gates pass. Repository names
-are lowercased for registry use. Tags (including `sha-*`) remain mutable aliases;
-pin production to the digest shown in the workflow summary. Serialized promotion
-rejects superseded branch refs; operators must still publish semantic-version
-tags in order so a historical release does not move a minor-version alias back.
+The release workflow (`.github/workflows/docker-publish.yml`) runs as follows:
+
+1. It builds the candidate without any build cache. The Go build is cross-compiled, so only the runtime stage's package steps run under emulation for arm64.
+2. It pushes the candidate under a tag of its own run.
+3. Trivy scans the exact platform manifest for amd64 and for arm64. Trivy is a pinned binary whose checksum the workflow checks (`.github/scripts/install-trivy.sh`; Dependabot does not move that pin).
+4. Only when both pass, it signs:
+   - build provenance for the multi-arch index digest;
+   - a CycloneDX SBOM for each platform manifest.
+
+   Both attestations are stored next to the image in GHCR.
+5. Promotion moves the release tags to that same index without rebuilding, and only once the GitHub environment `release` approves it.
+
+Promotion refuses in these cases:
+- the ref has moved on since the run started;
+- a `v*` tag's commit is not on `main`;
+- the candidate is not an image index;
+- after the retag, any tag does not name the verified digest.
+
+**Set up the `release` environment once (Settings → Environments):**
+- add a required reviewer;
+- restrict deployment branches and tags to `main` and `v*`.
+
+If the environment does not exist, GitHub creates it on the first run without protection, and promotion then waits for nobody. A run approved after `main` has moved on refuses to promote, so always approve the newest run.
+
+Repository names are lowercased for registry use. Tags, including `sha-*`, are mutable aliases, so pin production to the digest the workflow summary names. Before deploying, verify that digest against the commit approved for release:
+
+```bash
+gh attestation verify oci://ghcr.io/d0linger/treckrr@sha256:<index-digest> \
+  --repo d0linger/Treckrr \
+  --signer-workflow d0linger/Treckrr/.github/workflows/docker-publish.yml \
+  --source-ref refs/heads/main --source-digest <commit> \
+  --deny-self-hosted-runners
+```
+
+- For a release tag, use `--source-ref refs/tags/vX.Y.Z`.
+- To check the package inventory, run the same command against the platform digest the host runs (from `docker buildx imagetools inspect`), adding `--predicate-type https://cyclonedx.org/bom`.
+- Then set `TRECKRR_TAG=sha-<short>@sha256:<index-digest>`.
+
+Serialized promotion rejects superseded branch refs. Publish semantic-version tags in order, so a historical release does not move a minor-version alias back.
 
 The weekly supply-chain job rescans the published digest and, when configured,
 repository variable `PRODUCTION_IMAGE_DIGEST` (`sha256:...`, the multi-arch index)

@@ -21,14 +21,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+      - name: Install pinned Trivy
+        run: bash .github/scripts/install-trivy.sh
+      - name: Scan source dependencies
+        run: trivy fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
 
   runtime:
     name: Rescan existing image (${{ matrix.arch }}, ${{ matrix.target }})
@@ -46,7 +42,6 @@ jobs:
       TRIVY_PLATFORM: linux/${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: matrix.target == 'database'
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -85,25 +80,20 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Invalid image digest"; exit 1; }
           echo "ref=$image@$digest" >> "$GITHUB_OUTPUT"
           echo "Scanning $image@$digest ($TARGET)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install pinned Trivy
+        if: steps.image.outputs.ref != ''
+        run: bash .github/scripts/install-trivy.sh
+      # TRIVY_PLATFORM (job env) selects the architecture inside the index.
       - name: Scan existing runtime image
         if: steps.image.outputs.ref != ''
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: ${{ steps.image.outputs.ref }}
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: trivy image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$REF"
       - name: Generate existing-image SBOM
         if: always() && steps.image.outputs.ref != ''
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: ${{ steps.image.outputs.ref }}
-          format: cyclonedx
-          output: sbom.cdx.json
-          exit-code: "0"
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+        run: trivy image --image-src remote --format cyclonedx --output sbom.cdx.json "$REF"
       - name: Upload SBOM
         if: always() && steps.image.outputs.ref != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
