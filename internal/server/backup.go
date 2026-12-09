@@ -252,6 +252,24 @@ func (st backupStatus) health() backupHealthView {
 	return v
 }
 
+// noticeIdentity names the problem health reports, in the same order of
+// precedence. A dismissed notification hides only that problem; whatever
+// health reports next gets its own key and a fresh notification.
+func (st backupStatus) noticeIdentity() string {
+	episode := st.State + ":" + strconv.FormatInt(st.LastBackup.Unix(), 10)
+	switch {
+	case !st.Enabled:
+		return "disabled"
+	case st.SettingsUnavailable, !st.Configured:
+		// health reports these before any rehearsal result.
+		return episode
+	case st.RehearsalFailed:
+		// Retries share one episode until a successful rehearsal resets it.
+		return "rehearsal_failed:" + st.RestoreTested.UTC().Format(time.RFC3339Nano)
+	}
+	return episode
+}
+
 // handleBackupStatus renders the admin Backup panel from status.json.
 func (s *Server) handleBackupStatus(w http.ResponseWriter, r *http.Request) {
 	st := s.currentBackupStatus(r.Context())

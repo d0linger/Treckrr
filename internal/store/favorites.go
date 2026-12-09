@@ -86,7 +86,7 @@ func (s *Store) ChangeFavorites(ctx context.Context, userID int64, enabled *bool
 	}
 	defer func() { _ = tx.Rollback() }()
 	var id int64
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, userID).Scan(&id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO user_favorite_settings(user_id) VALUES($1) ON CONFLICT DO NOTHING`, userID); err != nil {

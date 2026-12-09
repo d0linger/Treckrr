@@ -97,6 +97,33 @@ test("discard reports a storage failure and keeps the recoverable booking draft"
   await expect(discard).toBeHidden();
 });
 
+for (const event of ["treckrr:booking-saved", "treckrr:booking-queued"]) {
+  test(`${event} clears the unsaved warning even when local storage fails`, async ({ page }) => {
+    await login(page);
+    const form = await fillQuantity(page, "Entwurf ohne Gerätespeicher");
+    await page.evaluate(() => {
+      const proto = Storage.prototype as unknown as Record<string, (this: Storage, ...args: string[]) => unknown>;
+      for (const name of ["getItem", "setItem", "removeItem"]) {
+        const original = proto[name];
+        proto[name] = function (this: Storage, ...args: string[]) {
+          if (args[0]?.startsWith("treckrr:booking-draft:")) throw new DOMException("storage unavailable", "SecurityError");
+          return original.apply(this, args);
+        };
+      }
+    });
+    await form.locator('[name="task_label"]').fill("Eingabe ohne Gerätespeicher");
+    await expect(form.locator("[data-booking-draft-status]")).toContainText("nicht gesichert werden");
+    expect(await page.evaluate(() => dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(false);
+
+    // Exercise the confirmation hook without submitting a synthetic booking.
+    await form.evaluate((node, name) => node.dispatchEvent(new CustomEvent(name)), event);
+    expect(await page.evaluate(() => dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+    if (event === "treckrr:booking-queued") {
+      await expect(form.locator("[data-booking-draft-status]")).toContainText("konnte nicht gelöscht werden");
+    }
+  });
+}
+
 for (const version of [undefined, "2"]) {
   test(`pre-upgrade flat-rate draft ${version || "without version"} remains a visible account posting`, async ({ page }) => {
     await login(page);

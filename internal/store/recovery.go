@@ -21,7 +21,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, hashes [
 	// (neither sees the other's uncommitted inserts under READ COMMITTED),
 	// leaving 2x codes instead of a clean replacement.
 	var active int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&active); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&active); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

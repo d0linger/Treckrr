@@ -106,8 +106,11 @@ func (s *Store) RegisterWebauthnCredential(ctx context.Context, userID int64, c 
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var hash, seed string
 	var enabled bool
+	// NO KEY UPDATE: a concurrent logout deletes the session this transaction
+	// waits for below and then writes an audit row, whose foreign-key check needs
+	// KEY SHARE on this user. FOR UPDATE would deadlock the two.
 	err = tx.QueryRowContext(ctx, `SELECT password_hash, totp_enabled, totp_secret FROM users
-		WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&hash, &enabled, &seed)
+		WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&hash, &enabled, &seed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}

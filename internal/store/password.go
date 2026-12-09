@@ -40,7 +40,7 @@ func (s *Store) ChangePassword(ctx context.Context, change PasswordChange) (stri
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var currentHash string
-	err = tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, change.UserID).Scan(&currentHash)
+	err = tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, change.UserID).Scan(&currentHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

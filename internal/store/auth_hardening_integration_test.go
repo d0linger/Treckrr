@@ -462,3 +462,60 @@ func TestPasskeyProofsAtFinalWriteIntegration(t *testing.T) {
 		t.Fatalf("rotated password proof accepted: %v", err)
 	}
 }
+
+// A logout deletes the session and then writes its audit row, whose foreign-key
+// check takes KEY SHARE on the user. An enrollment that already locked the user
+// and now waits for that session must not block the check: with FOR UPDATE on
+// the user the two deadlocked and PostgreSQL aborted one of them.
+func TestPasskeyEnrollmentYieldsToConcurrentLogoutIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	const password = "Logout-password-123"
+	uid, err := st.CreateUser(ctx, "enroll-logout", password, models.RoleEditor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proof, err := st.VerifyLogin(ctx, "enroll-logout", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := st.CreatePasswordSession(ctx, uid, time.Hour, "", "", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logout, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logout.Rollback() }()
+	var pid int
+	if err := logout.QueryRowContext(ctx, `DELETE FROM sessions WHERE token=$1 RETURNING pg_backend_pid()`,
+		store.HashToken(session)).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- st.RegisterWebauthnCredential(ctx, uid, models.WebauthnCredential{
+			CredentialID: []byte("during-logout"), PublicKey: []byte("public-test-key"),
+		}, session, proof.EnrollmentBinding(session), time.Hour)
+	}()
+	waitForDatabaseBlock(t, ctx, pool, pid)
+	// The lock the logout's audit insert takes through audit_log.user_id.
+	if _, err := logout.ExecContext(ctx, `SELECT 1 FROM users WHERE id=$1 FOR KEY SHARE`, uid); err != nil {
+		t.Fatalf("logout audit check against the enrolling user: %v", err)
+	}
+	if err := logout.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("enrollment for a logged-out session: %v", err)
+	}
+	var credentials int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id=$1`, uid).Scan(&credentials); err != nil {
+		t.Fatal(err)
+	}
+	if credentials != 0 {
+		t.Fatalf("credential registered for a logged-out session: %d", credentials)
+	}
+}

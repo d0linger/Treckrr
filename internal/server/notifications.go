@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,16 +18,8 @@ func (s *Server) RefreshNotifications(ctx context.Context) error {
 	status := s.currentBackupStatus(ctx)
 	health := status.health()
 	if health.Tone != "ok" {
-		identity := status.State + ":" + strconv.FormatInt(status.LastBackup.Unix(), 10)
-		if s.backup == nil || !s.backup.Enabled() {
-			identity = "disabled"
-		} else if status.RehearsalFailed {
-			// A dismissed backup warning must not hide a new restore failure.
-			// Retries share one episode until a successful rehearsal resets it.
-			identity = "rehearsal_failed:" + status.RestoreTested.UTC().Format(time.RFC3339Nano)
-		}
 		backupNotice = &store.NotificationSource{
-			DedupeKey: "backup:" + identity, Kind: "backup", Tone: health.Tone,
+			DedupeKey: "backup:" + status.noticeIdentity(), Kind: "backup", Tone: health.Tone,
 			Title: health.Title, Detail: health.AgeLabel, Href: "/admin/backup", AdminOnly: true,
 		}
 	}

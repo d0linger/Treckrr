@@ -74,16 +74,20 @@
 		}
 		catch (_) { conflicted = true; status.textContent = "Entwurf kann auf diesem Gerät nicht gesichert werden. Bitte die Seite bis zum Speichern geöffnet lassen."; }
 	}
-	function clear() {
+	// confirmed: the server saved the booking or the offline queue holds it, so
+	// nothing on this page is unsaved any more, even if the stored draft cannot
+	// be removed. An explicit discard keeps its state until removal succeeds.
+	function clear(confirmed) {
+		var removed = true;
 		try {
 			// A confirmation for this form must never erase another tab's draft.
 			if (localStorage.getItem(key) === lastStored) { localStorage.removeItem(key); lastStored = null; }
 		} catch (_) {
+			removed = false;
 			status.textContent = "Der Entwurf konnte auf diesem Gerät nicht gelöscht werden. Bitte erneut versuchen.";
-			return false;
 		}
-		saved = null; dirty = false; conflicted = false; offer.hidden = true; resumeEditing();
-		return true;
+		if (removed || confirmed) { saved = null; dirty = false; conflicted = false; offer.hidden = true; resumeEditing(); }
+		return removed;
 	}
 	function changed() {
 		if (!restoring) {
@@ -140,10 +144,10 @@
 		saved = null; offer.hidden = true; restoring = false; dirty = true; save();
 		status.textContent = "Entwurf wiederhergestellt. Bitte Datum, aktuelle Preise und Personen prüfen; gespeichert wird erst beim Absenden.";
 	});
-	form.addEventListener("treckrr:booking-saved", function () { clear(); });
+	form.addEventListener("treckrr:booking-saved", function () { clear(true); });
 	form.addEventListener("treckrr:booking-queued", function () {
 		queued = true;
-		var cleared = clear();
+		var cleared = clear(true);
 		status.textContent = "Buchung in der Offline-Warteschlange – nicht nochmals eingeben." +
 			(cleared ? " Die Warteschlange zeigt den Sendestatus." : " Der lokale Entwurf konnte nicht gelöscht werden.");
 	});

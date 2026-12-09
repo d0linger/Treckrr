@@ -124,6 +124,11 @@ func (s *Store) UpdateUserAccount(ctx context.Context, userID int64, username, e
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// The only user-row lock that stays FOR UPDATE: changing the UNIQUE username
+	// takes that mode anyway, so locking it up front avoids an upgrade while a
+	// foreign-key check holds KEY SHARE. Every other account-state lock uses
+	// FOR NO KEY UPDATE, which still excludes them but lets audit and session
+	// inserts for the same user pass.
 	previous, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -197,7 +202,7 @@ func (s *Store) SetRoleSafe(ctx context.Context, userID int64, role string) erro
 		return err
 	}
 	var wasAdmin bool
-	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&wasAdmin); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&wasAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -237,7 +242,7 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 		return err
 	}
 	var isAdmin bool
-	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&isAdmin); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&isAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -530,7 +535,7 @@ func (s *Store) createSession(ctx context.Context, userID int64, ttl time.Durati
 	var username, hash, seed string
 	var enabled bool
 	if err := tx.QueryRowContext(ctx, `SELECT username, password_hash, totp_enabled, totp_secret FROM users
-		WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&username, &hash, &enabled, &seed); err != nil {
+		WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&username, &hash, &enabled, &seed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound
 		}

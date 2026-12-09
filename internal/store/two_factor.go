@@ -73,7 +73,7 @@ func (s *Store) ConfigureTwoFactor(ctx context.Context, change TwoFactorChange) 
 	if change.Enabled {
 		// Lock the pending seed so an outdated form cannot confirm a replacement.
 		err := tx.QueryRowContext(ctx, `SELECT totp_secret FROM users
-			WHERE id=$1 AND NOT disabled AND NOT totp_enabled FOR UPDATE`, change.UserID).Scan(&secret)
+			WHERE id=$1 AND NOT disabled AND NOT totp_enabled FOR NO KEY UPDATE`, change.UserID).Scan(&secret)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrEnrollmentChanged
 		}

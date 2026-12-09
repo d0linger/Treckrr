@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,5 +210,38 @@ func TestRequestReusesBackupStatusAndPropagatesCancellation(t *testing.T) {
 	}
 	if reads != 1 {
 		t.Fatalf("settings reads=%d; want one per request", reads)
+	}
+}
+
+// The notification key must name the problem the header reports. A recorded
+// rehearsal failure is not that problem while settings are unreadable or no
+// schedule runs, so its dismissal must not hide those warnings.
+func TestBackupNoticeIdentityFollowsHealth(t *testing.T) {
+	last := time.Date(2026, 3, 1, 4, 5, 0, 0, time.UTC)
+	tested := last.Add(-time.Hour)
+	episode := func(state string) string { return state + ":" + strconv.FormatInt(last.Unix(), 10) }
+	for _, tc := range []struct {
+		name, title, key string
+		st               backupStatus
+	}{
+		{"settings unreadable after a failed rehearsal", "Backup-Einstellungen nicht lesbar", episode("unknown"),
+			backupStatus{Enabled: true, Configured: true, SettingsUnavailable: true, State: "unknown", LastBackup: last, RehearsalFailed: true, RestoreTested: tested}},
+		{"schedules off after a failed rehearsal", "Backup-Zeitpläne deaktiviert", episode("none"),
+			backupStatus{Enabled: true, State: "none", LastBackup: last, RehearsalFailed: true, RestoreTested: tested}},
+		{"failed rehearsal", "Restore-Probe fehlgeschlagen", "rehearsal_failed:" + tested.Format(time.RFC3339Nano),
+			backupStatus{Enabled: true, Configured: true, State: "ok", LastBackup: last, RehearsalFailed: true, RestoreTested: tested}},
+		{"stale backup", "Backup veraltet", episode("stale"),
+			backupStatus{Enabled: true, Configured: true, State: "stale", LastBackup: last}},
+		{"backups not enabled", "Backups nicht aktiviert", "disabled",
+			backupStatus{State: "none", RehearsalFailed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.st.health().Title; got != tc.title {
+				t.Fatalf("health title %q, want %q", got, tc.title)
+			}
+			if got := tc.st.noticeIdentity(); got != tc.key {
+				t.Fatalf("notice identity %q, want %q", got, tc.key)
+			}
+		})
 	}
 }
