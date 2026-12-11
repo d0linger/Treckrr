@@ -224,6 +224,15 @@ func (s *Store) SetRoleSafe(ctx context.Context, userID int64, role string) erro
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID); err != nil {
 		return err
 	}
+	// Admin-only notices (backup failures, audit-chain breaks, held mail) were
+	// fanned out to this account while it was an administrator; their text must
+	// not stay readable after the demotion.
+	if wasAdmin && role != models.RoleAdmin {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notifications WHERE user_id=$1 AND starts_with(href, $2)`,
+			userID, adminNotificationPrefix); err != nil {
+			return err
+		}
+	}
 	if err := addAuditTx(ctx, tx, "set_role", "user", strconv.FormatInt(userID, 10), role+"; Sitzungen beendet"); err != nil {
 		return err
 	}

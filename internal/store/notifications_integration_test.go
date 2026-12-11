@@ -267,3 +267,41 @@ func TestWeeklyDigestNeighborErasureIntegration(t *testing.T) {
 		}
 	}
 }
+
+// TestDemotionDropsAdminNotificationsIntegration pins that admin-only notices
+// leave an account together with its administrator role, while its other
+// notices stay, and that an admin-only source cannot link outside /admin/.
+func TestDemotionDropsAdminNotificationsIntegration(t *testing.T) {
+	st, _ := scratchStore(t)
+	ctx := context.Background()
+	demotedID, err := st.CreateUser(ctx, "demote-admin", "demote-admin-password-1", models.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "remaining-admin", "remaining-admin-password-1", models.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RefreshNotifications(ctx, &store.NotificationSource{
+		DedupeKey: "audit:chain:demote", Kind: "security", Tone: "bad", Title: "Prüfkette verletzt",
+		Href: "/admin/system", AdminOnly: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.NotifyUser(ctx, demotedID, store.NotificationSource{
+		DedupeKey: "security:own", Kind: "security", Tone: "warn", Title: "Passwort geändert", Href: "/profile",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRoleSafe(ctx, demotedID, models.RoleEditor); err != nil {
+		t.Fatal(err)
+	}
+	items, err := st.ListNotifications(ctx, demotedID, 100)
+	if err != nil || len(items) != 1 || items[0].Href != "/profile" {
+		t.Fatalf("after demotion: %v / %+v; want only the account's own notice", err, items)
+	}
+	if err := st.RefreshNotifications(ctx, &store.NotificationSource{
+		DedupeKey: "bad:admin", Kind: "backup", Tone: "bad", Title: "x", Href: "/mahnwesen", AdminOnly: true,
+	}); err == nil {
+		t.Fatal("admin-only source linking outside /admin/ was accepted")
+	}
+}
