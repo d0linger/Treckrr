@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -99,8 +100,15 @@ func processPhoto(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	// Validate non-positive dimensions and use 64-bit math to prevent overflow.
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPhotoPixels {
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > maxPhotoPixels {
 		return nil, errPhotoTooLarge
+	}
+	// The pixel cap alone does not bound memory: a 16-bit PNG decodes to 8 bytes
+	// per pixel, twice what the decode slots are sized for, and such a file can
+	// be a fraction of a megabyte on disk.
+	if pixels*decodedBytesPerPixel(cfg.ColorModel) > maxPhotoDecodedBytes {
+		return nil, errPhotoTooDeep
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -114,6 +122,34 @@ func processPhoto(raw []byte) ([]byte, error) {
 }
 
 var errPhotoTooLarge = &photoError{"Bild zu groß (max. 40 Megapixel). Bitte kleiner aufnehmen."}
+
+var errPhotoTooDeep = &photoError{"Bild zu groß für die Verarbeitung. Bitte als JPEG oder kleiner speichern."}
+
+// maxPhotoDecodedBytes caps the memory ONE decode may take. It is what the
+// concurrency budget above assumes per slot: 40 MP at 4 bytes per pixel.
+const maxPhotoDecodedBytes = maxPhotoPixels * 4
+
+// decodedBytesPerPixel is the in-memory size per pixel of the image type the
+// standard decoders return for a color model. Unknown models count as the
+// largest (8 bytes), so a new decoder can only be refused, never under-budgeted.
+func decodedBytesPerPixel(m color.Model) int64 {
+	switch m {
+	case color.GrayModel:
+		return 1
+	case color.Gray16Model:
+		return 2
+	case color.YCbCrModel:
+		return 3 // 4:4:4 worst case; subsampled JPEGs need less
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel, color.NYCbCrAModel:
+		return 4
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 8
+	}
+	if _, ok := m.(color.Palette); ok {
+		return 1
+	}
+	return 8
+}
 
 type photoError struct{ msg string }
 

@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -80,6 +82,40 @@ func TestProcessPhotoOversizedRejected(t *testing.T) {
 	_, err = processPhoto(header)
 	if !errors.Is(err, errPhotoTooLarge) {
 		t.Errorf("processPhoto = %v, want errPhotoTooLarge", err)
+	}
+}
+
+// TestProcessPhotoDecodedBytesBudget pins the per-decode memory budget: a
+// 16-bit RGBA PNG under the pixel cap still decodes to 8 bytes per pixel, so a
+// tiny file could otherwise pin ~300 MB per decode slot. The same dimensions at
+// 8 bits stay accepted by the budget.
+func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
+	header := func(depth, colorType byte) []byte {
+		ihdr := []byte{'I', 'H', 'D', 'R',
+			0x00, 0x00, 0x18, 0x9c, // width  6300
+			0x00, 0x00, 0x18, 0x9c, // height 6300 (39.7 MP, under the pixel cap)
+			depth, colorType, 0x00, 0x00, 0x00}
+		out := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+		out = append(out, ihdr...)
+		return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(ihdr))
+	}
+	deep := header(16, 6)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(deep))
+	if err != nil || cfg.ColorModel != color.NRGBA64Model || cfg.Width != 6300 {
+		t.Fatalf("16-bit header decodes as %v/%v (%v) — this test would prove nothing", cfg.ColorModel, cfg.Width, err)
+	}
+	if _, err := processPhoto(deep); !errors.Is(err, errPhotoTooDeep) {
+		t.Errorf("16-bit 39.7 MP PNG: processPhoto = %v, want errPhotoTooDeep", err)
+	}
+	cfg8, _, err := image.DecodeConfig(bytes.NewReader(header(8, 6)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := int64(cfg8.Width) * int64(cfg8.Height) * decodedBytesPerPixel(cfg8.ColorModel); n > maxPhotoDecodedBytes {
+		t.Errorf("8-bit 39.7 MP PNG counted as %d bytes, above the %d budget", n, maxPhotoDecodedBytes)
+	}
+	if got := decodedBytesPerPixel(color.ModelFunc(func(c color.Color) color.Color { return c })); got != 8 {
+		t.Errorf("unknown color model counted as %d bytes per pixel, want the worst case 8", got)
 	}
 }
 
