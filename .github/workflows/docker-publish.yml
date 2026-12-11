@@ -14,7 +14,7 @@ permissions: {}
 
 env:
   # Kept in step with ci.yml's GO_VERSION.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 

@@ -1,11 +1,11 @@
 # Treckrr dev tasks. The project builds/tests inside Docker (no local Go needed).
 # Usage: `make check` before committing; `make run` to start the app.
 
-IMG    := golang:1.27.4-alpine3.24
+IMG    := golang:1.27.5-alpine3.24
 LINT   := golangci/golangci-lint:v2.15.0
 PG_MAJOR ?= 18
-GO     := docker run --rm -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.4 $(IMG) sh -c
-GOTEST := docker run --rm --network treckrr-itest -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.4 -e PG_MAJOR="$(PG_MAJOR)" -e TEST_DATABASE_URL="$(TEST_DATABASE_URL)" -e TEST_INVOICE_MIGRATION_DATABASES="$(TEST_INVOICE_MIGRATION_DATABASES)" $(IMG) sh -c
+GO     := docker run --rm -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.5 $(IMG) sh -c
+GOTEST := docker run --rm --network treckrr-itest -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.5 -e PG_MAJOR="$(PG_MAJOR)" -e TEST_DATABASE_URL="$(TEST_DATABASE_URL)" -e TEST_INVOICE_MIGRATION_DATABASES="$(TEST_INVOICE_MIGRATION_DATABASES)" $(IMG) sh -c
 
 .PHONY: help run down logs demo demo-down demo-reset build vet fmt fmt-check lint deadcode test test-unit test-parity check
 
@@ -46,7 +46,7 @@ fmt-check: ## fail if any file needs gofmt
 	$(GO) "test -z \"$$(gofmt -l internal/ cmd/)\""
 
 lint: ## golangci-lint
-	# Analyzer-only compatibility pin; application builds use Go 1.27.4 above.
+	# Analyzer-only compatibility pin; application builds use Go 1.27.5 above.
 	docker run --rm -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.26.11 $(LINT) golangci-lint run --build-tags=integration ./...
 
 deadcode: ## unreachable-function analysis (matches CI)
