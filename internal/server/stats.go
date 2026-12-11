@@ -700,5 +700,5 @@ func (s *Server) handleStatsExport(w http.ResponseWriter, r *http.Request) {
 		t.add(cellLabel("Feld"), cellText(f.NeighborName+" · "+f.Label), cellLabel("ha"), cellNumber(f.AreaHa), cellNumber(f.Hours),
 			cellMoney(f.Cost), perHa)
 	}
-	s.writeExport(w, r, fmt.Sprintf("statistik-%d", year.Year), t)
+	s.writeAuditedExport(w, r, fmt.Sprintf("statistik-%d", year.Year), t)
 }

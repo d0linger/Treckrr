@@ -356,6 +356,7 @@ func (s *Server) handleAccountingCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if preset != nil {
+		s.auditExport(r, fmt.Sprintf("buchhaltung-%d-%d-%s.csv", year.Year, profile.ID, preset.Key), len(rows))
 		cw, finish := csvDownload(w, r, fmt.Sprintf("buchhaltung-%d-%d-%s.csv", year.Year, profile.ID, preset.Key))
 		defer finish()
 		_ = cw.Write(preset.header)
@@ -367,6 +368,7 @@ func (s *Server) handleAccountingCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := fmt.Sprintf("buchhaltung-%d-%d.csv", year.Year, profile.ID)
+	s.auditExport(r, filename, len(rows))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -435,7 +437,7 @@ func (s *Server) handleJournalCSV(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.writeExport(w, r, fmt.Sprintf("rechnungsjournal-%d", year.Year), journalTable(rows, fmt.Sprintf("Rechnungsjournal %d", year.Year)))
+	s.writeAuditedExport(w, r, fmt.Sprintf("rechnungsjournal-%d", year.Year), journalTable(rows, fmt.Sprintf("Rechnungsjournal %d", year.Year)))
 }
 
 var zipNameSafe = regexp.MustCompile(`[^A-Za-z0-9._-]`)
@@ -523,6 +525,7 @@ func (s *Server) handleJournalZip(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "journal zip", err)
 		return
 	}
+	s.auditExport(r, fmt.Sprintf("belegarchiv-%d.zip", year.Year), len(docs))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"belegarchiv-%d.zip\"", year.Year))
 	_, _ = w.Write(buf.Bytes())
@@ -741,6 +744,7 @@ func (s *Server) handleJournalPDF(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("sammel-pdf skipped documents without a snapshot",
 			"year", year.Year, "numbers", sanitizeLog(strings.Join(skipped, ",")))
 	}
+	s.auditExport(r, fmt.Sprintf("rechnungen-%d.pdf", year.Year), -1)
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"rechnungen-%d.pdf\"", year.Year))
 	_, _ = w.Write(blob)

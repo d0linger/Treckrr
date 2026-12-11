@@ -66,6 +66,17 @@ func wantXLSX(r *http.Request) bool {
 	return strings.HasSuffix(r.URL.Path, ".xlsx") || r.URL.Query().Get("format") == "xlsx"
 }
 
+// writeAuditedExport records the download in the audit trail, then writes it.
+// Every handler that exports customer or billing data goes through here.
+func (s *Server) writeAuditedExport(w http.ResponseWriter, r *http.Request, base string, t exportTable) {
+	ext := ".csv"
+	if wantXLSX(r) {
+		ext = ".xlsx"
+	}
+	s.auditExport(r, base+ext, len(t.rows))
+	s.writeExport(w, r, base, t)
+}
+
 // writeExport answers with the table as CSV (base.csv) or XLSX (base.xlsx).
 // The workbook is built in memory first, so a failure is a clean 500 instead
 // of a truncated file.

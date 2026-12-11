@@ -532,6 +532,7 @@ func (s *Server) handlePaymentImportReport(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	s.auditExport(r, "zahlungsimport-"+itoa64(id)+".csv", -1)
 	cw, finish := csvDownload(w, r, "zahlungsimport-"+itoa64(id)+".csv")
 	defer finish()
 	_ = cw.Write([]string{"Import", "Quell-Fingerabdruck", "Position", "Datum", "Betrag (EUR)", "Status", "Grund", "Zuordnung", "Verwendungszweck", "Zahler", "IBAN", "Zahlungs-ID", "Korrektur-ID"})
