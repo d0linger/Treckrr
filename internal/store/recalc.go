@@ -6,9 +6,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -232,23 +232,34 @@ func (s *Store) entryMachineIDs(ctx context.Context, yearID int64, neighborID *i
 }
 
 // RecalcFingerprint names the outcome a preview showed: which bookings change
-// and from and to what. The apply step compares it with the rows it is about to
-// write, so a price or booking edit after the operator looked at the preview
-// cannot slip an unseen change into the confirmed one.
-// Rows are hashed by booking id, so the order the preview query happens to
-// return them in does not matter.
+// and every value ApplyRecalc writes or guards on for them. The apply step
+// compares it with the rows it is about to write, so a price, label or booking
+// edit after the operator looked at the preview cannot slip an unseen change
+// into the confirmed one. Rows are hashed by booking id, so the order the
+// preview query happens to return them in does not matter.
 func RecalcFingerprint(rows []RecalcRow) string {
 	sorted := slices.Clone(rows)
 	slices.SortFunc(sorted, func(a, b RecalcRow) int { return cmp.Compare(a.EntryID, b.EntryID) })
 	h := sha256.New()
+	enc := json.NewEncoder(h)
 	for _, r := range sorted {
-		if !r.Changed {
-			continue
+		if r.Changed {
+			_ = enc.Encode(recalcWriteArgs(r))
 		}
-		_, _ = h.Write([]byte(strconv.FormatInt(r.EntryID, 10) + "|" + r.OldCost.String() + "|" + r.NewCost.String() +
-			"|" + r.NewRate.String() + "|" + r.NewHours.String() + "\n"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// recalcWriteArgs are the arguments of ApplyRecalc's booking UPDATE, in its
+// placeholder order. RecalcFingerprint hashes the same list, so whatever the
+// write takes is also what the operator confirmed.
+func recalcWriteArgs(r RecalcRow) []any {
+	return []any{
+		r.NewRate, r.NewCost, r.TractorLabel, r.LoadLabel, r.MachineLabels, // $1-$5
+		r.FuelAdjustmentLabel, r.FuelAdjustmentPerH, // $6-$7
+		r.EntryID, r.OldRate, r.OldCost, r.NewHours, r.Hours, // $8-$12
+		r.PriceTermLabel, r.PriceTermPct, r.PriceTermPerH, // $13-$15
+	}
 }
 
 // ApplyRecalc writes the recomputed rate/cost/labels for the changed bookings of
@@ -371,9 +382,7 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			       price_term_label=$13, price_term_pct=$14, price_term_per_h=$15,
 			       priced_at = now()
 			 WHERE id=$8 AND hourly_rate=$9 AND cost=$10 AND hours=$12`,
-			r.NewRate, r.NewCost, r.TractorLabel, r.LoadLabel, r.MachineLabels,
-			r.FuelAdjustmentLabel, r.FuelAdjustmentPerH, r.EntryID, r.OldRate, r.OldCost, r.NewHours, r.Hours,
-			r.PriceTermLabel, r.PriceTermPct, r.PriceTermPerH)
+			recalcWriteArgs(r)...)
 		if e != nil {
 			return 0, oldTotal, newTotal, e
 		}

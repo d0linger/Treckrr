@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -355,15 +356,16 @@ func (s *Server) handleAccountingCSV(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	// Only revenue-relevant documents go into the file; the audit row counts
+	// what the file holds.
+	rows = slices.DeleteFunc(rows, func(row store.JournalRow) bool { return !row.CountsForRevenue() })
 	if preset != nil {
 		s.auditExport(r, fmt.Sprintf("buchhaltung-%d-%d-%s.csv", year.Year, profile.ID, preset.Key), len(rows))
 		cw, finish := csvDownload(w, r, fmt.Sprintf("buchhaltung-%d-%d-%s.csv", year.Year, profile.ID, preset.Key))
 		defer finish()
 		_ = cw.Write(preset.header)
 		for _, row := range rows {
-			if row.CountsForRevenue() {
-				_ = cw.Write(preset.row(row, profile))
-			}
+			_ = cw.Write(preset.row(row, profile))
 		}
 		return
 	}
@@ -384,9 +386,6 @@ func (s *Server) handleAccountingCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = cw.Write(header)
 	for _, row := range rows {
-		if !row.CountsForRevenue() {
-			continue
-		}
 		line := make([]string, len(columns))
 		for i, key := range columns {
 			line[i] = accountingCell(row, profile, key)
@@ -525,7 +524,7 @@ func (s *Server) handleJournalZip(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "journal zip", err)
 		return
 	}
-	s.auditExport(r, fmt.Sprintf("belegarchiv-%d.zip", year.Year), len(docs))
+	s.auditExport(r, fmt.Sprintf("belegarchiv-%d.zip", year.Year), len(docs)-len(missing))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"belegarchiv-%d.zip\"", year.Year))
 	_, _ = w.Write(buf.Bytes())

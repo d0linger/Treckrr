@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +96,7 @@ var errPhotoBusy = &photoError{"Gerade werden zu viele Bilder verarbeitet. Bitte
 // EXIF (orientation/GPS/etc.) in the process. It rejects non-images and images
 // whose declared dimensions are implausibly large before decoding them.
 func processPhoto(raw []byte) ([]byte, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func processPhoto(raw []byte) ([]byte, error) {
 	// The pixel cap alone does not bound memory: a 16-bit PNG decodes to 8 bytes
 	// per pixel, twice what the decode slots are sized for, and such a file can
 	// be a fraction of a megabyte on disk.
-	if pixels*decodedBytesPerPixel(cfg.ColorModel) > maxPhotoDecodedBytes {
+	if photoDecodeBytes(raw, cfg, format) > maxPhotoDecodedBytes {
 		return nil, errPhotoTooDeep
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
@@ -128,6 +129,61 @@ var errPhotoTooDeep = &photoError{"Bild zu groß für die Verarbeitung. Bitte al
 // maxPhotoDecodedBytes caps the memory ONE decode may take. It is what the
 // concurrency budget above assumes per slot: 40 MP at 4 bytes per pixel.
 const maxPhotoDecodedBytes = maxPhotoPixels * 4
+
+// photoDecodeBytes is the pixel storage the standard decoder holds at its peak
+// for this image. For PNG, DecodeConfig reports the model before the decoder
+// has seen a tRNS chunk, which widens grayscale to NRGBA(64), and an
+// interlaced (Adam7) file keeps its last half-height pass next to the full
+// image; both are read from the file's own chunks here.
+func photoDecodeBytes(raw []byte, cfg image.Config, format string) int64 {
+	bpp := decodedBytesPerPixel(cfg.ColorModel)
+	n := int64(cfg.Width) * int64(cfg.Height)
+	if format != "png" {
+		return n * bpp
+	}
+	transparent, interlaced := pngLayout(raw)
+	if transparent {
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			bpp = 4
+		case color.Gray16Model:
+			bpp = 8
+		}
+	}
+	n *= bpp
+	if interlaced {
+		n += n / 2
+	}
+	return n
+}
+
+// pngLayout reports whether a PNG that DecodeConfig accepted has a tRNS chunk
+// before its image data and whether it is interlaced. A chunk list it cannot
+// walk counts as both, so a malformed file can only be refused, never
+// under-budgeted.
+func pngLayout(raw []byte) (transparent, interlaced bool) {
+	const ihdrEnd = 8 + 8 + 13 + 4 // signature, IHDR length+type, IHDR data, CRC
+	if len(raw) < ihdrEnd {
+		return true, true
+	}
+	interlaced = raw[28] != 0
+	for off := ihdrEnd; ; {
+		if off+8 > len(raw) {
+			return true, true
+		}
+		size := int(binary.BigEndian.Uint32(raw[off:]))
+		switch string(raw[off+4 : off+8]) {
+		case "IDAT":
+			return transparent, interlaced
+		case "tRNS":
+			transparent = true
+		}
+		if size < 0 || size > len(raw)-off-12 {
+			return true, true
+		}
+		off += 12 + size
+	}
+}
 
 // decodedBytesPerPixel is the in-memory size per pixel of the image type the
 // standard decoders return for a color model. Unknown models count as the

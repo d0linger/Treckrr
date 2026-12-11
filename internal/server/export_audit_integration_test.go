@@ -20,11 +20,11 @@ func TestBulkExportsAreAuditedIntegration(t *testing.T) {
 	// Values are LIKE patterns for the audit detail: file name, and the row
 	// count where the export knows it up front.
 	exports := map[string]string{
-		fmt.Sprintf("/export/year/%d", yid):                                    "treckrr\\_%.csv · % Zeilen",
-		fmt.Sprintf("/rechnungsjournal/export.xlsx?year=%d", yid):              "rechnungsjournal-%.xlsx · % Zeilen",
-		fmt.Sprintf("/rechnungsjournal/archiv.zip?year=%d", yid):               "belegarchiv-%.zip · % Zeilen",
+		fmt.Sprintf("/export/year/%d", yid):                                    "treckrr\\_%.csv · % Einträge",
+		fmt.Sprintf("/rechnungsjournal/export.xlsx?year=%d", yid):              "rechnungsjournal-%.xlsx · % Einträge",
+		fmt.Sprintf("/rechnungsjournal/archiv.zip?year=%d", yid):               "belegarchiv-%.zip · % Einträge",
 		fmt.Sprintf("/mahnwesen/export.csv?year=%d", yid):                      "treckrr\\_mahnwesen\\_%.csv",
-		fmt.Sprintf("/stats/export.csv?year=%d", yid):                          "statistik-%.csv · % Zeilen",
+		fmt.Sprintf("/stats/export.csv?year=%d", yid):                          "statistik-%.csv · % Einträge",
 		fmt.Sprintf("/buchungen?year=%d&export=csv", yid):                      "treckrr\\_buchungen\\_%.csv",
 		fmt.Sprintf("/neighbors/%d/settlement.csv?year=%d", e.neighborID, yid): "zahlungszuordnung-%.csv",
 	}

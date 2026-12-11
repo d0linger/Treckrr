@@ -87,32 +87,64 @@ func TestProcessPhotoOversizedRejected(t *testing.T) {
 
 // TestProcessPhotoDecodedBytesBudget pins the per-decode memory budget: a
 // 16-bit RGBA PNG under the pixel cap still decodes to 8 bytes per pixel, so a
-// tiny file could otherwise pin ~300 MB per decode slot. The same dimensions at
-// 8 bits stay accepted by the budget.
+// tiny file could otherwise pin ~300 MB per decode slot. 16-bit grayscale with
+// a tRNS chunk widens to the same 8 bytes, and an interlaced file holds a
+// half-height pass on top. The same dimensions at 8 bits, not interlaced, stay
+// within the budget.
 func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
-	header := func(depth, colorType byte) []byte {
-		ihdr := []byte{'I', 'H', 'D', 'R',
+	chunk := func(kind string, data ...byte) []byte {
+		body := append([]byte(kind), data...)
+		out := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+		out = append(out, body...)
+		return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(body))
+	}
+	png := func(depth, colorType, interlace byte, extra ...[]byte) []byte {
+		out := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+		out = append(out, chunk("IHDR",
 			0x00, 0x00, 0x18, 0x9c, // width  6300
 			0x00, 0x00, 0x18, 0x9c, // height 6300 (39.7 MP, under the pixel cap)
-			depth, colorType, 0x00, 0x00, 0x00}
-		out := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
-		out = append(out, ihdr...)
-		return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(ihdr))
+			depth, colorType, 0x00, 0x00, interlace)...)
+		for _, c := range extra {
+			out = append(out, c...)
+		}
+		return append(out, chunk("IDAT")...)
 	}
-	deep := header(16, 6)
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(deep))
-	if err != nil || cfg.ColorModel != color.NRGBA64Model || cfg.Width != 6300 {
-		t.Fatalf("16-bit header decodes as %v/%v (%v) — this test would prove nothing", cfg.ColorModel, cfg.Width, err)
+	budget := func(raw []byte) int64 {
+		t.Helper()
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil || cfg.Width != 6300 {
+			t.Fatalf("crafted PNG decodes as %v (%v) — this test would prove nothing", cfg.Width, err)
+		}
+		return photoDecodeBytes(raw, cfg, format)
+	}
+
+	deep := png(16, 6, 0)
+	if cfg, _, _ := image.DecodeConfig(bytes.NewReader(deep)); cfg.ColorModel != color.NRGBA64Model {
+		t.Fatalf("16-bit RGBA header decodes as %v", cfg.ColorModel)
 	}
 	if _, err := processPhoto(deep); !errors.Is(err, errPhotoTooDeep) {
 		t.Errorf("16-bit 39.7 MP PNG: processPhoto = %v, want errPhotoTooDeep", err)
 	}
-	cfg8, _, err := image.DecodeConfig(bytes.NewReader(header(8, 6)))
-	if err != nil {
-		t.Fatal(err)
+	for name, raw := range map[string][]byte{
+		"16-bit gray with tRNS": png(16, 0, 0, chunk("tRNS", 0x00, 0x00)),
+		"8-bit RGBA interlaced": png(8, 6, 1),
+	} {
+		if n := budget(raw); n <= maxPhotoDecodedBytes {
+			t.Errorf("%s counted as %d bytes, within the %d budget", name, n, maxPhotoDecodedBytes)
+		}
 	}
-	if n := int64(cfg8.Width) * int64(cfg8.Height) * decodedBytesPerPixel(cfg8.ColorModel); n > maxPhotoDecodedBytes {
-		t.Errorf("8-bit 39.7 MP PNG counted as %d bytes, above the %d budget", n, maxPhotoDecodedBytes)
+	for name, raw := range map[string][]byte{
+		"8-bit RGBA":            png(8, 6, 0),
+		"16-bit gray":           png(16, 0, 0),
+		"8-bit gray with tRNS":  png(8, 0, 0, chunk("tRNS", 0x00, 0x00)),
+		"tRNS after image data": append(png(16, 0, 0), chunk("tRNS", 0x00, 0x00)...),
+	} {
+		if n := budget(raw); n > maxPhotoDecodedBytes {
+			t.Errorf("%s counted as %d bytes, above the %d budget", name, n, maxPhotoDecodedBytes)
+		}
+	}
+	if transparent, interlaced := pngLayout(png(8, 6, 0)[:40]); !transparent || !interlaced {
+		t.Error("a chunk list cut short was not counted as the worst case")
 	}
 	if got := decodedBytesPerPixel(color.ModelFunc(func(c color.Color) color.Color { return c })); got != 8 {
 		t.Errorf("unknown color model counted as %d bytes per pixel, want the worst case 8", got)

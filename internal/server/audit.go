@@ -129,12 +129,13 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 }
 
 // auditExport records a bulk download of customer or billing data in the
-// tamper-evident audit trail, like the DSGVO export does. rows < 0 means the
-// count is not known up front (streamed exports).
+// tamper-evident audit trail, like the DSGVO export does. rows is how many
+// rows or documents the file holds; rows < 0 means the count is not known up
+// front (streamed exports).
 func (s *Server) auditExport(r *http.Request, file string, rows int) {
 	detail := file
 	if rows >= 0 {
-		detail += " · " + strconv.Itoa(rows) + " Zeilen"
+		detail += " · " + strconv.Itoa(rows) + " Einträge"
 	}
 	s.audit(r, "export", "file", 0, detail)
 }

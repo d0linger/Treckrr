@@ -9,8 +9,8 @@ import (
 
 // TestRecalcFingerprint pins what the recalc confirmation compares: the
 // preview and the apply step run the preview query separately, so the order
-// of its rows must not matter, while any change to a changed row's money must,
-// and rows without a change are not part of the confirmed outcome.
+// of its rows must not matter, while any change to a value the apply step
+// writes must, and rows without a change are not part of the confirmed outcome.
 func TestRecalcFingerprint(t *testing.T) {
 	d := decimal.RequireFromString
 	rows := []RecalcRow{
@@ -31,6 +31,16 @@ func TestRecalcFingerprint(t *testing.T) {
 	moved[0].NewCost = d("101")
 	if RecalcFingerprint(moved) == base {
 		t.Error("a different new cost kept the same fingerprint")
+	}
+	relabeled := slices.Clone(rows)
+	relabeled[1].FuelAdjustmentLabel = "Diesel neu"
+	if RecalcFingerprint(relabeled) == base {
+		t.Error("a different fuel adjustment label kept the same fingerprint")
+	}
+	termed := slices.Clone(rows)
+	termed[1].PriceTermPct = d("5")
+	if RecalcFingerprint(termed) == base {
+		t.Error("a different price term kept the same fingerprint")
 	}
 	if RecalcFingerprint(rows) != base || rows[0].EntryID != 3 {
 		t.Error("fingerprinting reordered the caller's rows")
