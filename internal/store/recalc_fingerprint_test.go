@@ -1,0 +1,38 @@
+package store
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/shopspring/decimal"
+)
+
+// TestRecalcFingerprint pins what the recalc confirmation compares: the
+// preview and the apply step run the preview query separately, so the order
+// of its rows must not matter, while any change to a changed row's money must,
+// and rows without a change are not part of the confirmed outcome.
+func TestRecalcFingerprint(t *testing.T) {
+	d := decimal.RequireFromString
+	rows := []RecalcRow{
+		{EntryID: 3, OldCost: d("92"), NewCost: d("100"), NewRate: d("50"), NewHours: d("2"), Changed: true},
+		{EntryID: 1, OldCost: d("46"), NewCost: d("50"), NewRate: d("50"), NewHours: d("1"), Changed: true},
+		{EntryID: 2, OldCost: d("10"), NewCost: d("10"), NewRate: d("10"), NewHours: d("1")},
+	}
+	base := RecalcFingerprint(rows)
+	reversed := slices.Clone(rows)
+	slices.Reverse(reversed)
+	if got := RecalcFingerprint(reversed); got != base {
+		t.Error("fingerprint depends on the row order of the preview query")
+	}
+	if RecalcFingerprint(rows[:2]) != base {
+		t.Error("an unchanged row altered the fingerprint")
+	}
+	moved := slices.Clone(rows)
+	moved[0].NewCost = d("101")
+	if RecalcFingerprint(moved) == base {
+		t.Error("a different new cost kept the same fingerprint")
+	}
+	if RecalcFingerprint(rows) != base || rows[0].EntryID != 3 {
+		t.Error("fingerprinting reordered the caller's rows")
+	}
+}

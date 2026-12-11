@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -233,9 +235,13 @@ func (s *Store) entryMachineIDs(ctx context.Context, yearID int64, neighborID *i
 // and from and to what. The apply step compares it with the rows it is about to
 // write, so a price or booking edit after the operator looked at the preview
 // cannot slip an unseen change into the confirmed one.
+// Rows are hashed by booking id, so the order the preview query happens to
+// return them in does not matter.
 func RecalcFingerprint(rows []RecalcRow) string {
+	sorted := slices.Clone(rows)
+	slices.SortFunc(sorted, func(a, b RecalcRow) int { return cmp.Compare(a.EntryID, b.EntryID) })
 	h := sha256.New()
-	for _, r := range rows {
+	for _, r := range sorted {
 		if !r.Changed {
 			continue
 		}
