@@ -207,7 +207,7 @@ func (s *Server) resolveStatementShare(w http.ResponseWriter, r *http.Request) (
 		s.notFound(w, r)
 		return 0, 0, 0, token, false
 	}
-	if !s.admitShareHit(w, r, "konto", shareID) {
+	if !s.admitShareHit(w, r, "konto", store.HashToken(token)) {
 		return 0, 0, 0, token, false
 	}
 	return

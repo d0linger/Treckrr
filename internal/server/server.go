@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/d0linger/treckrr/internal/backup"
 	"github.com/d0linger/treckrr/internal/config"
@@ -52,7 +53,7 @@ type Server struct {
 	backgroundNext  uint64
 	backgroundTasks map[uint64]backgroundTask
 	// photoSlots bounds concurrent image decodes; see maxConcurrentPhotoDecodes.
-	photoSlots chan struct{}
+	photoSlots *semaphore.Weighted
 	// policy caches the sign-in policy (second factor per role).
 	policy policyCache
 	// updates holds the optional daily release lookup (UPDATE_CHECK).
@@ -83,7 +84,7 @@ func New(cfg *config.Config, st *store.Store, bk *backup.Service) (*Server, erro
 	return &Server{
 		cfg: cfg, store: st, backup: bk, templates: tpl,
 		logins: newLoginLimiter(st), wa: wa, started: time.Now(),
-		photoSlots: make(chan struct{}, maxConcurrentPhotoDecodes),
+		photoSlots: semaphore.NewWeighted(maxConcurrentPhotoDecodes),
 	}, nil
 }
 

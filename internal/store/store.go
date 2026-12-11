@@ -201,6 +201,13 @@ func (s *Store) SetRoleSafe(ctx context.Context, userID int64, role string) erro
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, adminLockKey); err != nil {
 		return err
 	}
+	// RefreshNotifications fans admin-only notices out under this lock. Taking
+	// it here means a refresh either committed before the demotion (and its
+	// rows are visible to the cleanup below) or reads the new role. Order:
+	// admin lock, then notification lock; nothing takes them the other way.
+	if err := lockNeighborNotifications(ctx, tx); err != nil {
+		return err
+	}
 	var wasAdmin bool
 	if err := tx.QueryRowContext(ctx, `SELECT role='admin' FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, userID).Scan(&wasAdmin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

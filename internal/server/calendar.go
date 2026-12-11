@@ -111,7 +111,7 @@ func (s *Server) handleCalendarFeed(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	if !s.admitShareHit(w, r, "cal", userID) {
+	if !s.admitShareHit(w, r, "cal", store.HashToken(token)) {
 		return
 	}
 	owner, err := s.store.GetUser(r.Context(), userID)

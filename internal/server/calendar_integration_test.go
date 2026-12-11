@@ -10,14 +10,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/d0linger/treckrr/internal/store"
 )
 
 var calendarLinkRe = regexp.MustCompile(`/cal/([A-Za-z0-9_-]+)\.ics`)
 
 // TestCalendarFeedIntegration creates a calendar subscription, reads the due
 // date of an open invoice from the public feed, switches to the minimal mode
-// (no names) by creating a new link, which invalidates the old one, and
-// finally revokes the feed.
+// (no names) by creating a new link, which invalidates the old one and starts
+// with a fresh request budget, and finally revokes the feed.
 func TestCalendarFeedIntegration(t *testing.T) {
 	e := newItEnv(t)
 	issuePaymentDeliveryInvoice(t, e, "100", "-44")
@@ -52,6 +54,19 @@ func TestCalendarFeedIntegration(t *testing.T) {
 	}
 	if strings.Contains(e.get("/profile"), first) {
 		t.Fatal("calendar link must be shown only once")
+	}
+	// An exhausted link must not hand its budget to the replacement the owner
+	// creates next: the feed keeps its row, but not its token.
+	res, err := e.pool.ExecContext(e.ctx, `UPDATE login_attempts SET fails=$2 WHERE key=$1`,
+		shareHitKey("cal", store.HashToken(first)), shareHitMax)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("budget row of the first link: %d rows", n)
+	}
+	if status, _ = fetch(first); status != http.StatusTooManyRequests {
+		t.Fatalf("exhausted link: %d, want 429", status)
 	}
 
 	second := link(url.Values{"minimal": {"1"}})

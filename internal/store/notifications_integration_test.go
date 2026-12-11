@@ -305,3 +305,56 @@ func TestDemotionDropsAdminNotificationsIntegration(t *testing.T) {
 		t.Fatal("admin-only source linking outside /admin/ was accepted")
 	}
 }
+
+// TestDemotionWaitsForInFlightRefreshIntegration pins the ordering between a
+// demotion and a notification refresh that is fanning an admin-only notice out
+// at the same moment. The refresh is simulated by a transaction that holds the
+// refresh's lock and has inserted, but not committed, an admin notice for the
+// account. The demotion must wait for it; a cleanup that ran first could not
+// see the uncommitted row, which would then outlive the demotion.
+func TestDemotionWaitsForInFlightRefreshIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := context.Background()
+	demotedID, err := st.CreateUser(ctx, "inflight-admin", "inflight-admin-password-1", models.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "inflight-other", "inflight-other-password-1", models.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	refresh, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = refresh.Rollback() }()
+	var refreshPID int
+	if err := refresh.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&refreshPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('neighbor-notifications', 3))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh.ExecContext(ctx, `INSERT INTO notifications (user_id,dedupe_key,kind,tone,title,detail,href)
+		VALUES ($1,'audit:chain:inflight','security','bad','Prüfkette verletzt','','/admin/system')`, demotedID); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- st.SetRoleSafe(ctx, demotedID, models.RoleEditor) }()
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	waitForDatabaseBlock(t, wait, pool, refreshPID)
+	if err := refresh.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM notifications WHERE user_id=$1 AND starts_with(href,'/admin/')`, demotedID).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d admin-only notices outlived the demotion", left)
+	}
+}

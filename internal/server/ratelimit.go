@@ -152,15 +152,18 @@ const (
 )
 
 // shareHitKey names the request budget of one resolved link.
-func shareHitKey(kind string, id int64) string {
-	return "sharehit:" + kind + ":" + strconv.FormatInt(id, 10)
+// It is keyed by the link's token hash, not by the row it resolves to: a
+// replacement link (a new calendar feed keeps the owner's row) starts with a
+// fresh budget, while every request to one link shares it.
+func shareHitKey(kind, tokenHash string) string {
+	return "sharehit:" + kind + ":" + tokenHash
 }
 
 // admitShareHit consumes one request from a resolved link's budget. An
 // exhausted budget answers 429; a limiter failure answers like any other
 // store failure. Either way the caller stops.
-func (s *Server) admitShareHit(w http.ResponseWriter, r *http.Request, kind string, id int64) bool {
-	ok, err := s.store.RateLimitAdmit(r.Context(), shareHitKey(kind, id), shareHitMax, shareHitWindow)
+func (s *Server) admitShareHit(w http.ResponseWriter, r *http.Request, kind, tokenHash string) bool {
+	ok, err := s.store.RateLimitAdmit(r.Context(), shareHitKey(kind, tokenHash), shareHitMax, shareHitWindow)
 	if err != nil {
 		s.serverError(w, "share link: request budget", err)
 		return false

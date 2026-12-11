@@ -19,73 +19,86 @@ type PasswordChange struct {
 	UserAgent, IP                              string
 }
 
+// PasswordChanged is the outcome of a password change: the caller's new
+// session token, and whether the change revoked a calendar feed. That comes
+// from the revoking statement itself, so a feed created a moment earlier is
+// reported too.
+type PasswordChanged struct {
+	Token       string
+	FeedRevoked bool
+}
+
 // ChangePassword rotates every session, including the caller's, atomically with
 // the password and audit record. A stale password or revoked session cannot win
 // a race against another credential change. The calendar feed URL is a bearer
 // credential too, so it is revoked with the sessions, as on an admin reset:
 // otherwise a feed set up from a stolen session would outlive the recovery.
-func (s *Store) ChangePassword(ctx context.Context, change PasswordChange) (string, error) {
+func (s *Store) ChangePassword(ctx context.Context, change PasswordChange) (PasswordChanged, error) {
 	if len(change.CurrentPassword) > 72 || change.CurrentToken == "" {
-		return "", ErrNotFound
+		return PasswordChanged{}, ErrNotFound
 	}
 	hash, err := auth.HashPassword(change.NewPassword)
 	if err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	token, err := auth.NewToken()
 	if err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var currentHash string
 	err = tx.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id=$1 AND NOT disabled FOR NO KEY UPDATE`, change.UserID).Scan(&currentHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return PasswordChanged{}, ErrNotFound
 	}
 	if err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	if !auth.CheckPassword(currentHash, change.CurrentPassword) {
-		return "", ErrNotFound
+		return PasswordChanged{}, ErrNotFound
 	}
 	var validSession bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE user_id=$1 AND token=$2
 		AND expires_at>now() AND created_at>now()-make_interval(secs=>$3))`,
 		change.UserID, HashToken(change.CurrentToken), change.AbsoluteTTL.Seconds()).Scan(&validSession); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	if !validSession {
-		return "", ErrNotFound
+		return PasswordChanged{}, ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=$2, must_change_password=false WHERE id=$1`, change.UserID, hash); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=$1`, change.UserID); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	feed, err := tx.ExecContext(ctx, `DELETE FROM calendar_feeds WHERE user_id=$1`, change.UserID)
 	if err != nil {
-		return "", fmt.Errorf("revoke calendar feed: %w", err)
+		return PasswordChanged{}, fmt.Errorf("revoke calendar feed: %w", err)
 	}
 	detail := "eigenes Passwort; alle bisherigen Sitzungen beendet"
-	if n, _ := feed.RowsAffected(); n > 0 {
+	revoked, err := feed.RowsAffected()
+	if err != nil {
+		return PasswordChanged{}, fmt.Errorf("revoke calendar feed: %w", err)
+	}
+	if revoked > 0 {
 		detail += "; Kalender-Abo widerrufen"
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (token,user_id,expires_at,user_agent,ip) VALUES ($1,$2,$3,$4,$5)`,
 		HashToken(token), change.UserID, time.Now().Add(change.TTL), change.UserAgent, change.IP); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	if err := addAuditTx(ctx, tx, "password_change", "user", strconv.FormatInt(change.UserID, 10), detail); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return "", err
+		return PasswordChanged{}, err
 	}
-	return token, nil
+	return PasswordChanged{Token: token, FeedRevoked: revoked > 0}, nil
 }
 
 // ResetPassword applies an administrator's password reset and session revocation

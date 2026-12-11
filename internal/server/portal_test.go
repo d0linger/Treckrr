@@ -92,7 +92,7 @@ func (d *portalValidationDB) QueryContext(
 		return &portalValidationRows{values: []driver.Value{false}}, nil
 	case strings.Contains(query, "INTO login_attempts"):
 		// The resolved link's request budget: first request of the window.
-		if len(args) < 1 || args[0].Value != shareHitKey("beleg", 1) {
+		if len(args) < 1 || args[0].Value != shareHitKey("beleg", store.HashToken("test-portal-token")) {
 			return nil, fmt.Errorf("unexpected request budget key %v", args)
 		}
 		d.budgetAdmits++

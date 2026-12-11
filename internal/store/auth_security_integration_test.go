@@ -144,9 +144,13 @@ func TestCredentialRotationAtomicIntegration(t *testing.T) {
 	if logoutAudits != 1 {
 		t.Fatalf("logout audit count = %d, want 1", logoutAudits)
 	}
-	newToken, err := st.ChangePassword(ctx, change)
+	changed, err := st.ChangePassword(ctx, change)
 	if err != nil {
 		t.Fatal(err)
+	}
+	newToken := changed.Token
+	if changed.FeedRevoked {
+		t.Fatal("a change without a calendar feed reported a revoked one")
 	}
 	if newToken == oldToken {
 		t.Fatal("current bearer was not rotated")

@@ -750,11 +750,7 @@ func TestShareLinkRequestBudgetIntegration(t *testing.T) {
 	if status, _ := c.get("/s/nachbar/" + token); status != http.StatusOK {
 		t.Fatalf("fresh link: %d", status)
 	}
-	var shareID int64
-	if err := e.pool.QueryRowContext(e.ctx, `SELECT id FROM neighbor_portal_shares WHERE token_hash=$1`, store.HashToken(token)).Scan(&shareID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.pool.ExecContext(e.ctx, `UPDATE login_attempts SET fails=$2 WHERE key=$1`, shareHitKey("portal", shareID), shareHitMax); err != nil {
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE login_attempts SET fails=$2 WHERE key=$1`, shareHitKey("portal", store.HashToken(token)), shareHitMax); err != nil {
 		t.Fatal(err)
 	}
 	status, header, _ := c.do(http.MethodGet, "/s/nachbar/"+token, nil)

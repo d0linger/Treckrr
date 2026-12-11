@@ -113,7 +113,7 @@ func (s *Server) resolveNeighborPortal(w http.ResponseWriter, r *http.Request) (
 		s.notFound(w, r)
 		return portalAccess{}, false
 	}
-	if !s.admitShareHit(w, r, "portal", share.ID) {
+	if !s.admitShareHit(w, r, "portal", store.HashToken(token)) {
 		return portalAccess{}, false
 	}
 	neighbor, err := s.store.GetNeighbor(r.Context(), share.NeighborID)

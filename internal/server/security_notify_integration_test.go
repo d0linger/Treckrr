@@ -89,8 +89,11 @@ func TestSecurityNotificationsIntegration(t *testing.T) {
 	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM mail_outbox WHERE recipient='it-security@example.invalid'`); err != nil {
 		t.Fatal(err)
 	}
-	e.post("/account/password", url.Values{"current_password": {e.adminPass},
+	page := e.post("/account/password", url.Values{"current_password": {e.adminPass},
 		"new_password": {"Neues-Passwort-456!"}, "new_password_confirm": {"Neues-Passwort-456!"}})
+	if !strings.Contains(page, "Das Kalender-Abo wurde widerrufen") {
+		t.Fatal("the success message does not say the calendar feed was revoked")
+	}
 	if n := count("Passwort geändert"); n != 1 {
 		t.Fatalf("password change raised %d notifications, want 1", n)
 	}
