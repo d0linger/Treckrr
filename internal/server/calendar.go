@@ -172,6 +172,9 @@ func (s *Server) handleCalendarFeedCreate(w http.ResponseWriter, r *http.Request
 		detail += " (ohne Namen und Beträge)"
 	}
 	s.audit(r, "calendar_feed", "user", user.ID, detail)
+	// The feed URL works without a session, so creating one is announced like a
+	// new factor: a feed set up from a hijacked session does not stay unnoticed.
+	s.notifySecurity(r, user, securityEvent{Key: "calendar-feed", Title: "Kalender-Abo erstellt", Mail: true})
 	s.setCookie(w, r, &http.Cookie{Name: calendarOnceCookie, Value: raw, MaxAge: 60})
 	redirect(w, r, "/profile#kalender")
 }

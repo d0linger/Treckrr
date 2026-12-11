@@ -21,7 +21,9 @@ type PasswordChange struct {
 
 // ChangePassword rotates every session, including the caller's, atomically with
 // the password and audit record. A stale password or revoked session cannot win
-// a race against another credential change.
+// a race against another credential change. The calendar feed URL is a bearer
+// credential too, so it is revoked with the sessions, as on an admin reset:
+// otherwise a feed set up from a stolen session would outlive the recovery.
 func (s *Store) ChangePassword(ctx context.Context, change PasswordChange) (string, error) {
 	if len(change.CurrentPassword) > 72 || change.CurrentToken == "" {
 		return "", ErrNotFound
@@ -65,11 +67,19 @@ func (s *Store) ChangePassword(ctx context.Context, change PasswordChange) (stri
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id=$1`, change.UserID); err != nil {
 		return "", err
 	}
+	feed, err := tx.ExecContext(ctx, `DELETE FROM calendar_feeds WHERE user_id=$1`, change.UserID)
+	if err != nil {
+		return "", fmt.Errorf("revoke calendar feed: %w", err)
+	}
+	detail := "eigenes Passwort; alle bisherigen Sitzungen beendet"
+	if n, _ := feed.RowsAffected(); n > 0 {
+		detail += "; Kalender-Abo widerrufen"
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (token,user_id,expires_at,user_agent,ip) VALUES ($1,$2,$3,$4,$5)`,
 		HashToken(token), change.UserID, time.Now().Add(change.TTL), change.UserAgent, change.IP); err != nil {
 		return "", err
 	}
-	if err := addAuditTx(ctx, tx, "password_change", "user", strconv.FormatInt(change.UserID, 10), "eigenes Passwort; alle bisherigen Sitzungen beendet"); err != nil {
+	if err := addAuditTx(ctx, tx, "password_change", "user", strconv.FormatInt(change.UserID, 10), detail); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {

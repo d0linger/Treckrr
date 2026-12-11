@@ -49,7 +49,7 @@ func (s *Server) notifySecurity(r *http.Request, target *models.User, ev securit
 	}
 	body := "Hallo " + target.Username + ",\n\n" + ev.Title + " (" + detail + ").\n\n" +
 		"Warst du das nicht, ändere sofort dein Passwort und prüfe unter Einstellungen deine Passkeys und aktiven Sitzungen, " +
-		"oder bitte einen Administrator, den Zugang zurückzusetzen.\n\n" + s.absoluteURL(r, "/profile") + "\n"
+		"oder bitte einen Administrator, den Zugang zurückzusetzen.\n\n" + s.configuredURL("/profile") + "\n"
 	if _, _, err := s.store.CreateMailIntent(r.Context(), store.OutboxMail{
 		Kind: "security", Recipient: target.Email, Subject: "Treckrr · Sicherheitshinweis: " + ev.Title,
 		Body: body, DeliveryKey: key,
@@ -111,4 +111,13 @@ func (s *Server) noteSignIn(r *http.Request, user *models.User) {
 	if isNew {
 		s.notifySecurity(r, user, securityEvent{Key: "new-device", Title: "Anmeldung von neuem Gerät", Detail: device, Mail: true})
 	}
+}
+
+// configuredURL builds a link for mail from the configured public origin
+// (RP_ORIGIN), never from the request. A security mail is triggered by the
+// sign-in request itself, so a Host header chosen by whoever signs in would
+// otherwise put their domain into a genuine Treckrr warning. The weekly digest
+// links from the same origin.
+func (s *Server) configuredURL(path string) string {
+	return strings.TrimRight(s.cfg.RPOrigin, "/") + path
 }
