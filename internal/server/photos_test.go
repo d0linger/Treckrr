@@ -92,6 +92,7 @@ func TestProcessPhotoOversizedRejected(t *testing.T) {
 // half-height pass on top. The same dimensions at 8 bits, not interlaced, stay
 // within the budget.
 func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
+	var pngWith func(lead []byte, depth, colorType, interlace byte, extra ...[]byte) []byte
 	chunk := func(kind string, data ...byte) []byte {
 		body := append([]byte(kind), data...)
 		out := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
@@ -99,7 +100,11 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		return binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(body))
 	}
 	png := func(depth, colorType, interlace byte, extra ...[]byte) []byte {
+		return pngWith(nil, depth, colorType, interlace, extra...)
+	}
+	pngWith = func(lead []byte, depth, colorType, interlace byte, extra ...[]byte) []byte {
 		out := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+		out = append(out, lead...)
 		out = append(out, chunk("IHDR",
 			0x00, 0x00, 0x18, 0x9c, // width  6300
 			0x00, 0x00, 0x18, 0x9c, // height 6300 (39.7 MP, under the pixel cap)
@@ -128,6 +133,11 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 	for name, raw := range map[string][]byte{
 		"16-bit gray with tRNS": png(16, 0, 0, chunk("tRNS", 0x00, 0x00)),
 		"8-bit RGBA interlaced": png(8, 6, 1),
+		// The decoder skips unknown chunks ahead of IHDR; one sized so that a
+		// fixed-offset reader sees a non-interlaced header and an early "IDAT"
+		// must not hide the real tRNS chunk.
+		"leading chunk then 16-bit gray with tRNS": pngWith(chunk("abCd", append(make([]byte, 21), 'I', 'D', 'A', 'T')...),
+			16, 0, 0, chunk("tRNS", 0x00, 0x00)),
 	} {
 		if n := budget(raw); n <= maxPhotoDecodedBytes {
 			t.Errorf("%s counted as %d bytes, within the %d budget", name, n, maxPhotoDecodedBytes)

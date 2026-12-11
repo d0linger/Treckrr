@@ -158,31 +158,38 @@ func photoDecodeBytes(raw []byte, cfg image.Config, format string) int64 {
 }
 
 // pngLayout reports whether a PNG that DecodeConfig accepted has a tRNS chunk
-// before its image data and whether it is interlaced. A chunk list it cannot
-// walk counts as both, so a malformed file can only be refused, never
-// under-budgeted.
+// before its image data and whether it is interlaced. It walks the chunk list
+// from the signature on, as the decoder does (which skips unknown chunks, even
+// ahead of IHDR), instead of trusting fixed offsets. A chunk list it cannot
+// walk to the image data counts as both, so a malformed file can only be
+// refused, never under-budgeted.
 func pngLayout(raw []byte) (transparent, interlaced bool) {
-	const ihdrEnd = 8 + 8 + 13 + 4 // signature, IHDR length+type, IHDR data, CRC
-	if len(raw) < ihdrEnd {
-		return true, true
-	}
-	interlaced = raw[28] != 0
-	for off := ihdrEnd; ; {
-		if off+8 > len(raw) {
-			return true, true
-		}
+	const signature = 8
+	sawHeader := false
+	for off := signature; off+8 <= len(raw); {
 		size := int(binary.BigEndian.Uint32(raw[off:]))
+		if size < 0 || size > len(raw)-off-12 {
+			break
+		}
+		data := raw[off+8 : off+8+size]
 		switch string(raw[off+4 : off+8]) {
-		case "IDAT":
-			return transparent, interlaced
+		case "IHDR":
+			if size != 13 {
+				return true, true
+			}
+			sawHeader = true
+			interlaced = data[12] != 0
 		case "tRNS":
 			transparent = true
-		}
-		if size < 0 || size > len(raw)-off-12 {
-			return true, true
+		case "IDAT":
+			if !sawHeader {
+				return true, true
+			}
+			return transparent, interlaced
 		}
 		off += 12 + size
 	}
+	return true, true
 }
 
 // decodedBytesPerPixel is the in-memory size per pixel of the image type the
