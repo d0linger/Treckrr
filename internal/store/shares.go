@@ -105,7 +105,8 @@ func (s *Store) ResolveInvoiceBelegShareAccess(ctx context.Context, tokenHash st
 		`SELECT s.id, s.neighbor_id, s.billing_year_id, s.invoice_id,
 		        (s.last_used_at IS NOT NULL AND s.last_used_at::date = CURRENT_DATE)
 		   FROM beleg_shares s JOIN invoices i ON i.id=s.invoice_id
-		  WHERE s.token_hash=$1 AND s.expires_at>now()
+		   JOIN neighbors n ON n.id=s.neighbor_id
+		  WHERE s.token_hash=$1 AND s.expires_at>now() AND NOT n.anonymized
 		    AND i.neighbor_id=s.neighbor_id AND i.billing_year_id=s.billing_year_id
 		    AND i.kind='invoice' AND i.status='issued' AND i.content_hash <> ''`,
 		tokenHash).Scan(&id, &neighborID, &yearID, &invoiceID, &usedToday)

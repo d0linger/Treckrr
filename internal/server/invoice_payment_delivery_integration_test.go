@@ -126,6 +126,29 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 	if err != nil || !bytes.Equal(archiveAfter, archive) {
 		t.Fatal("delivery or payment modified the frozen archive PDF")
 	}
+
+	// The invoice link is the credential: its page must not leak it as a Referer.
+	page, err := public.Get(e.srv.URL + "/s/portal/" + match[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = page.Body.Close()
+	if page.StatusCode != http.StatusOK || page.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("invoice link page: status %d, Referrer-Policy %q; want 200 with no-referrer", page.StatusCode, page.Header.Get("Referrer-Policy"))
+	}
+	// An anonymized neighbor's invoice link answers 404 at resolve, not only
+	// because anonymization happens to delete the link rows first.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE neighbors SET anonymized=true WHERE id=$1`, e.neighborID); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := public.Get(e.srv.URL + publicPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gone.Body.Close()
+	if gone.StatusCode != http.StatusNotFound {
+		t.Fatalf("anonymized neighbor's invoice link: status %d, want 404", gone.StatusCode)
+	}
 }
 
 func TestInvoicePaymentDeliveryIncludesOffsetsAndCreditsIntegration(t *testing.T) {

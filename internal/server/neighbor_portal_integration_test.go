@@ -728,3 +728,43 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		t.Error("data export exposes the portal token")
 	}
 }
+
+// TestShareLinkRequestBudgetIntegration pins the per-link budget for VALID
+// public links: once a link has used its budget it answers 429 with
+// Retry-After, while another link of the same neighbor keeps working. Valid
+// hits must never count toward the per-IP miss counter either.
+func TestShareLinkRequestBudgetIntegration(t *testing.T) {
+	e := newItEnv(t)
+	c := newPortalClient(t, e)
+	token := e.createPortalLink(e.neighborID)
+	other := e.createPortalLink(e.neighborID)
+	misses := func() int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRowContext(e.ctx, `SELECT COALESCE(sum(fails),0) FROM login_attempts WHERE key LIKE 'share:%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	missesBefore := misses()
+	if status, _ := c.get("/s/nachbar/" + token); status != http.StatusOK {
+		t.Fatalf("fresh link: %d", status)
+	}
+	var shareID int64
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT id FROM neighbor_portal_shares WHERE token_hash=$1`, store.HashToken(token)).Scan(&shareID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE login_attempts SET fails=$2 WHERE key=$1`, shareHitKey("portal", shareID), shareHitMax); err != nil {
+		t.Fatal(err)
+	}
+	status, header, _ := c.do(http.MethodGet, "/s/nachbar/"+token, nil)
+	if status != http.StatusTooManyRequests || header.Get("Retry-After") == "" {
+		t.Fatalf("exhausted link: status %d, Retry-After %q; want 429 with Retry-After", status, header.Get("Retry-After"))
+	}
+	if status, _ := c.get("/s/nachbar/" + other); status != http.StatusOK {
+		t.Fatalf("a second link of the same neighbor shares the budget: %d", status)
+	}
+	if got := misses(); got != missesBefore {
+		t.Fatalf("valid hits recorded as share misses: %d -> %d", missesBefore, got)
+	}
+}
