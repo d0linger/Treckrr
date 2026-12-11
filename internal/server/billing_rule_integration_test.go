@@ -92,7 +92,7 @@ func TestBillingRuleIntegration(t *testing.T) {
 	if !strings.Contains(preview, `<span class="old">2,1 h</span>`) || !strings.Contains(preview, "<strong>2,25 h</strong>") {
 		t.Error("recalc preview does not show the billed hours of the older booking")
 	}
-	e.post("/neighbors/"+nid+"/recalc", url.Values{"year_id": {yid}})
+	e.post("/neighbors/"+nid+"/recalc", url.Values{"year_id": {yid}, "preview": {e.recalcConfirmation(e.neighborID, e.yearID64)}})
 	if old := byDate()["2026-04-01"]; old.Hours.String() != "2.25" || !old.Quantity.Equal(old.Hours) ||
 		!old.Cost.Equal(old.Hours.Mul(old.HourlyRate).Round(2)) {
 		t.Errorf("recalc did not bill the older booking: %s h, quantity %s, cost %s", old.Hours, old.Quantity, old.Cost)

@@ -131,7 +131,7 @@ func TestSingleInvoiceBookingGuardsIntegration(t *testing.T) {
 		t.Fatalf("blocked mutations changed balance: %v, got=%s want=%s", err, after, remaining)
 	}
 	// Repricing has no pending sources yet, so it must be a harmless no-op.
-	e.post(fmt.Sprintf("/neighbors/%d/recalc", nid), url.Values{"year_id": {itoa64(yid)}})
+	e.post(fmt.Sprintf("/neighbors/%d/recalc", nid), url.Values{"year_id": {itoa64(yid)}, "preview": {e.recalcConfirmation(nid, yid)}})
 	if after := invoiceGuardSnapshot(t, e); after != before {
 		t.Fatal("repricing rewrote frozen sources")
 	}

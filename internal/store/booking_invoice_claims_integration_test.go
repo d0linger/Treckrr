@@ -222,7 +222,7 @@ func TestPendingRecalcAfterInvoice(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].EntryID != pendingID {
 		t.Fatalf("pending-only preview = %+v, %v", rows, err)
 	}
-	count, oldTotal, newTotal, err := st.ApplyRecalc(ctx, yearID, &neighborID)
+	count, oldTotal, newTotal, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
 	if err != nil || count != 1 || !oldTotal.Equal(dec("100")) || !newTotal.Equal(dec("200")) {
 		t.Fatalf("recalc = %d, %s, %s, %v", count, oldTotal, newTotal, err)
 	}

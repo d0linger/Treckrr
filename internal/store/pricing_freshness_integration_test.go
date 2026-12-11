@@ -139,7 +139,7 @@ func TestPricingFreshnessGateIntegration(t *testing.T) {
 
 	// Applying the recalc restamps priced_at, closing the gate again — otherwise
 	// the badge would stay lit forever and the preview run on every render.
-	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil); err != nil {
+	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	if got := gate("after recalc"); got != 0 {

@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -226,10 +229,29 @@ func (s *Store) entryMachineIDs(ctx context.Context, yearID int64, neighborID *i
 	return out, rows.Err()
 }
 
+// RecalcFingerprint names the outcome a preview showed: which bookings change
+// and from and to what. The apply step compares it with the rows it is about to
+// write, so a price or booking edit after the operator looked at the preview
+// cannot slip an unseen change into the confirmed one.
+func RecalcFingerprint(rows []RecalcRow) string {
+	h := sha256.New()
+	for _, r := range rows {
+		if !r.Changed {
+			continue
+		}
+		_, _ = h.Write([]byte(strconv.FormatInt(r.EntryID, 10) + "|" + r.OldCost.String() + "|" + r.NewCost.String() +
+			"|" + r.NewRate.String() + "|" + r.NewHours.String() + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // ApplyRecalc writes the recomputed rate/cost/labels for the changed bookings of
 // a year (optionally one neighbor) in a single transaction, and returns how many
-// were updated plus the old/new cost totals for the audit trail.
-func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64) (updated int, oldTotal, newTotal decimal.Decimal, err error) {
+// were updated plus the old/new cost totals for the audit trail. confirmed is the
+// RecalcFingerprint of the preview the operator confirmed; a different outcome
+// now is ErrRecalcConflict. Empty skips that comparison (callers without a
+// preview); the HTTP handler always passes one.
+func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64, confirmed string) (updated int, oldTotal, newTotal decimal.Decimal, err error) {
 	// Basis revision as it stood when the preview was priced. If a price item is
 	// edited between the preview and the writes below, the new rates would come
 	// from a basis that no longer exists AND priced_at would be advanced past
@@ -241,6 +263,11 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 	rows, err := s.RecalcPreview(ctx, yearID, neighborID)
 	if err != nil {
 		return 0, oldTotal, newTotal, err
+	}
+	// The basis revision and per-booking guards below keep the writes equal to
+	// these rows; this keeps these rows equal to what the operator confirmed.
+	if confirmed != "" && RecalcFingerprint(rows) != confirmed {
+		return 0, oldTotal, newTotal, ErrRecalcConflict
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

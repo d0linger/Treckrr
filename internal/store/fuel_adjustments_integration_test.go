@@ -89,7 +89,7 @@ func TestFuelAdjustmentLifecycleIntegration(t *testing.T) {
 	if err != nil || len(preview) != 1 || !preview[0].NewRate.Equal(decimal.RequireFromString("43")) {
 		t.Fatalf("preview = %#v, %v; want 43 €/h", preview, err)
 	}
-	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil); err != nil {
+	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
 		t.Fatalf("apply adjustment: %v", err)
 	}
 	entry, err := st.GetEntry(ctx, entryID)

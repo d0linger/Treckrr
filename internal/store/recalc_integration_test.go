@@ -114,7 +114,7 @@ func TestRecalcIntegration(t *testing.T) {
 	}
 
 	// Apply and verify the entry was re-priced; totals reported for audit.
-	updated, oldT, newT, err := st.ApplyRecalc(ctx, yearID, nil)
+	updated, oldT, newT, err := st.ApplyRecalc(ctx, yearID, nil, "")
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}

@@ -102,7 +102,7 @@ func TestPriceTermsIntegration(t *testing.T) {
 	if !strings.Contains(preview, "abzgl. 10 % Familienrabatt") {
 		t.Error("recalc preview does not offer the term for the older open booking")
 	}
-	e.post("/neighbors/"+nid+"/recalc", url.Values{"year_id": {yid}})
+	e.post("/neighbors/"+nid+"/recalc", url.Values{"year_id": {yid}, "preview": {e.recalcConfirmation(e.neighborID, e.yearID64)}})
 	if old := byDate()["2026-04-03"]; !old.HourlyRate.Equal(dec("41.4")) || old.PriceTermLabel != "Familienrabatt" {
 		t.Errorf("recalc did not apply the term: rate %s, term %q", old.HourlyRate, old.PriceTermLabel)
 	}

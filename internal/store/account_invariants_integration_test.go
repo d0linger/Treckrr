@@ -375,7 +375,7 @@ func TestRecalcCannotCommitAfterInvoiceFreeze(t *testing.T) {
 	}
 	recalcDone := make(chan recalcResult, 1)
 	go func() {
-		updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID)
+		updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
 		recalcDone <- recalcResult{updated: updated, err: err}
 	}()
 	waitForLockWaiters(t, ctx, pool, holderPID, 2)

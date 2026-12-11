@@ -77,7 +77,7 @@ func TestApplyRecalcWaitsForAccountLockIntegration(t *testing.T) {
 	waitCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, _, _, err = st.ApplyRecalc(waitCtx, yearID, &nid)
+	_, _, _, err = st.ApplyRecalc(waitCtx, yearID, &nid, "")
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatalf("ApplyRecalc returned after %v while the account row was held — it never took the lock", elapsed)
