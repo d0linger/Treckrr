@@ -67,6 +67,7 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 	data["NewTotal"] = newTotal
 	data["Diff"] = newTotal.Sub(oldTotal)
 	data["Paid"] = paid
+	data["Fingerprint"] = store.RecalcFingerprint(rows)
 	data["ApplyURL"] = applyURL
 	data["BackURL"] = backURL
 	s.render(w, r, "recalc", data)
@@ -84,7 +85,15 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 		redirect(w, r, backURL)
 		return
 	}
-	updated, oldTotal, newTotal, err := s.store.ApplyRecalc(r.Context(), yearID, neighborID)
+	// Apply exactly what the preview showed. A form without the preview's
+	// fingerprint (a page from before it existed) is treated like a change.
+	confirmed := r.PostFormValue("preview")
+	if confirmed == "" {
+		s.setFlash(w, r, "error", "Eine Buchung wurde zwischenzeitlich geändert – bitte erneut prüfen.")
+		redirect(w, r, backURL)
+		return
+	}
+	updated, oldTotal, newTotal, err := s.store.ApplyRecalc(r.Context(), yearID, neighborID, confirmed)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrYearCompleted):

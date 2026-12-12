@@ -41,14 +41,17 @@ type StatementFeedback struct {
 
 // CreateStatementShare stores the hash of a new statement link. It refuses an
 // anonymized neighbor or one outside the billing year (ErrNotFound) and prunes
-// links that expired more than 30 days ago in the same statement.
+// links that expired more than 30 days ago in the same statement. The
+// membership row is key-share locked, so a concurrent removal from the year
+// either waits for this link and then revokes it, or wins and leaves nothing
+// to link to.
 func (s *Store) CreateStatementShare(ctx context.Context, tokenHash string, neighborID, yearID int64, expires time.Time, createdBy string) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, `
 		WITH pruned AS (DELETE FROM statement_shares WHERE expires_at < now() - interval '30 days')
 		INSERT INTO statement_shares (token_hash, neighbor_id, billing_year_id, expires_at, created_by)
 		SELECT $1, $2, $3, $4, $5
-		 WHERE EXISTS (SELECT 1 FROM billing_year_neighbors WHERE billing_year_id = $3 AND neighbor_id = $2)
+		 WHERE EXISTS (SELECT 1 FROM billing_year_neighbors WHERE billing_year_id = $3 AND neighbor_id = $2 FOR KEY SHARE)
 		   AND EXISTS (SELECT 1 FROM neighbors WHERE id = $2 AND NOT anonymized)
 		RETURNING id`, tokenHash, neighborID, yearID, expires, createdBy).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -58,7 +61,8 @@ func (s *Store) CreateStatementShare(ctx context.Context, tokenHash string, neig
 }
 
 // ResolveStatementShare validates a token hash and returns the account it
-// grants. Missing, expired and revoked links yield ok=false. last_used_at is
+// grants. Missing, expired and revoked links, and links whose neighbor is no
+// longer in the year, yield ok=false. last_used_at is
 // stamped at most once per calendar day, decided by the database clock.
 func (s *Store) ResolveStatementShare(ctx context.Context, tokenHash string) (id, neighborID, yearID int64, ok bool, err error) {
 	var usedToday bool
@@ -66,6 +70,7 @@ func (s *Store) ResolveStatementShare(ctx context.Context, tokenHash string) (id
 		SELECT sh.id, sh.neighbor_id, sh.billing_year_id,
 		       (sh.last_used_at IS NOT NULL AND sh.last_used_at::date = CURRENT_DATE)
 		  FROM statement_shares sh JOIN neighbors n ON n.id = sh.neighbor_id
+		  JOIN billing_year_neighbors m ON m.billing_year_id = sh.billing_year_id AND m.neighbor_id = sh.neighbor_id
 		 WHERE sh.token_hash = $1 AND sh.expires_at > now() AND NOT n.anonymized`,
 		tokenHash).Scan(&id, &neighborID, &yearID, &usedToday)
 	if errors.Is(err, sql.ErrNoRows) {

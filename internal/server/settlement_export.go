@@ -39,6 +39,7 @@ func (s *Server) handleSettlementCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	s.auditExport(r, fmt.Sprintf("zahlungszuordnung-%d-%d.csv", year.Year, neighborID), -1)
 	cw, finish := csvDownload(w, r, fmt.Sprintf("zahlungszuordnung-%d-%d.csv", year.Year, neighborID))
 	defer finish()
 	if err := cw.Write([]string{"Datensatz", "Rechnung", "Datum", "Bezeichnung", "Rechnungsbetrag (EUR)", "Angerechnet (EUR)", "Offen (EUR)"}); err != nil {

@@ -112,6 +112,9 @@ func truncateNotificationText(value string, maxRunes int) string {
 
 // validateNotificationSource enforces the storage and same-origin link bounds
 // before display data reaches every user's stream.
+// adminNotificationPrefix is where every admin-only notice links to.
+const adminNotificationPrefix = "/admin/"
+
 func validateNotificationSource(source NotificationSource) error {
 	if source.DedupeKey == "" || len(source.DedupeKey) > 300 {
 		return errors.New("notification source has invalid dedupe key")
@@ -129,6 +132,11 @@ func validateNotificationSource(source NotificationSource) error {
 	}
 	if !strings.HasPrefix(source.Href, "/") || strings.HasPrefix(source.Href, "//") || strings.Contains(source.Href, `\`) {
 		return errors.New("notification source has invalid target")
+	}
+	// Admin-only notices link into /admin/. SetRoleSafe relies on that to take
+	// them back from an account that is no longer an administrator.
+	if source.AdminOnly && !strings.HasPrefix(source.Href, adminNotificationPrefix) {
+		return errors.New("admin-only notification source must link into /admin/")
 	}
 	if slices.Contains(neighborNotificationKinds, source.Kind) && source.NeighborID <= 0 {
 		return fmt.Errorf("notification source of kind %q does not link its neighbor", source.Kind)

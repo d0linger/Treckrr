@@ -102,6 +102,12 @@ func (s *Server) resolvePortalShare(w http.ResponseWriter, r *http.Request) (sha
 		s.notFound(w, r)
 		return 0, 0, 0, 0, token, false
 	}
+	if !s.admitShareHit(w, r, "beleg", store.HashToken(token)) {
+		return 0, 0, 0, 0, token, false
+	}
+	// Like the portal and statement pages: the path is the credential, so no
+	// page or download reached through it may hand it on as a Referer.
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	return
 }
 

@@ -147,6 +147,7 @@ func (s *Server) handleMahnwesenExport(w http.ResponseWriter, r *http.Request) {
 	if allYears {
 		filename = "treckrr_mahnwesen_alle_jahre.csv"
 	}
+	s.auditExport(r, filename, -1)
 	cw, finish := csvDownload(w, r, filename)
 	defer finish()
 	header := []string{"Nachbar", "Rechnung", "Rechnungsdatum", "Fällig am", "Tage überfällig", "Offener Betrag (€)"}

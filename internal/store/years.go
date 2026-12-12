@@ -296,6 +296,14 @@ func (s *Store) RemoveNeighborFromYear(ctx context.Context, yearID, neighborID i
 		yearID, neighborID); err != nil {
 		return err
 	}
+	// A Zwischenstand link names the neighbor's account in this year; with the
+	// account gone it must stop answering. Feedback keeps its rows (share_id
+	// is SET NULL).
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM statement_shares WHERE billing_year_id=$1 AND neighbor_id=$2`,
+		yearID, neighborID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

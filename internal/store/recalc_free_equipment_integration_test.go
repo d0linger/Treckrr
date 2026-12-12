@@ -76,7 +76,7 @@ func TestRecalcKeepsFreeEquipmentPriceIntegration(t *testing.T) {
 		rows[0].NewCost.StringFixed(2) != "50.00" {
 		t.Fatalf("free equipment preview = %+v, want unchanged 25.00/50.00", rows)
 	}
-	updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID)
+	updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
 	if err != nil || updated != 0 {
 		t.Fatalf("apply: updated=%d err=%v, want no change", updated, err)
 	}

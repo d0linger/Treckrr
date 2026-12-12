@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -36,9 +38,13 @@ const (
 	// JPEG decodes to ~60 MB (YCbCr 4:2:0) and a PNG to ~160 MB (RGBA), so a
 	// handful of simultaneous uploads can exceed the container's 768 MB memory
 	// limit and get the process OOM-killed — taking every other request with it.
-	// Two slots keep the worst case near 320 MB, leaving room for the ~15 MB
-	// baseline and everything else in flight.
+	// Two slots of photoSlotBytes keep the worst case near 320 MB, leaving room
+	// for the ~15 MB baseline and everything else in flight. A decode whose peak
+	// exceeds one slot takes both and runs alone.
 	maxConcurrentPhotoDecodes = 2
+	// photoSlotBytes is the decoder memory one slot stands for: a 40 MP RGBA
+	// image plus slack for scanline buffers and decoder bookkeeping.
+	photoSlotBytes = maxPhotoPixels*4 + 2<<20
 	// photoSlotWait is how long an upload waits for a free decode slot before
 	// giving up. Long enough to queue behind a slow decode, short enough that the
 	// user gets an answer rather than a hung request.
@@ -49,43 +55,57 @@ const (
 	photoUploadDeadline = maxPhotosPerUpload*(photoSlotWait+15*time.Second) + time.Minute
 )
 
-// acquirePhotoSlot blocks until a decode slot is free, the caller's request is
-// canceled, or photoSlotWait elapses. Release with releasePhotoSlot.
+// acquirePhotoSlots blocks until n decode slots are free, the caller's request
+// is canceled, or photoSlotWait elapses. Release with releasePhotoSlots. The
+// semaphore grants waiters in order, so a decode that needs both slots is not
+// starved by a stream of single-slot ones.
 //
-// Only New() sizes the channel; a Server built literally (as tests do) has a nil
-// one and runs unbounded rather than blocking forever on a nil-channel send.
-func (s *Server) acquirePhotoSlot(ctx context.Context) error {
+// Only New() creates the semaphore; a Server built literally (as tests do) has
+// none and runs unbounded.
+func (s *Server) acquirePhotoSlots(ctx context.Context, n int64) error {
 	if s.photoSlots == nil {
 		return nil
 	}
-	t := time.NewTimer(photoSlotWait)
-	defer t.Stop()
-	select {
-	case s.photoSlots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
+	wait, cancel := context.WithTimeout(ctx, photoSlotWait)
+	defer cancel()
+	if err := s.photoSlots.Acquire(wait, n); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errPhotoBusy
 	}
+	return nil
 }
 
-func (s *Server) releasePhotoSlot() {
+func (s *Server) releasePhotoSlots(n int64) {
 	if s.photoSlots == nil {
 		return
 	}
-	<-s.photoSlots
+	s.photoSlots.Release(n)
 }
 
-// decodePhoto runs processPhoto while holding a decode slot, releasing it via
-// defer so a panic inside an image decoder cannot leak the slot and slowly
-// starve every later upload.
+// decodePhoto runs processPhoto while holding as many decode slots as the
+// image's decoder peak needs, releasing them via defer so a panic inside an
+// image decoder cannot leak them and slowly starve every later upload.
 func (s *Server) decodePhoto(ctx context.Context, raw []byte) ([]byte, error) {
-	if err := s.acquirePhotoSlot(ctx); err != nil {
+	need, err := photoBudget(raw)
+	if err != nil {
 		return nil, err
 	}
-	defer s.releasePhotoSlot()
+	slots := photoSlotsFor(need)
+	if err := s.acquirePhotoSlots(ctx, slots); err != nil {
+		return nil, err
+	}
+	defer s.releasePhotoSlots(slots)
 	return processPhoto(raw)
+}
+
+// maxJPEGSide is the longest side image/jpeg can encode.
+const maxJPEGSide = 1<<16 - 1
+
+// photoSlotsFor is how many decode slots a decode of need bytes occupies.
+func photoSlotsFor(need int64) int64 {
+	return max(1, (need+photoSlotBytes-1)/photoSlotBytes)
 }
 
 var errPhotoBusy = &photoError{"Gerade werden zu viele Bilder verarbeitet. Bitte in einem Moment erneut versuchen."}
@@ -94,13 +114,8 @@ var errPhotoBusy = &photoError{"Gerade werden zu viele Bilder verarbeitet. Bitte
 // EXIF (orientation/GPS/etc.) in the process. It rejects non-images and images
 // whose declared dimensions are implausibly large before decoding them.
 func processPhoto(raw []byte) ([]byte, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil {
+	if _, err := photoBudget(raw); err != nil {
 		return nil, err
-	}
-	// Validate non-positive dimensions and use 64-bit math to prevent overflow.
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPhotoPixels {
-		return nil, errPhotoTooLarge
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -113,7 +128,355 @@ func processPhoto(raw []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// photoBudget reads only the image header and returns the decoder memory a
+// full decode will hold at its peak, refusing images whose dimensions or peak
+// exceed the limits.
+func photoBudget(raw []byte) (int64, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return 0, err
+	}
+	// Validate non-positive dimensions and use 64-bit math to prevent overflow.
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > maxPhotoPixels {
+		return 0, errPhotoTooLarge
+	}
+	// The re-encode cannot write a side of 65,536 px or more; refuse such a
+	// file before it takes a decode slot rather than after decoding it, and say
+	// which limit it hit: it can be far below the pixel cap.
+	if cfg.Width > maxJPEGSide || cfg.Height > maxJPEGSide {
+		return 0, errPhotoTooWide
+	}
+	// The pixel cap alone does not bound memory: a 16-bit PNG decodes to 8 bytes
+	// per pixel and a progressive JPEG keeps every coefficient block besides its
+	// pixels, and such a file can be a fraction of a megabyte on disk.
+	need := photoDecodeBytes(raw, cfg, format)
+	if need > maxPhotoDecodedBytes {
+		return 0, errPhotoTooDeep
+	}
+	return need, nil
+}
+
 var errPhotoTooLarge = &photoError{"Bild zu groß (max. 40 Megapixel). Bitte kleiner aufnehmen."}
+
+var errPhotoTooWide = &photoError{"Bild zu breit oder zu hoch (max. 65.535 Pixel pro Seite). Bitte kleiner aufnehmen."}
+
+var errPhotoTooDeep = &photoError{"Bild zu groß für die Verarbeitung. Bitte als JPEG oder kleiner speichern."}
+
+// maxPhotoDecodedBytes caps the memory ONE decode may take: every decode slot,
+// so the largest admitted image decodes alone.
+const maxPhotoDecodedBytes = maxConcurrentPhotoDecodes * photoSlotBytes
+
+// photoDecodeBytes is the storage the standard decoder holds at its peak for
+// this image, read from the file's own headers: not only the image it returns
+// but the buffers it holds alongside.
+func photoDecodeBytes(raw []byte, cfg image.Config, format string) int64 {
+	switch format {
+	case "png":
+		return pngPeakBytes(raw, cfg)
+	case "jpeg":
+		return jpegPeakBytes(raw, cfg)
+	}
+	return int64(cfg.Width) * int64(cfg.Height) * decodedBytesPerPixel(cfg.ColorModel)
+}
+
+// pngPeakBytes counts the decoded image, the current and previous scanline
+// the decoder filters with, and for an interlaced (Adam7) file its last
+// half-height pass, which it keeps next to the full image. DecodeConfig
+// reports the model before the decoder has seen a tRNS chunk, which widens
+// grayscale to NRGBA(64); that is read from the chunks too.
+func pngPeakBytes(raw []byte, cfg image.Config) int64 {
+	bpp := decodedBytesPerPixel(cfg.ColorModel)
+	l := pngLayout(raw)
+	if l.transparent {
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			bpp = 4
+		case color.Gray16Model:
+			bpp = 8
+		}
+	}
+	n := int64(cfg.Width) * int64(cfg.Height) * bpp
+	if l.interlaced {
+		n += n / 2
+	}
+	rowBits := l.bitsPerPixel
+	if rowBits == 0 {
+		rowBits = 64
+	}
+	return n + 2*(1+(rowBits*int64(cfg.Width)+7)/8)
+}
+
+// pngInfo is what the budget needs from a PNG's chunks. bitsPerPixel 0 means
+// the header could not be read and counts as the widest format.
+type pngInfo struct {
+	transparent, interlaced bool
+	bitsPerPixel            int64
+}
+
+// pngWorstCase is how a PNG counts whose chunks cannot be walked to the image
+// data: a malformed file can only be refused, never under-budgeted.
+var pngWorstCase = pngInfo{transparent: true, interlaced: true}
+
+// pngLayout reports whether a PNG that DecodeConfig accepted has a tRNS chunk
+// before its image data, whether it is interlaced, and its bits per pixel. It
+// walks the chunk list from the signature on, as the decoder does (which skips
+// unknown chunks, even ahead of IHDR), instead of trusting fixed offsets.
+func pngLayout(raw []byte) pngInfo {
+	const signature = 8
+	var info pngInfo
+	sawHeader := false
+	for off := signature; off+8 <= len(raw); {
+		size := int(binary.BigEndian.Uint32(raw[off:]))
+		if size < 0 || size > len(raw)-off-12 {
+			break
+		}
+		data := raw[off+8 : off+8+size]
+		switch string(raw[off+4 : off+8]) {
+		case "IHDR":
+			if size != 13 {
+				return pngWorstCase
+			}
+			sawHeader = true
+			info.interlaced = data[12] != 0
+			info.bitsPerPixel = int64(data[8]) * pngChannels(data[9])
+		case "tRNS":
+			info.transparent = true
+		case "IDAT":
+			if !sawHeader {
+				return pngWorstCase
+			}
+			return info
+		}
+		off += 12 + size
+	}
+	return pngWorstCase
+}
+
+// pngChannels is the sample count of a PNG color type; an unknown type counts
+// as 0, which the budget reads as the widest format.
+func pngChannels(colorType byte) int64 {
+	switch colorType {
+	case 0, 3: // gray, palette index
+		return 1
+	case 4: // gray + alpha
+		return 2
+	case 2: // RGB
+		return 3
+	case 6: // RGBA
+		return 4
+	}
+	return 0
+}
+
+// jpegPeakBytes counts what the standard JPEG decoder holds at once: its
+// component planes, padded to whole MCUs; for a progressive file, the
+// coefficient blocks of every component (64 int32s per 8×8 block), kept until
+// the last scan; and for a CMYK or RGB file, the 4-byte-per-pixel image it
+// converts into while the planes are still live. Headers it cannot read count
+// as the widest case: four full-resolution progressive components converted
+// to CMYK.
+func jpegPeakBytes(raw []byte, cfg image.Config) int64 {
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	f, ok := jpegHeaders(raw)
+	if !ok {
+		return pixels * (4 + 4*4*4 + 4)
+	}
+	maxH, maxV := 1, 1
+	for _, c := range f.comps {
+		maxH, maxV = max(maxH, c.h), max(maxV, c.v)
+	}
+	mxx := int64((f.width + 8*maxH - 1) / (8 * maxH))
+	myy := int64((f.height + 8*maxV - 1) / (8 * maxV))
+	block := 64 * mxx * myy // one 8×8 block per MCU, per unit of sampling factor
+	luma := block * int64(maxH*maxV)
+	var planes, coeffs int64
+	for i, c := range f.comps {
+		size := block * int64(c.h*c.v)
+		coeffs += 4 * size
+		switch {
+		case i == 0 || len(f.comps) == 1:
+			planes += luma
+		case i < 3 && f.flex(maxH, maxV):
+			planes += luma // non-standard subsampling decodes chroma at full size
+		default:
+			planes += size
+		}
+	}
+	n := planes
+	if f.progressive {
+		n += coeffs
+	}
+	// Not cfg.ColorModel: DecodeConfig stops at the first scan, the full decode
+	// converts by the markers it has seen at the end of the image.
+	if len(f.comps) == 4 || f.convertsToRGB() {
+		n += 4 * pixels
+	}
+	return n
+}
+
+// jpegComponent is one component's identifier and sampling factors.
+type jpegComponent struct {
+	id   byte
+	h, v int
+}
+
+// jpegInfo is what the decoder sizes its buffers by: the start-of-frame
+// header, and the markers that decide whether a three-component file is
+// converted to RGB. complete reports that the walk reached the end of the
+// image; the color markers of an unread tail are unknown.
+type jpegInfo struct {
+	progressive   bool
+	width, height int
+	comps         []jpegComponent
+	jfif          bool
+	adobe         bool
+	adobeRGB      bool
+	complete      bool
+}
+
+// convertsToRGB mirrors the decoder's choice, which it makes after the last
+// scan: DecodeConfig stops at the first scan and can miss an Adobe marker
+// placed between scans. A tail the walk could not read counts as converting.
+func (f jpegInfo) convertsToRGB() bool {
+	if len(f.comps) != 3 {
+		return false
+	}
+	// An unread tail can still hold an APP0 that clears JFIF or an Adobe
+	// marker that selects RGB, so a walk that stopped early counts as RGB.
+	if !f.complete {
+		return true
+	}
+	if f.jfif {
+		return false
+	}
+	return (f.adobe && f.adobeRGB) || (f.comps[0].id == 'R' && f.comps[1].id == 'G' && f.comps[2].id == 'B')
+}
+
+// flex reports whether the decoder stores Cb and Cr at full resolution, as it
+// does for any subsampling other than the standard YCbCr ratios.
+func (f jpegInfo) flex(maxH, maxV int) bool {
+	if len(f.comps) < 3 {
+		return false
+	}
+	y, cb, cr := f.comps[0], f.comps[1], f.comps[2]
+	if cb.h != cr.h || cb.v != cr.v || y.h != maxH || y.v != maxV || maxH%cb.h != 0 || maxV%cb.v != 0 {
+		return true
+	}
+	switch (maxH/cb.h)<<4 | maxV/cb.v {
+	case 0x11, 0x12, 0x21, 0x22, 0x41, 0x42:
+		return false
+	}
+	return true
+}
+
+// jpegHeaders walks a JPEG's markers to the end of the image as the decoder
+// does: fill bytes, stray non-marker bytes and standalone markers are skipped,
+// every other segment by its length, and a scan's entropy-coded data up to the
+// next real marker. It reads the start-of-frame segment the decoder accepts
+// (baseline, extended or progressive) and the JFIF and Adobe markers; like
+// the decoder, a later APP0 or APP14 overrides an earlier one. ok is false if
+// no frame header was found.
+func jpegHeaders(raw []byte) (info jpegInfo, ok bool) {
+	if len(raw) < 2 || raw[0] != 0xff || raw[1] != 0xd8 {
+		return info, false
+	}
+	frame := false
+	for off := 2; off+1 < len(raw); {
+		if raw[off] != 0xff {
+			off++
+			continue
+		}
+		marker := raw[off+1]
+		switch {
+		case marker == 0xff:
+			off++
+			continue
+		case marker == 0x00, marker >= 0xd0 && marker <= 0xd7:
+			off += 2
+			continue
+		case marker == 0xd9:
+			info.complete = true
+			return info, frame
+		}
+		if off+4 > len(raw) {
+			break
+		}
+		size := int(binary.BigEndian.Uint16(raw[off+2:]))
+		if size < 2 || off+2+size > len(raw) {
+			break
+		}
+		seg := raw[off+4 : off+2+size]
+		switch {
+		case marker >= 0xc0 && marker <= 0xc2 && !frame:
+			if info, ok = parseJPEGFrame(info, seg, marker == 0xc2); !ok {
+				return info, false
+			}
+			frame = true
+		case marker == 0xe0 && len(seg) >= 5:
+			info.jfif = string(seg[:5]) == "JFIF\x00"
+		case marker == 0xee && len(seg) >= 12 && string(seg[:5]) == "Adobe":
+			info.adobe, info.adobeRGB = true, seg[11] == 0
+		}
+		off += 2 + size
+		if marker == 0xda {
+			// Entropy-coded data: a 0xff is a marker only when followed by
+			// something other than a stuffed zero, a restart marker or fill.
+			for off+1 < len(raw) && (raw[off] != 0xff || raw[off+1] == 0x00 || raw[off+1] == 0xff ||
+				(raw[off+1] >= 0xd0 && raw[off+1] <= 0xd7)) {
+				off++
+			}
+		}
+	}
+	return info, frame
+}
+
+func parseJPEGFrame(f jpegInfo, seg []byte, progressive bool) (jpegInfo, bool) {
+	f.progressive = progressive
+	if len(seg) < 6 {
+		return f, false
+	}
+	n := int(seg[5])
+	if (n != 1 && n != 3 && n != 4) || len(seg) < 6+3*n {
+		return f, false
+	}
+	f.height = int(binary.BigEndian.Uint16(seg[1:]))
+	f.width = int(binary.BigEndian.Uint16(seg[3:]))
+	for i := range n {
+		hv := seg[7+3*i]
+		h, v := int(hv>>4), int(hv&0x0f)
+		if n == 1 {
+			h, v = 1, 1 // a single component is never subsampled
+		}
+		if h < 1 || h > 4 || v < 1 || v > 4 {
+			return f, false
+		}
+		f.comps = append(f.comps, jpegComponent{id: seg[6+3*i], h: h, v: v})
+	}
+	return f, true
+}
+
+// decodedBytesPerPixel is the in-memory size per pixel of the image type the
+// standard decoders return for a color model. Unknown models count as the
+// largest (8 bytes), so a new decoder can only be refused, never under-budgeted.
+func decodedBytesPerPixel(m color.Model) int64 {
+	switch m {
+	case color.GrayModel:
+		return 1
+	case color.Gray16Model:
+		return 2
+	case color.YCbCrModel:
+		return 3 // 4:4:4 worst case; subsampled JPEGs need less
+	case color.RGBAModel, color.NRGBAModel, color.CMYKModel, color.NYCbCrAModel:
+		return 4
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 8
+	}
+	if _, ok := m.(color.Palette); ok {
+		return 1
+	}
+	return 8
+}
 
 type photoError struct{ msg string }
 

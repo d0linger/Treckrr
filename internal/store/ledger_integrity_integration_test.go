@@ -331,8 +331,15 @@ func TestRemoveNeighborFromYearGuardIntegration(t *testing.T) {
 	}
 
 	empty := addYearNeighbor(t, st, pool, yearID, "Remove empty")
+	// A Zwischenstand link of the removed account stops answering with it.
+	if _, err := st.CreateStatementShare(ctx, "remove-empty-statement", empty, yearID, time.Now().Add(time.Hour), "it"); err != nil {
+		t.Fatalf("statement share: %v", err)
+	}
 	if err := st.RemoveNeighborFromYear(ctx, yearID, empty); err != nil {
 		t.Fatalf("remove empty neighbor: %v", err)
+	}
+	if _, _, _, ok, err := st.ResolveStatementShare(ctx, "remove-empty-statement"); err != nil || ok {
+		t.Fatalf("statement link survived removal from the year: ok=%v err=%v", ok, err)
 	}
 	if err := st.RemoveNeighborFromYear(ctx, yearID, empty); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("second removal = %v, want ErrNotFound", err)

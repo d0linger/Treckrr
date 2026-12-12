@@ -1,9 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -226,10 +231,44 @@ func (s *Store) entryMachineIDs(ctx context.Context, yearID int64, neighborID *i
 	return out, rows.Err()
 }
 
+// RecalcFingerprint names the outcome a preview showed: which bookings change
+// and every value ApplyRecalc writes or guards on for them. The apply step
+// compares it with the rows it is about to write, so a price, label or booking
+// edit after the operator looked at the preview cannot slip an unseen change
+// into the confirmed one. Rows are hashed by booking id, so the order the
+// preview query happens to return them in does not matter.
+func RecalcFingerprint(rows []RecalcRow) string {
+	sorted := slices.Clone(rows)
+	slices.SortFunc(sorted, func(a, b RecalcRow) int { return cmp.Compare(a.EntryID, b.EntryID) })
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, r := range sorted {
+		if r.Changed {
+			_ = enc.Encode(recalcWriteArgs(r))
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// recalcWriteArgs are the arguments of ApplyRecalc's booking UPDATE, in its
+// placeholder order. RecalcFingerprint hashes the same list, so whatever the
+// write takes is also what the operator confirmed.
+func recalcWriteArgs(r RecalcRow) []any {
+	return []any{
+		r.NewRate, r.NewCost, r.TractorLabel, r.LoadLabel, r.MachineLabels, // $1-$5
+		r.FuelAdjustmentLabel, r.FuelAdjustmentPerH, // $6-$7
+		r.EntryID, r.OldRate, r.OldCost, r.NewHours, r.Hours, // $8-$12
+		r.PriceTermLabel, r.PriceTermPct, r.PriceTermPerH, // $13-$15
+	}
+}
+
 // ApplyRecalc writes the recomputed rate/cost/labels for the changed bookings of
 // a year (optionally one neighbor) in a single transaction, and returns how many
-// were updated plus the old/new cost totals for the audit trail.
-func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64) (updated int, oldTotal, newTotal decimal.Decimal, err error) {
+// were updated plus the old/new cost totals for the audit trail. confirmed is the
+// RecalcFingerprint of the preview the operator confirmed; a different outcome
+// now is ErrRecalcConflict. Empty skips that comparison (callers without a
+// preview); the HTTP handler always passes one.
+func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64, confirmed string) (updated int, oldTotal, newTotal decimal.Decimal, err error) {
 	// Basis revision as it stood when the preview was priced. If a price item is
 	// edited between the preview and the writes below, the new rates would come
 	// from a basis that no longer exists AND priced_at would be advanced past
@@ -241,6 +280,11 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 	rows, err := s.RecalcPreview(ctx, yearID, neighborID)
 	if err != nil {
 		return 0, oldTotal, newTotal, err
+	}
+	// The basis revision and per-booking guards below keep the writes equal to
+	// these rows; this keeps these rows equal to what the operator confirmed.
+	if confirmed != "" && RecalcFingerprint(rows) != confirmed {
+		return 0, oldTotal, newTotal, ErrRecalcConflict
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -338,9 +382,7 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			       price_term_label=$13, price_term_pct=$14, price_term_per_h=$15,
 			       priced_at = now()
 			 WHERE id=$8 AND hourly_rate=$9 AND cost=$10 AND hours=$12`,
-			r.NewRate, r.NewCost, r.TractorLabel, r.LoadLabel, r.MachineLabels,
-			r.FuelAdjustmentLabel, r.FuelAdjustmentPerH, r.EntryID, r.OldRate, r.OldCost, r.NewHours, r.Hours,
-			r.PriceTermLabel, r.PriceTermPct, r.PriceTermPerH)
+			recalcWriteArgs(r)...)
 		if e != nil {
 			return 0, oldTotal, newTotal, e
 		}

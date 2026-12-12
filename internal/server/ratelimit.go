@@ -140,6 +140,43 @@ func (l *loginLimiter) shareBlocked(ctx context.Context, ip string) bool {
 	return b
 }
 
+// Per-link request budget for VALID public links. The miss counter above never
+// fires for a working link, yet every hit re-renders a PDF or rebuilds the
+// account, so whoever holds one leaked link could otherwise keep the server busy
+// from many addresses. 120 requests per 15 minutes is far above what a neighbor
+// clicking through the pages produces, and a calendar app polls a feed a few
+// times per hour.
+const (
+	shareHitMax    = 120
+	shareHitWindow = 15 * time.Minute
+)
+
+// shareHitKey names the request budget of one resolved link.
+// It is keyed by the link's token hash, not by the row it resolves to: a
+// replacement link (a new calendar feed keeps the owner's row) starts with a
+// fresh budget, while every request to one link shares it.
+func shareHitKey(kind, tokenHash string) string {
+	return "sharehit:" + kind + ":" + tokenHash
+}
+
+// admitShareHit consumes one request from a resolved link's budget. An
+// exhausted budget answers 429; a limiter failure answers like any other
+// store failure. Either way the caller stops.
+func (s *Server) admitShareHit(w http.ResponseWriter, r *http.Request, kind, tokenHash string) bool {
+	ok, err := s.store.RateLimitAdmit(r.Context(), shareHitKey(kind, tokenHash), shareHitMax, shareHitWindow)
+	if err != nil {
+		s.serverError(w, "share link: request budget", err)
+		return false
+	}
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(shareHitWindow.Seconds())))
+		writeErrorPage(w, http.StatusTooManyRequests, "Zu viele Aufrufe",
+			"Dieser Link wurde in kurzer Zeit sehr oft aufgerufen. Bitte in einer Viertelstunde erneut versuchen.")
+		return false
+	}
+	return true
+}
+
 // shareMiss records one unresolvable share token. There is deliberately no reset
 // counterpart: a hit on a valid link must not clear a scanner's tally, and the
 // sliding window ages the count out on its own.

@@ -61,10 +61,11 @@ func TestFeedbackResult(t *testing.T) {
 	}
 }
 
-// portalValidationDB permits only the limiter and share lookups. Invoice reads
+// portalValidationDB permits only the limiter, share lookup and request budget. Invoice reads
 // return no rows, so the tests can distinguish validation from persistence.
 type portalValidationDB struct {
 	limiterReads int
+	budgetAdmits int
 	shareReads   int
 	invoiceReads int
 }
@@ -89,6 +90,13 @@ func (d *portalValidationDB) QueryContext(
 	case strings.Contains(query, "FROM login_attempts"):
 		d.limiterReads++
 		return &portalValidationRows{values: []driver.Value{false}}, nil
+	case strings.Contains(query, "INTO login_attempts"):
+		// The resolved link's request budget: first request of the window.
+		if len(args) < 1 || args[0].Value != shareHitKey("beleg", store.HashToken("test-portal-token")) {
+			return nil, fmt.Errorf("unexpected request budget key %v", args)
+		}
+		d.budgetAdmits++
+		return &portalValidationRows{values: []driver.Value{int64(1)}}, nil
 	case strings.Contains(query, "FROM beleg_shares"):
 		d.shareReads++
 		if len(args) != 1 || args[0].Value != store.HashToken("test-portal-token") {
@@ -194,8 +202,8 @@ func TestPortalFeedbackInputValidation(t *testing.T) {
 			if fixture.invoiceReads != tc.wantInvoices {
 				t.Errorf("invoice queries = %d, want %d", fixture.invoiceReads, tc.wantInvoices)
 			}
-			if fixture.limiterReads != 1 || fixture.shareReads != 1 {
-				t.Errorf("limiter/share queries = %d/%d, want 1/1", fixture.limiterReads, fixture.shareReads)
+			if fixture.limiterReads != 1 || fixture.shareReads != 1 || fixture.budgetAdmits != 1 {
+				t.Errorf("limiter/share/budget queries = %d/%d/%d, want 1/1/1", fixture.limiterReads, fixture.shareReads, fixture.budgetAdmits)
 			}
 		})
 	}

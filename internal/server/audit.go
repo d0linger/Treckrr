@@ -103,6 +103,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 // handleAuditExport streams the (optionally filtered) audit trail as CSV.
 func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	aq := auditQueryFromRequest(r)
+	s.auditExport(r, "treckrr_audit.csv", -1)
 	cw, finish := csvDownload(w, r, "treckrr_audit.csv")
 	defer finish()
 	if err := cw.Write([]string{"Zeitpunkt", "Benutzer", "Aktion", "Objekt", "ID", "Detail", "IP"}); err != nil {
@@ -125,6 +126,18 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Warn("audit CSV export incomplete", "err", sanitizeLog(err.Error()))
 	}
+}
+
+// auditExport records a bulk download of customer or billing data in the
+// tamper-evident audit trail, like the DSGVO export does. rows is how many
+// rows or documents the file holds; rows < 0 means the count is not known up
+// front (streamed exports).
+func (s *Server) auditExport(r *http.Request, file string, rows int) {
+	detail := file
+	if rows >= 0 {
+		detail += " · " + strconv.Itoa(rows) + " Einträge"
+	}
+	s.audit(r, "export", "file", 0, detail)
 }
 
 // audit records an action in the persistent audit trail. Failures are logged

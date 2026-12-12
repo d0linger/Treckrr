@@ -215,6 +215,7 @@ func (s *Server) handleBookingListExport(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
+	s.auditExport(r, fmt.Sprintf("treckrr_buchungen_%d.csv", year.Year), -1)
 	cw, finish := csvDownload(w, r, fmt.Sprintf("treckrr_buchungen_%d.csv", year.Year))
 	defer finish()
 	if err := cw.Write([]string{"Quelle", "ID", "Nachbar", "Datum", "Richtung", "Art", "Tätigkeit",

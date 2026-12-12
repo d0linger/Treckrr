@@ -69,14 +69,49 @@ func TestSecurityNotificationsIntegration(t *testing.T) {
 	if _, err := e.pool.ExecContext(e.ctx, `UPDATE users SET email='it-security@example.invalid' WHERE username=$1`, e.uname); err != nil {
 		t.Fatal(err)
 	}
-	e.post("/account/password", url.Values{"current_password": {e.adminPass},
+	// A calendar feed works without a session: creating one is announced, and the
+	// owner's own password change revokes it like an admin reset does.
+	e.post("/account/calendar", url.Values{})
+	if n := count("Kalender-Abo erstellt"); n != 1 {
+		t.Fatalf("calendar feed creation raised %d notifications, want 1", n)
+	}
+	feeds := func() int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRowContext(e.ctx, `SELECT count(*) FROM calendar_feeds f JOIN users u ON u.id=f.user_id WHERE u.username=$1`, e.uname).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := feeds(); n != 1 {
+		t.Fatalf("calendar feeds before password change = %d, want 1", n)
+	}
+	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM mail_outbox WHERE recipient='it-security@example.invalid'`); err != nil {
+		t.Fatal(err)
+	}
+	page := e.post("/account/password", url.Values{"current_password": {e.adminPass},
 		"new_password": {"Neues-Passwort-456!"}, "new_password_confirm": {"Neues-Passwort-456!"}})
+	if !strings.Contains(page, "Das Kalender-Abo wurde widerrufen") {
+		t.Fatal("the success message does not say the calendar feed was revoked")
+	}
 	if n := count("Passwort geändert"); n != 1 {
 		t.Fatalf("password change raised %d notifications, want 1", n)
+	}
+	if n := feeds(); n != 0 {
+		t.Fatalf("calendar feed survived the owner's password change: %d", n)
 	}
 	var mails int
 	if err := e.pool.QueryRowContext(e.ctx, `SELECT count(*) FROM mail_outbox WHERE kind='security' AND recipient='it-security@example.invalid'`).Scan(&mails); err != nil || mails != 1 {
 		t.Fatalf("security mails=%d err=%v, want 1", mails, err)
+	}
+	// The link comes from the configured origin, never from the request's Host
+	// (the test server answers on 127.0.0.1:<port>, RP_ORIGIN is http://localhost).
+	var body string
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT body FROM mail_outbox WHERE kind='security' AND recipient='it-security@example.invalid'`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "\nhttp://localhost/profile\n") || strings.Contains(body, e.srv.URL) {
+		t.Fatalf("security mail link not built from RP_ORIGIN:\n%s", body)
 	}
 	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM mail_outbox WHERE recipient='it-security@example.invalid'`); err != nil {
 		t.Fatal(err)

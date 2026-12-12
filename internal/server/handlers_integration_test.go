@@ -413,6 +413,70 @@ func TestPriceMasterAndBookingHandlersIntegration(t *testing.T) {
 	}
 }
 
+// recalcConfirmation reads the fingerprint the neighbor's recalc preview hands
+// its apply form; with nothing to change the form is not rendered and the
+// fingerprint of an empty outcome is what a confirmation would carry.
+func (e *itEnv) recalcConfirmation(nid, yid int64) string {
+	e.t.Helper()
+	page := e.get(fmt.Sprintf("/neighbors/%d/recalc?year=%d", nid, yid))
+	if m := recalcPreviewRe.FindStringSubmatch(page); m != nil {
+		return m[1]
+	}
+	return store.RecalcFingerprint(nil)
+}
+
+var recalcPreviewRe = regexp.MustCompile(`name="preview" value="([0-9a-f]+)"`)
+
+// TestRecalcApplyRejectsUnseenChangeIntegration pins that "apply" writes only
+// the outcome the operator confirmed: a price edit after the preview, or a form
+// without the preview's fingerprint, leaves the booking untouched; the fresh
+// preview then applies.
+func TestRecalcApplyRejectsUnseenChangeIntegration(t *testing.T) {
+	e := newItEnv(t)
+	e.post("/entries", url.Values{
+		"year_id": {itoa64(e.yearID64)}, "neighbor_id": {itoa64(e.neighborID)},
+		"gespann_id": {itoa64(e.gespannID)}, "entry_date": {"2026-04-02"},
+		"hours": {"2"}, "unit": {"h"},
+	})
+	setLoad := func(cost string) {
+		e.post("/prices/loadlevels", url.Values{
+			"base_id": {itoa64(e.baseID64)}, "id": {itoa64(e.loadID)},
+			"name": {"it-mittel"}, "cost_per_ps": {cost}, "sort_order": {"1"},
+		})
+	}
+	cost := func() string {
+		t.Helper()
+		entries, err := e.st.ListEntries(e.ctx, e.neighborID, e.yearID64)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("entries: %v (n=%d)", err, len(entries))
+		}
+		return entries[0].Cost.StringFixed(2)
+	}
+	apply := func(confirmed string) {
+		form := url.Values{"year_id": {itoa64(e.yearID64)}}
+		if confirmed != "" {
+			form.Set("preview", confirmed)
+		}
+		e.post(fmt.Sprintf("/neighbors/%d/recalc", e.neighborID), form)
+	}
+
+	setLoad("0,40")
+	seen := e.recalcConfirmation(e.neighborID, e.yearID64) // operator looks at 2 × 50,00
+	setLoad("0,45")                                        // someone edits the basis meanwhile
+	apply(seen)
+	if got := cost(); got != "92.00" {
+		t.Fatalf("apply wrote an outcome the operator never saw: cost %s, want the untouched 92.00", got)
+	}
+	apply("")
+	if got := cost(); got != "92.00" {
+		t.Fatalf("apply without a preview fingerprint wrote: cost %s, want 92.00", got)
+	}
+	apply(e.recalcConfirmation(e.neighborID, e.yearID64)) // 2 × (100 × 0,45 + 10)
+	if got := cost(); got != "110.00" {
+		t.Fatalf("confirmed fresh preview not applied: cost %s, want 110.00", got)
+	}
+}
+
 // TestRecalcApplyHandlerIntegration proves the full loop: edit the basis through
 // the handler, then apply the recalculation through the handler, and the stored
 // booking follows (Ausbaukarte Nr. 93).
@@ -433,6 +497,7 @@ func TestRecalcApplyHandlerIntegration(t *testing.T) {
 	// Apply for the neighbor: new rate 100×0,40 + 10 = 50, cost 2 h -> 100,00.
 	e.post(fmt.Sprintf("/neighbors/%d/recalc", e.neighborID), url.Values{
 		"year": {itoa64(e.yearID64)}, "year_id": {itoa64(e.yearID64)},
+		"preview": {e.recalcConfirmation(e.neighborID, e.yearID64)},
 	})
 	entries, err := e.st.ListEntries(e.ctx, e.neighborID, e.yearID64)
 	if err != nil || len(entries) != 1 {

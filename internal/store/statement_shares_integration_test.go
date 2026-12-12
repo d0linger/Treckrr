@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -65,5 +66,54 @@ func TestStatementShareGuardsIntegration(t *testing.T) {
 	}
 	if left, err := f.store.ListStatementFeedback(ctx, f.neighborID, f.yearID); err != nil || len(left) != 0 {
 		t.Fatalf("feedback survived anonymization: %d err=%v", len(left), err)
+	}
+}
+
+// TestStatementShareRacesYearRemovalIntegration pins both halves of keeping a
+// Zwischenstand link from outliving its neighbor's place in the year: link
+// creation waits for a removal in flight and then finds nothing to link to,
+// and a link whose membership is gone resolves to nothing.
+func TestStatementShareRacesYearRemovalIntegration(t *testing.T) {
+	st, pool, yearID, _, _ := invoiceFixture(t, false)
+	ctx := t.Context()
+	future := time.Now().Add(time.Hour)
+
+	leaving := addYearNeighbor(t, st, pool, yearID, "Share racer")
+	removal, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = removal.Rollback() }()
+	var removalPID int
+	if err := removal.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&removalPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := removal.ExecContext(ctx, `DELETE FROM billing_year_neighbors WHERE billing_year_id=$1 AND neighbor_id=$2`, yearID, leaving); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.CreateStatementShare(ctx, "race-create-statement", leaving, yearID, future, "it")
+		done <- err
+	}()
+	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	waitForDatabaseBlock(t, wait, pool, removalPID)
+	if err := removal.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("link created across a removal: err=%v, want ErrNotFound", err)
+	}
+
+	stale := addYearNeighbor(t, st, pool, yearID, "Share stale")
+	if _, err := st.CreateStatementShare(ctx, "stale-membership-statement", stale, yearID, future, "it"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM billing_year_neighbors WHERE billing_year_id=$1 AND neighbor_id=$2`, yearID, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, ok, err := st.ResolveStatementShare(ctx, "stale-membership-statement"); err != nil || ok {
+		t.Fatalf("link without membership resolved: ok=%v err=%v", ok, err)
 	}
 }

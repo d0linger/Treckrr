@@ -119,7 +119,7 @@ func (s *Server) handleAccountPasswordSubmit(w http.ResponseWriter, r *http.Requ
 	if c, err := s.cookie(r, sessionCookie); err == nil {
 		currentToken = c.Value
 	}
-	token, err := s.store.ChangePassword(r.Context(), store.PasswordChange{
+	changed, err := s.store.ChangePassword(r.Context(), store.PasswordChange{
 		UserID: user.ID, CurrentPassword: current, NewPassword: next, CurrentToken: currentToken,
 		TTL: sessionTTL, AbsoluteTTL: sessionAbsoluteTTL, UserAgent: r.UserAgent(), IP: s.clientIP(r),
 	})
@@ -133,10 +133,14 @@ func (s *Server) handleAccountPasswordSubmit(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.sensitiveReset(r, user.ID)
-	s.setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: token, MaxAge: int(sessionTTL.Seconds())})
+	s.setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: changed.Token, MaxAge: int(sessionTTL.Seconds())})
 	s.clearPending2FA(w, r)
 	s.notifySecurity(r, user, securityEvent{Key: "password", Title: "Passwort geändert", Mail: true})
-	s.setFlash(w, r, "success", "Passwort geändert. Andere Sitzungen wurden beendet.")
+	msg := "Passwort geändert. Andere Sitzungen wurden beendet."
+	if changed.FeedRevoked {
+		msg += " Das Kalender-Abo wurde widerrufen und kann im Profil neu eingerichtet werden."
+	}
+	s.setFlash(w, r, "success", msg)
 	redirect(w, r, "/profile")
 }
 

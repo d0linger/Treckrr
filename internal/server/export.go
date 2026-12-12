@@ -58,7 +58,7 @@ func (s *Server) handleExportYear(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.writeExport(w, r, fmt.Sprintf("treckrr_%d", year.Year), entriesTable(fmt.Sprintf("Buchungen %d", year.Year), entries, names))
+	s.writeAuditedExport(w, r, fmt.Sprintf("treckrr_%d", year.Year), entriesTable(fmt.Sprintf("Buchungen %d", year.Year), entries, names))
 }
 
 // handleExportNeighbor exports one neighbor's entries within a billing year.
@@ -83,7 +83,7 @@ func (s *Server) handleExportNeighbor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names := map[int64]string{neighbor.ID: neighbor.Name}
-	s.writeExport(w, r, fmt.Sprintf("treckrr_%s_%d", sanitizeFilename(neighbor.Name), year.Year),
+	s.writeAuditedExport(w, r, fmt.Sprintf("treckrr_%s_%d", sanitizeFilename(neighbor.Name), year.Year),
 		entriesTable(fmt.Sprintf("Buchungen %d", year.Year), entries, names))
 }
 
