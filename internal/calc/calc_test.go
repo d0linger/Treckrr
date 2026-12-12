@@ -36,6 +36,22 @@ func TestDaysBetween(t *testing.T) {
 		{"across the whole DST switch", d(2026, 3, 27), d(2026, 3, 30), 3},
 		{"DST fall-back day (25h)", d(2026, 10, 24), d(2026, 10, 25), 1},
 	}
+	// A DATE column scans as UTC midnight; the clock reads local time. The
+	// dates count, whatever the offset between the two zones.
+	due := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	kiritimati, samoa := time.FixedZone("UTC+14", 14*3600), time.FixedZone("UTC-11", -11*3600)
+	vienna1am := time.Date(2026, 6, 1, 0, 30, 0, 0, vienna) // still May 31 in UTC
+	cases = append(cases, []struct {
+		name     string
+		from, to time.Time
+		want     int
+	}{
+		{"UTC date to local clock just after midnight", due, vienna1am, 0},
+		{"UTC date to local clock the evening before", due, vienna1am.Add(-time.Hour), -1},
+		{"UTC date to a clock 14h ahead, same date", due, time.Date(2026, 6, 1, 0, 30, 0, 0, kiritimati), 0},
+		{"UTC date to a clock 11h behind, same date", due, time.Date(2026, 6, 1, 23, 30, 0, 0, samoa), 0},
+		{"UTC date to a clock 14h ahead, next date", due, time.Date(2026, 6, 2, 0, 30, 0, 0, kiritimati), 1},
+	}...)
 	for _, c := range cases {
 		if got := DaysBetween(c.from, c.to); got != c.want {
 			t.Errorf("%s: DaysBetween = %d, want %d", c.name, got, c.want)
