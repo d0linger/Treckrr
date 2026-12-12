@@ -39,17 +39,24 @@ func (s *Store) DunningRows(ctx context.Context, yearID int64, termDays int, asO
 	if err != nil {
 		return nil, err
 	}
+	return overdueRows(all, asOf), tx.Commit()
+}
+
+// overdueRows keeps the rows with money still open whose due date is today or
+// earlier, by calendar day: the due date is a DATE and scans as UTC midnight,
+// while asOf is the local clock, so comparing the two instants would hide an
+// invoice that falls due today for as long as local time runs ahead of UTC.
+func overdueRows(all []DunningRow, asOf time.Time) []DunningRow {
 	var out []DunningRow
 	for _, row := range all {
-		if !row.Open.IsPositive() || !asOf.After(row.DueOn) {
+		days := calc.DaysBetween(row.DueOn, asOf)
+		if !row.Open.IsPositive() || days < 0 {
 			continue
 		}
-		if days := calc.DaysBetween(row.DueOn, asOf); days > 0 {
-			row.DaysOverdue = days
-		}
+		row.DaysOverdue = days
 		out = append(out, row)
 	}
-	return out, tx.Commit()
+	return out
 }
 
 // invoiceOpenRows shares the same snapshot and allocation inputs with the

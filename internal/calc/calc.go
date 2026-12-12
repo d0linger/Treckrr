@@ -10,7 +10,6 @@
 package calc
 
 import (
-	"math"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -20,15 +19,17 @@ import (
 )
 
 // DaysBetween returns the whole-day difference from `from` to `to`, counted by
-// calendar day in `from`'s location (both collapsed to local midnight): positive
-// when `to` is later, negative when earlier, 0 for the same day. It rounds rather
-// than truncating so a day that spans a DST transition (23h or 25h between two
-// local midnights) still counts as one day. Used for invoice due-date countdowns
-// and dunning overdue counts so both agree.
+// calendar day, each date read in its own location: positive when `to` is
+// later, negative when earlier, 0 for the same day. A DATE column scans as UTC
+// midnight while the clock reads local time, so the two are compared as dates,
+// never as instants; that also makes a DST day (23h or 25h) count as one.
+// Used for invoice due-date countdowns, aging and dunning so all agree.
 func DaysBetween(from, to time.Time) int {
-	startFrom := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, from.Location())
-	startTo := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, to.Location())
-	return int(math.Round(startTo.Sub(startFrom).Hours() / 24))
+	y1, m1, d1 := from.Date()
+	y2, m2, d2 := to.Date()
+	startFrom := time.Date(y1, m1, d1, 0, 0, 0, 0, time.UTC)
+	startTo := time.Date(y2, m2, d2, 0, 0, 0, 0, time.UTC)
+	return int(startTo.Sub(startFrom) / (24 * time.Hour))
 }
 
 // TractorRate returns the hourly rate for a tractor at a given load level.
