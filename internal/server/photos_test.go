@@ -145,10 +145,19 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 	}
 	// Scan data with a stuffed 0xff and a restart marker, then an Adobe
 	// marker (transform 0: RGB, 1: YCbCr) that DecodeConfig never reaches.
+	adobe := func(transform byte) []byte {
+		return []byte{0xff, 0xee, 0x00, 0x0e, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, transform}
+	}
 	adobeAfterScan := func(transform byte) []byte {
-		out := []byte{0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56}
-		out = append(out, 0xff, 0xee, 0x00, 0x0e, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, transform)
+		out := append([]byte{0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56}, adobe(transform)...)
 		return append(out, eoi...)
+	}
+	// An Adobe RGB marker ahead of the frame, which DecodeConfig reads, then
+	// an Adobe YCbCr marker after the first scan, which decides the decode.
+	rgbThenYCbCr := jpgParts(false, 0xc2, 6300, 6300, "\x01\x02\x03", adobeAfterScan(1), 0x22, 0x11, 0x11)
+	rgbThenYCbCr = append(append(append([]byte{}, rgbThenYCbCr[:8]...), adobe(0)...), rgbThenYCbCr[8:]...)
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(rgbThenYCbCr)); err != nil || cfg.ColorModel != color.RGBAModel {
+		t.Fatalf("Adobe RGB ahead of the frame decodes as %v (%v), not RGB — the case below would prove nothing", cfg.ColorModel, err)
 	}
 	budget := func(name string, raw []byte) int64 {
 		t.Helper()
@@ -190,8 +199,10 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 			jpgParts(false, 0xc2, 6300, 6300, "\x01\x02\x03", adobeAfterScan(0), 0x22, 0x11, 0x11), 0},
 		"progressive 4:2:0 JPEG, Adobe YCbCr after the first scan": {
 			jpgParts(false, 0xc2, 6300, 6300, "\x01\x02\x03", adobeAfterScan(1), 0x22, 0x11, 0x11), 2},
-		"baseline 4:2:0 JPEG cut short":      {jpgParts(false, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 2},
-		"baseline 4:2:0 JFIF JPEG cut short": {jpgParts(true, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 1},
+		"progressive 4:2:0 JPEG, Adobe RGB before the frame, YCbCr after the first scan": {rgbThenYCbCr, 2},
+		"baseline 4:2:0 JPEG cut short": {jpgParts(false, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 2},
+		// The unread tail could still hold an APP0 that clears JFIF.
+		"baseline 4:2:0 JFIF JPEG cut short": {jpgParts(true, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 2},
 	} {
 		need := budget(name, tc.raw)
 		got := photoSlotsFor(need)
@@ -201,8 +212,14 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		if got != tc.slots {
 			t.Errorf("%s: %d bytes take %d slots, want %d", name, need, got, tc.slots)
 		}
-		if _, err := photoBudget(tc.raw); (err == nil) != (tc.slots > 0) {
-			t.Errorf("%s: photoBudget = %v", name, err)
+		// A refusal must name the decode budget: every case is within the
+		// pixel and side limits, whose messages would mislead here.
+		var want error
+		if tc.slots == 0 {
+			want = errPhotoTooDeep
+		}
+		if _, err := photoBudget(tc.raw); !errors.Is(err, want) {
+			t.Errorf("%s: photoBudget = %v, want %v", name, err, want)
 		}
 	}
 
@@ -219,9 +236,16 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		t.Error("a frame header cut short was read")
 	}
 	// The re-encode cannot write a side of 65,536 px; such a file is refused
-	// before it takes a slot. The widest admitted one counts both scanlines.
-	if _, err := photoBudget(pngSized(nil, 65536, 1, 8, 6, 0)); !errors.Is(err, errPhotoTooLarge) {
-		t.Errorf("65,536 px wide PNG: photoBudget = %v, want errPhotoTooLarge", err)
+	// before it takes a slot, by the side limit unless it is also over the
+	// pixel cap. The widest admitted one counts both scanlines.
+	if _, err := photoBudget(pngSized(nil, 65536, 1, 8, 6, 0)); !errors.Is(err, errPhotoTooWide) {
+		t.Errorf("65,536 px wide PNG: photoBudget = %v, want errPhotoTooWide", err)
+	}
+	if _, err := photoBudget(pngSized(nil, 1, 65536, 8, 6, 0)); !errors.Is(err, errPhotoTooWide) {
+		t.Errorf("65,536 px high PNG: photoBudget = %v, want errPhotoTooWide", err)
+	}
+	if _, err := photoBudget(pngSized(nil, 65536, 1000, 8, 6, 0)); !errors.Is(err, errPhotoTooLarge) {
+		t.Errorf("65,536 x 1,000 PNG: photoBudget = %v, want errPhotoTooLarge", err)
 	}
 	if got, want := budget("65,535 px wide RGBA PNG", pngSized(nil, 65535, 1, 8, 6, 0)), int64(65535*4+2*(1+65535*4)); got != want {
 		t.Errorf("65,535 px wide RGBA PNG counted as %d bytes, want %d (image + two scanlines)", got, want)

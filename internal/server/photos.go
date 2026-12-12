@@ -142,9 +142,10 @@ func photoBudget(raw []byte) (int64, error) {
 		return 0, errPhotoTooLarge
 	}
 	// The re-encode cannot write a side of 65,536 px or more; refuse such a
-	// file before it takes a decode slot rather than after decoding it.
+	// file before it takes a decode slot rather than after decoding it, and say
+	// which limit it hit: it can be far below the pixel cap.
 	if cfg.Width > maxJPEGSide || cfg.Height > maxJPEGSide {
-		return 0, errPhotoTooLarge
+		return 0, errPhotoTooWide
 	}
 	// The pixel cap alone does not bound memory: a 16-bit PNG decodes to 8 bytes
 	// per pixel and a progressive JPEG keeps every coefficient block besides its
@@ -157,6 +158,8 @@ func photoBudget(raw []byte) (int64, error) {
 }
 
 var errPhotoTooLarge = &photoError{"Bild zu groß (max. 40 Megapixel). Bitte kleiner aufnehmen."}
+
+var errPhotoTooWide = &photoError{"Bild zu breit oder zu hoch (max. 65.535 Pixel pro Seite). Bitte kleiner aufnehmen."}
 
 var errPhotoTooDeep = &photoError{"Bild zu groß für die Verarbeitung. Bitte als JPEG oder kleiner speichern."}
 
@@ -304,7 +307,9 @@ func jpegPeakBytes(raw []byte, cfg image.Config) int64 {
 	if f.progressive {
 		n += coeffs
 	}
-	if len(f.comps) == 4 || f.convertsToRGB() || cfg.ColorModel == color.RGBAModel {
+	// Not cfg.ColorModel: DecodeConfig stops at the first scan, the full decode
+	// converts by the markers it has seen at the end of the image.
+	if len(f.comps) == 4 || f.convertsToRGB() {
 		n += 4 * pixels
 	}
 	return n
@@ -332,14 +337,18 @@ type jpegInfo struct {
 
 // convertsToRGB mirrors the decoder's choice, which it makes after the last
 // scan: DecodeConfig stops at the first scan and can miss an Adobe marker
-// placed between scans. A tail the walk could not read counts as converting
-// unless a JFIF marker already rules it out.
+// placed between scans. A tail the walk could not read counts as converting.
 func (f jpegInfo) convertsToRGB() bool {
-	if len(f.comps) != 3 || f.jfif {
+	if len(f.comps) != 3 {
 		return false
 	}
+	// An unread tail can still hold an APP0 that clears JFIF or an Adobe
+	// marker that selects RGB, so a walk that stopped early counts as RGB.
 	if !f.complete {
 		return true
+	}
+	if f.jfif {
+		return false
 	}
 	return (f.adobe && f.adobeRGB) || (f.comps[0].id == 'R' && f.comps[1].id == 'G' && f.comps[2].id == 'B')
 }
