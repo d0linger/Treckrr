@@ -88,11 +88,12 @@ func TestProcessPhotoOversizedRejected(t *testing.T) {
 // TestProcessPhotoDecodedBytesBudget pins the decoder-peak estimate that sizes
 // a decode's share of the slots. It counts what the standard decoders hold at
 // once, not just the image they return: a 16-bit PNG decodes to 8 bytes per
-// pixel, grayscale with a tRNS chunk widens to the same, an interlaced file
-// keeps a half-height pass, a very wide one two full scanlines, a progressive
-// JPEG every coefficient block and a CMYK JPEG its planes next to the
-// converted image. A decode needing more than one slot takes both and runs
-// alone; one needing more than all of them is refused.
+// pixel, grayscale with a tRNS chunk widens to the same, every PNG keeps two
+// scanlines and an interlaced one a half-height pass, a progressive JPEG
+// keeps every coefficient block, and a CMYK or RGB JPEG its planes next to
+// the converted image, even when the marker that selects RGB comes after the
+// first scan, where DecodeConfig stops. A decode needing more than one slot
+// takes both and runs alone; one needing more than all of them is refused.
 func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 	chunk := func(kind string, data ...byte) []byte {
 		body := append([]byte(kind), data...)
@@ -115,10 +116,10 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 	png := func(depth, colorType, interlace byte, extra ...[]byte) []byte {
 		return pngSized(nil, 6300, 6300, depth, colorType, interlace, extra...)
 	}
-	// jpg builds SOI + a start-of-frame header with the given sampling factors
-	// (one hv byte per component) + a scan marker, which is all DecodeConfig
-	// reads.
-	jpg := func(sof byte, width, height uint16, ids string, hv ...byte) []byte {
+	// jpgParts builds SOI + APP0 (JFIF or not) + a start-of-frame header with
+	// the given sampling factors (one hv byte per component) + a scan header,
+	// which is all DecodeConfig reads, then the scan data and markers in tail.
+	jpgParts := func(jfif bool, sof byte, width, height uint16, ids string, tail []byte, hv ...byte) []byte {
 		seg := []byte{8}
 		seg = binary.BigEndian.AppendUint16(seg, height)
 		seg = binary.BigEndian.AppendUint16(seg, width)
@@ -126,11 +127,28 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		for i, f := range hv {
 			seg = append(seg, ids[i], f, 0)
 		}
-		out := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 'x', 'x', 0xff, sof}
+		app0 := []byte{0xff, 0xe0, 0x00, 0x04, 'x', 'x'}
+		if jfif {
+			app0 = []byte{0xff, 0xe0, 0x00, 0x07, 'J', 'F', 'I', 'F', 0x00}
+		}
+		out := append([]byte{0xff, 0xd8}, app0...)
+		out = append(out, 0xff, sof)
 		out = binary.BigEndian.AppendUint16(out, uint16(len(seg)+2))
 		// Without a JFIF marker DecodeConfig reads on to the scan header to
 		// learn the color transform.
-		return append(append(out, seg...), 0xff, 0xda, 0x00, 0x02)
+		out = append(append(out, seg...), 0xff, 0xda, 0x00, 0x02)
+		return append(out, tail...)
+	}
+	eoi := []byte{0xff, 0xd9}
+	jpg := func(sof byte, width, height uint16, ids string, hv ...byte) []byte {
+		return jpgParts(false, sof, width, height, ids, eoi, hv...)
+	}
+	// Scan data with a stuffed 0xff and a restart marker, then an Adobe
+	// marker (transform 0: RGB, 1: YCbCr) that DecodeConfig never reaches.
+	adobeAfterScan := func(transform byte) []byte {
+		out := []byte{0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56}
+		out = append(out, 0xff, 0xee, 0x00, 0x0e, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, transform)
+		return append(out, eoi...)
 	}
 	budget := func(name string, raw []byte) int64 {
 		t.Helper()
@@ -145,15 +163,14 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		raw   []byte
 		slots int64 // 0: refused
 	}{
-		"8-bit RGBA PNG":                {png(8, 6, 0), 1},
-		"16-bit gray PNG":               {png(16, 0, 0), 1},
-		"8-bit gray PNG with tRNS":      {png(8, 0, 0, chunk("tRNS", 0x00, 0x00)), 1},
-		"tRNS after the image data":     {append(png(16, 0, 0), chunk("tRNS", 0x00, 0x00)...), 1},
-		"16-bit RGBA PNG":               {png(16, 6, 0), 2},
-		"16-bit gray PNG with tRNS":     {png(16, 0, 0, chunk("tRNS", 0x00, 0x00)), 2},
-		"8-bit RGBA PNG interlaced":     {png(8, 6, 1), 2},
-		"16-bit RGBA PNG interlaced":    {png(16, 6, 1), 0},
-		"20,000,000 × 1 RGBA PNG strip": {pngSized(nil, 20_000_000, 1, 8, 6, 0), 2},
+		"8-bit RGBA PNG":             {png(8, 6, 0), 1},
+		"16-bit gray PNG":            {png(16, 0, 0), 1},
+		"8-bit gray PNG with tRNS":   {png(8, 0, 0, chunk("tRNS", 0x00, 0x00)), 1},
+		"tRNS after the image data":  {append(png(16, 0, 0), chunk("tRNS", 0x00, 0x00)...), 1},
+		"16-bit RGBA PNG":            {png(16, 6, 0), 2},
+		"16-bit gray PNG with tRNS":  {png(16, 0, 0, chunk("tRNS", 0x00, 0x00)), 2},
+		"8-bit RGBA PNG interlaced":  {png(8, 6, 1), 2},
+		"16-bit RGBA PNG interlaced": {png(16, 6, 1), 0},
 		// The decoder skips unknown chunks ahead of IHDR; one sized so that a
 		// fixed-offset reader sees a non-interlaced header and an early "IDAT"
 		// must not hide the real tRNS chunk.
@@ -169,6 +186,12 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 		"baseline CMYK JPEG":            {jpg(0xc0, 6300, 6300, "\x01\x02\x03\x04", 0x11, 0x11, 0x11, 0x11), 2},
 		"baseline RGB JPEG":             {jpg(0xc0, 6300, 6300, "RGB", 0x11, 0x11, 0x11), 2},
 		"progressive CMYK JPEG":         {jpg(0xc2, 6300, 6300, "\x01\x02\x03\x04", 0x11, 0x11, 0x11, 0x11), 0},
+		"progressive 4:2:0 JPEG, Adobe RGB after the first scan": {
+			jpgParts(false, 0xc2, 6300, 6300, "\x01\x02\x03", adobeAfterScan(0), 0x22, 0x11, 0x11), 0},
+		"progressive 4:2:0 JPEG, Adobe YCbCr after the first scan": {
+			jpgParts(false, 0xc2, 6300, 6300, "\x01\x02\x03", adobeAfterScan(1), 0x22, 0x11, 0x11), 2},
+		"baseline 4:2:0 JPEG cut short":      {jpgParts(false, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 2},
+		"baseline 4:2:0 JFIF JPEG cut short": {jpgParts(true, 0xc0, 6300, 6300, "\x01\x02\x03", nil, 0x22, 0x11, 0x11), 1},
 	} {
 		need := budget(name, tc.raw)
 		got := photoSlotsFor(need)
@@ -192,8 +215,16 @@ func TestProcessPhotoDecodedBytesBudget(t *testing.T) {
 	if got := pngLayout(png(8, 6, 0)[:40]); got != pngWorstCase {
 		t.Errorf("a chunk list cut short counted as %+v, not the worst case", got)
 	}
-	if _, ok := jpegFrame(jpg(0xc0, 6300, 6300, "\x01", 0x11)[:12]); ok {
+	if _, ok := jpegHeaders(jpg(0xc0, 6300, 6300, "\x01", 0x11)[:12]); ok {
 		t.Error("a frame header cut short was read")
+	}
+	// The re-encode cannot write a side of 65,536 px; such a file is refused
+	// before it takes a slot. The widest admitted one counts both scanlines.
+	if _, err := photoBudget(pngSized(nil, 65536, 1, 8, 6, 0)); !errors.Is(err, errPhotoTooLarge) {
+		t.Errorf("65,536 px wide PNG: photoBudget = %v, want errPhotoTooLarge", err)
+	}
+	if got, want := budget("65,535 px wide RGBA PNG", pngSized(nil, 65535, 1, 8, 6, 0)), int64(65535*4+2*(1+65535*4)); got != want {
+		t.Errorf("65,535 px wide RGBA PNG counted as %d bytes, want %d (image + two scanlines)", got, want)
 	}
 	if got := decodedBytesPerPixel(color.ModelFunc(func(c color.Color) color.Color { return c })); got != 8 {
 		t.Errorf("unknown color model counted as %d bytes per pixel, want the worst case 8", got)

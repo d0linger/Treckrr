@@ -43,7 +43,7 @@ const (
 	// exceeds one slot takes both and runs alone.
 	maxConcurrentPhotoDecodes = 2
 	// photoSlotBytes is the decoder memory one slot stands for: a 40 MP RGBA
-	// image plus the scanline buffers of any image up to 131,072 px wide.
+	// image plus slack for scanline buffers and decoder bookkeeping.
 	photoSlotBytes = maxPhotoPixels*4 + 2<<20
 	// photoSlotWait is how long an upload waits for a free decode slot before
 	// giving up. Long enough to queue behind a slow decode, short enough that the
@@ -100,6 +100,9 @@ func (s *Server) decodePhoto(ctx context.Context, raw []byte) ([]byte, error) {
 	return processPhoto(raw)
 }
 
+// maxJPEGSide is the longest side image/jpeg can encode.
+const maxJPEGSide = 1<<16 - 1
+
 // photoSlotsFor is how many decode slots a decode of need bytes occupies.
 func photoSlotsFor(need int64) int64 {
 	return max(1, (need+photoSlotBytes-1)/photoSlotBytes)
@@ -136,6 +139,11 @@ func photoBudget(raw []byte) (int64, error) {
 	// Validate non-positive dimensions and use 64-bit math to prevent overflow.
 	pixels := int64(cfg.Width) * int64(cfg.Height)
 	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > maxPhotoPixels {
+		return 0, errPhotoTooLarge
+	}
+	// The re-encode cannot write a side of 65,536 px or more; refuse such a
+	// file before it takes a decode slot rather than after decoding it.
+	if cfg.Width > maxJPEGSide || cfg.Height > maxJPEGSide {
 		return 0, errPhotoTooLarge
 	}
 	// The pixel cap alone does not bound memory: a 16-bit PNG decodes to 8 bytes
@@ -262,12 +270,12 @@ func pngChannels(colorType byte) int64 {
 // component planes, padded to whole MCUs; for a progressive file, the
 // coefficient blocks of every component (64 int32s per 8×8 block), kept until
 // the last scan; and for a CMYK or RGB file, the 4-byte-per-pixel image it
-// converts into while the planes are still live. A frame header it cannot
-// read counts as the widest case: four full-resolution progressive
-// components converted to CMYK.
+// converts into while the planes are still live. Headers it cannot read count
+// as the widest case: four full-resolution progressive components converted
+// to CMYK.
 func jpegPeakBytes(raw []byte, cfg image.Config) int64 {
 	pixels := int64(cfg.Width) * int64(cfg.Height)
-	f, ok := jpegFrame(raw)
+	f, ok := jpegHeaders(raw)
 	if !ok {
 		return pixels * (4 + 4*4*4 + 4)
 	}
@@ -296,27 +304,54 @@ func jpegPeakBytes(raw []byte, cfg image.Config) int64 {
 	if f.progressive {
 		n += coeffs
 	}
-	if len(f.comps) == 4 || cfg.ColorModel == color.RGBAModel {
+	if len(f.comps) == 4 || f.convertsToRGB() || cfg.ColorModel == color.RGBAModel {
 		n += 4 * pixels
 	}
 	return n
 }
 
-// jpegFrameInfo is the start-of-frame header the decoder sizes its buffers by.
-type jpegFrameInfo struct {
+// jpegComponent is one component's identifier and sampling factors.
+type jpegComponent struct {
+	id   byte
+	h, v int
+}
+
+// jpegInfo is what the decoder sizes its buffers by: the start-of-frame
+// header, and the markers that decide whether a three-component file is
+// converted to RGB. complete reports that the walk reached the end of the
+// image; the color markers of an unread tail are unknown.
+type jpegInfo struct {
 	progressive   bool
 	width, height int
-	comps         []struct{ h, v int }
+	comps         []jpegComponent
+	jfif          bool
+	adobe         bool
+	adobeRGB      bool
+	complete      bool
+}
+
+// convertsToRGB mirrors the decoder's choice, which it makes after the last
+// scan: DecodeConfig stops at the first scan and can miss an Adobe marker
+// placed between scans. A tail the walk could not read counts as converting
+// unless a JFIF marker already rules it out.
+func (f jpegInfo) convertsToRGB() bool {
+	if len(f.comps) != 3 || f.jfif {
+		return false
+	}
+	if !f.complete {
+		return true
+	}
+	return (f.adobe && f.adobeRGB) || (f.comps[0].id == 'R' && f.comps[1].id == 'G' && f.comps[2].id == 'B')
 }
 
 // flex reports whether the decoder stores Cb and Cr at full resolution, as it
 // does for any subsampling other than the standard YCbCr ratios.
-func (f jpegFrameInfo) flex(maxH, maxV int) bool {
+func (f jpegInfo) flex(maxH, maxV int) bool {
 	if len(f.comps) < 3 {
 		return false
 	}
 	y, cb, cr := f.comps[0], f.comps[1], f.comps[2]
-	if cb != cr || y.h != maxH || y.v != maxV || maxH%cb.h != 0 || maxV%cb.v != 0 {
+	if cb.h != cr.h || cb.v != cr.v || y.h != maxH || y.v != maxV || maxH%cb.h != 0 || maxV%cb.v != 0 {
 		return true
 	}
 	switch (maxH/cb.h)<<4 | maxV/cb.v {
@@ -326,15 +361,18 @@ func (f jpegFrameInfo) flex(maxH, maxV int) bool {
 	return true
 }
 
-// jpegFrame finds the start-of-frame segment the decoder accepts (baseline,
-// extended or progressive) by walking the markers as the decoder does: fill
-// bytes, stray non-marker bytes and standalone markers are skipped, every
-// other segment by its length.
-func jpegFrame(raw []byte) (jpegFrameInfo, bool) {
-	var f jpegFrameInfo
+// jpegHeaders walks a JPEG's markers to the end of the image as the decoder
+// does: fill bytes, stray non-marker bytes and standalone markers are skipped,
+// every other segment by its length, and a scan's entropy-coded data up to the
+// next real marker. It reads the start-of-frame segment the decoder accepts
+// (baseline, extended or progressive) and the JFIF and Adobe markers; like
+// the decoder, a later APP0 or APP14 overrides an earlier one. ok is false if
+// no frame header was found.
+func jpegHeaders(raw []byte) (info jpegInfo, ok bool) {
 	if len(raw) < 2 || raw[0] != 0xff || raw[1] != 0xd8 {
-		return f, false
+		return info, false
 	}
+	frame := false
 	for off := 2; off+1 < len(raw); {
 		if raw[off] != 0xff {
 			off++
@@ -348,27 +386,44 @@ func jpegFrame(raw []byte) (jpegFrameInfo, bool) {
 		case marker == 0x00, marker >= 0xd0 && marker <= 0xd7:
 			off += 2
 			continue
-		case marker == 0xd9, marker == 0xda:
-			return f, false
+		case marker == 0xd9:
+			info.complete = true
+			return info, frame
 		}
 		if off+4 > len(raw) {
-			return f, false
+			break
 		}
 		size := int(binary.BigEndian.Uint16(raw[off+2:]))
 		if size < 2 || off+2+size > len(raw) {
-			return f, false
+			break
 		}
 		seg := raw[off+4 : off+2+size]
-		if marker >= 0xc0 && marker <= 0xc2 {
-			return parseJPEGFrame(seg, marker == 0xc2)
+		switch {
+		case marker >= 0xc0 && marker <= 0xc2 && !frame:
+			if info, ok = parseJPEGFrame(info, seg, marker == 0xc2); !ok {
+				return info, false
+			}
+			frame = true
+		case marker == 0xe0 && len(seg) >= 5:
+			info.jfif = string(seg[:5]) == "JFIF\x00"
+		case marker == 0xee && len(seg) >= 12 && string(seg[:5]) == "Adobe":
+			info.adobe, info.adobeRGB = true, seg[11] == 0
 		}
 		off += 2 + size
+		if marker == 0xda {
+			// Entropy-coded data: a 0xff is a marker only when followed by
+			// something other than a stuffed zero, a restart marker or fill.
+			for off+1 < len(raw) && (raw[off] != 0xff || raw[off+1] == 0x00 || raw[off+1] == 0xff ||
+				(raw[off+1] >= 0xd0 && raw[off+1] <= 0xd7)) {
+				off++
+			}
+		}
 	}
-	return f, false
+	return info, frame
 }
 
-func parseJPEGFrame(seg []byte, progressive bool) (jpegFrameInfo, bool) {
-	f := jpegFrameInfo{progressive: progressive}
+func parseJPEGFrame(f jpegInfo, seg []byte, progressive bool) (jpegInfo, bool) {
+	f.progressive = progressive
 	if len(seg) < 6 {
 		return f, false
 	}
@@ -387,7 +442,7 @@ func parseJPEGFrame(seg []byte, progressive bool) (jpegFrameInfo, bool) {
 		if h < 1 || h > 4 || v < 1 || v > 4 {
 			return f, false
 		}
-		f.comps = append(f.comps, struct{ h, v int }{h, v})
+		f.comps = append(f.comps, jpegComponent{id: seg[6+3*i], h: h, v: v})
 	}
 	return f, true
 }
