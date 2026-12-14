@@ -6,8 +6,8 @@ set -euo pipefail
 #
 # Dependabot does not see this pin. Move version and checksum together, taking
 # the checksum from that release's trivy_<version>_checksums.txt.
-version=0.76.2
-sha256=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+version=0.77.0
+sha256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 
 dir="$RUNNER_TEMP/trivy-$version"
 mkdir -p "$dir"

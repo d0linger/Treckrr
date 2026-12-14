@@ -128,5 +128,5 @@ jobs:
           # compatible toolchain patched; build/test/shipping use GO_VERSION.
           GOTOOLCHAIN: go1.26.11
         with:
-          version: v2.15.0
+          version: v2.16.0
           args: --build-tags=integration
