@@ -17,9 +17,9 @@ require (
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/shopspring/decimal v1.6.0
-	github.com/signintech/gopdf v0.38.7
+	github.com/signintech/gopdf v0.39.0
 	golang.org/x/crypto v0.61.0
-	golang.org/x/image v0.48.0
+	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
 	rsc.io/qr v0.2.0
