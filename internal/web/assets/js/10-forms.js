@@ -18,6 +18,42 @@
 		});
 	});
 
+	// Payment preview: the open amount of the year account before and after the
+	// entered payment. Reads the amount only and registers no submit handler.
+	document.querySelectorAll("[data-payment-form]").forEach(function (form) {
+		var field = form.querySelector("[data-payment-amount]"), box = form.querySelector("[data-payment-preview]");
+		var before = Math.round(Number(form.getAttribute("data-payment-balance")) * 100);
+		if (!field || !box || !isFinite(before)) return;
+		var money = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+		function state(cents) {
+			if (cents === 0) return "ausgeglichen";
+			return (cents > 0 ? "offen " : "Guthaben ") + money.format(Math.abs(cents) / 100);
+		}
+		function line(label, text, extra) {
+			var row = document.createElement("div"); row.className = "booking-preview__balance" + (extra || "");
+			var a = document.createElement("span"); a.textContent = label;
+			var b = document.createElement("span"); b.textContent = text;
+			row.append(a, b); return row;
+		}
+		function update() {
+			var amount = Math.round(Number(field.value) * 100);
+			box.replaceChildren();
+			if (!field.value || !isFinite(amount) || amount <= 0) { box.hidden = true; return; }
+			var after = before - amount;
+			box.append(line("Konto bisher", state(before)), line("Konto danach", state(after), " booking-preview__balance--after"));
+			if (after < 0 && before > 0) {
+				var note = document.createElement("p"); note.className = "muted small";
+				note.textContent = "Die Zahlung übersteigt den offenen Betrag um " + money.format(-after / 100) + ".";
+				box.appendChild(note);
+			}
+			box.hidden = false;
+		}
+		field.addEventListener("input", update);
+		// The invoice select fills the amount without an input event.
+		form.addEventListener("change", update);
+		update();
+	});
+
 	// Row filtering (Ausbaukarte 76). Text search, an "only open" checkbox and a
 	// category select all hide rows of the SAME list, so they share one
 	// visibility pass keyed by the target selector — otherwise the last control
@@ -807,4 +843,55 @@
 			for (var i = 0; i < buttons.length; i++) if (buttons[i].tabIndex === 0) { buttons[i].focus(); break; }
 		});
 		sync();
+	});
+
+	// List order (dashboard neighbours): a select reorders the rows of one list
+	// by a data-sort-* value. Favourites stay on top, as favorites.js puts them
+	// there; "Standard" is the order the server rendered.
+	document.querySelectorAll("[data-list-sort]").forEach(function (select) {
+		var rows = Array.prototype.slice.call(document.querySelectorAll(select.getAttribute("data-list-sort")));
+		if (!rows.length) return;
+		var list = rows[0].parentNode, text = new Intl.Collator("de");
+		function favourite(row) { return row.querySelector("[data-favorite-toggle].is-favorite") ? 0 : 1; }
+		function apply() {
+			var key = select.value;
+			rows.slice().sort(function (a, b) {
+				var top = favourite(a) - favourite(b);
+				if (top) return top;
+				if (key === "name") return text.compare(a.getAttribute("data-sort-name") || "", b.getAttribute("data-sort-name") || "");
+				if (key) {
+					var diff = Number(b.getAttribute("data-sort-" + key)) - Number(a.getAttribute("data-sort-" + key));
+					if (diff) return diff;
+				}
+				return rows.indexOf(a) - rows.indexOf(b);
+			}).forEach(function (row) { list.appendChild(row); });
+		}
+		select.addEventListener("change", apply);
+	});
+
+	// List state: search text, filter and order of a list survive leaving the
+	// page and coming back within the same browser tab. Restored once all
+	// deferred scripts have run, so the favourites are already in place.
+	document.querySelectorAll("[data-list-state]").forEach(function (box) {
+		var key = "treckrr-list:" + box.getAttribute("data-list-state");
+		var fields = Array.prototype.slice.call(box.querySelectorAll("input[type=search], select"));
+		function save() {
+			try { sessionStorage.setItem(key, JSON.stringify(fields.map(function (f) { return f.value; }))); } catch (e) { /* storage unavailable */ }
+		}
+		function restore() {
+			var stored;
+			try { stored = JSON.parse(sessionStorage.getItem(key) || "null"); } catch (e) { stored = null; }
+			if (!Array.isArray(stored) || stored.length !== fields.length) return;
+			fields.forEach(function (field, i) {
+				if (typeof stored[i] !== "string" || field.value === stored[i]) return;
+				field.value = stored[i];
+				if (field.value !== stored[i]) return; // option no longer exists
+				field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+				field.dispatchEvent(new Event("seg:sync"));
+			});
+		}
+		box.addEventListener("input", save);
+		box.addEventListener("change", save);
+		// Deferred scripts run before DOMContentLoaded, favorites.js after this file.
+		if (document.readyState === "complete") restore(); else document.addEventListener("DOMContentLoaded", restore);
 	});

@@ -533,6 +533,14 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 }
 
 .tabbar__item span:last-child { white-space: nowrap; }
+/* Set-up pages: in the drawer on the bottom bar, in the rail on desktop. */
+.tabbar__item--desk { display: none; }
+/* "Mehr" opens the drawer: a button that looks like its neighbours. */
+button.tabbar__item { border: 0; background: none; margin: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
+/* "Buchen" is the one action in the bar: it carries the signal colour. */
+.tabbar__item--book { font-weight: 700; }
+.tabbar__item--book .tabbar__pill { background: var(--signal); color: var(--on-signal); }
+.tabbar__item--book:hover .tabbar__pill { background: var(--signal-press); }
 
 /* Fallback where backdrop-filter is unsupported: opaque bars keep text legible. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -1053,7 +1061,10 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* Hover (desktop) or the JS .is-open toggle (tap/keyboard) reveal the popover — NOT
    :focus-within, which would keep it open after a click-to-close because the button
    retains focus. Screen readers get the state from the button's aria-label anyway. */
-.bkdot:hover .bkdot__pop, .bkdot.is-open .bkdot__pop { display: flex; }
+.bkdot.is-open .bkdot__pop { display: flex; }
+/* Hover opens it only where hovering exists: on touch screens a tap leaves a
+   sticky hover that would keep the pop over the content below the header. */
+@media (hover: hover) { .bkdot:hover .bkdot__pop { display: flex; } }
 .bkdot__pop-title { font-weight: 700; font-size: .85rem; }
 .bkdot__pop-meta { font-size: .78rem; color: var(--muted); }
 .bkdot__pop-link { font-size: .78rem; margin-top: .2rem; font-weight: 600; }

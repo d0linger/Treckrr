@@ -28,6 +28,10 @@
 	.tabbar__item.is-active { background: var(--chassis-chip); border-left-color: var(--chassis-active); color: var(--chassis-on-chip); }
 	.tabbar__pill { width: auto; height: auto; }
 	.tabbar__item.is-active .tabbar__pill { background: none; box-shadow: none; }
+	.tabbar__item--book .tabbar__pill { width: 22px; height: 22px; border-radius: 6px; }
+	.tabbar__item--book .tabbar__icon { width: 16px; height: 16px; }
+	.tabbar__item--desk { display: flex; }
+	.tabbar__item--more, .drawer__item--setup { display: none; }
 	/* No bottom bar on desktop: dock FAB and toasts to the viewport bottom. */
 	.fab { bottom: 1.25rem; }
 	.toast { left: calc(212px + .8rem); bottom: 1rem; }
@@ -229,16 +233,18 @@
 	a.chip2, button.chip2, .mailfilters .chip2 { min-height: var(--tap); min-width: var(--tap); padding: .5rem .65rem; }
 }
 
-/* Every utility remains visible; long titles no longer compete for its row. */
+/* Phones: one header row. The menu button yields to "Mehr" in the tab bar and
+   a long title wraps onto a second line before it is cut. */
 @media (max-width: 600px) {
-	.appbar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .15rem .75rem; padding: calc(.35rem + env(safe-area-inset-top)) .65rem .35rem; }
+	.appbar { position: relative; flex-wrap: wrap; gap: 0 .35rem; padding: calc(.15rem + env(safe-area-inset-top)) .5rem .15rem; }
 	.appbar__brand { min-width: var(--tap); min-height: var(--tap); }
 	.appbar__brand > span { display: none; }
-	.appbar__title { overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; text-align: left; font-size: .95rem; margin: 0; }
-	.appbar__tools { position: relative; grid-column: 1 / -1; justify-content: space-between; width: 100%; }
-	.appbar__offline { grid-column: 1 / -1; min-height: var(--tap); justify-self: stretch; font-size: var(--fs-xs); white-space: normal; }
+	.appbar__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; text-align: left; font-size: .9rem; line-height: 1.2; margin: 0; }
+	.appbar__tools { gap: 0; }
+	.appbar__tools > [data-drawer-open] { display: none; }
+	.appbar__offline { flex: 1 0 100%; min-height: var(--tap); font-size: var(--fs-xs); white-space: normal; }
 	.appbar__tools .bkdot { position: static; }
-	.appbar__tools .bkdot__pop { left: 0; right: 0; top: calc(100% + .25rem); width: auto; max-width: 100%; }
+	.appbar__tools .bkdot__pop { left: .5rem; right: .5rem; top: calc(100% + .25rem); width: auto; max-width: none; }
 	.tabbar__item { font-size: var(--fs-xs); }
 	.account-workspace > .section-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; overflow: visible; }
 	.account-workspace > .section-tabs > .section-tabs__item { display: grid; place-items: center; font-family: var(--font-body); font-size: var(--fs-sm); padding: .7rem .2rem; text-align: center; white-space: normal; overflow-wrap: anywhere; }

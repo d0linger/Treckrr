@@ -79,7 +79,7 @@ test("mobile core workflows retain readable surfaces and reachable dialogs", asy
   await testInfo.attach("synthetic-navigation-timings", {
     body: JSON.stringify({ diagnosticOnly: true, fixture: "e2e/seed.sql", timings }, null, 2), contentType: "application/json",
   });
-  await page.getByRole("button", { name: "Menü", exact: true }).click();
+  await page.getByRole("button", { name: "Mehr", exact: true }).click();
   await expectOpaque(page.locator("#drawer"));
   await expectFits(page);
   await page.keyboard.press("Escape");
@@ -158,25 +158,34 @@ test("narrow mobile booking keeps all utilities, tabs and account details reacha
     node.textContent = "Jahresabrechnung – Landwirtschaftlicher Nachbarschaftsbetrieb";
   });
   await page.evaluate(() => document.fonts.ready);
-  const utilities = page.locator(".appbar__tools .appbar__icon");
-  await expect(utilities).toHaveCount(5);
+  // One header row on phones: the menu button yields to "Mehr" in the tab bar,
+  // and a long title takes at most two lines beside the remaining utilities.
+  const utilities = page.locator(".appbar__tools .appbar__icon:visible");
+  await expect(utilities).toHaveCount(4);
+  await expect(page.locator(".appbar [data-drawer-open]")).toBeHidden();
   for (const utility of await utilities.all()) {
     await expectTouchTarget(utility);
     await expect(utility).toBeInViewport({ ratio: 1 });
   }
+  const more = page.locator(".tabbar [data-drawer-open]");
+  await expectTouchTarget(more);
+  await expect(more).toBeInViewport({ ratio: 1 });
   const headerGeometry = await page.locator(".appbar").evaluate(header => {
     const title = header.querySelector<HTMLElement>(".appbar__title")!;
     const tools = header.querySelector<HTMLElement>(".appbar__tools")!;
-    const controls = [...tools.querySelectorAll(".appbar__icon")].map(node => node.getBoundingClientRect());
+    const controls = [...tools.querySelectorAll<HTMLElement>(".appbar__icon")]
+      .filter(node => node.getClientRects().length > 0).map(node => node.getBoundingClientRect());
+    const titleBox = title.getBoundingClientRect(), toolsBox = tools.getBoundingClientRect();
     return {
-      titleClipped: title.scrollWidth > title.clientWidth + 1 || title.scrollHeight > title.clientHeight + 1,
-      separateRows: title.getBoundingClientRect().bottom <= tools.getBoundingClientRect().top + 1,
+      titleLines: Math.round(titleBox.height / parseFloat(getComputedStyle(title).lineHeight)),
+      oneRow: titleBox.top < toolsBox.bottom && titleBox.bottom > toolsBox.top && titleBox.right <= toolsBox.left + 1,
+      compact: header.getBoundingClientRect().height <= 64,
       overlappingControls: controls.some((a, i) => controls.slice(i + 1).some(b =>
         Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
         Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)),
     };
   });
-  expect(headerGeometry).toEqual({ titleClipped: false, separateRows: true, overlappingControls: false });
+  expect(headerGeometry).toEqual({ titleLines: 2, oneRow: true, compact: true, overlappingControls: false });
   await expectFits(page);
 
   const backup = page.locator("[data-bk-toggle]");
@@ -190,6 +199,10 @@ test("narrow mobile booking keeps all utilities, tabs and account details reacha
   await expectFits(page);
   await page.keyboard.press("Escape");
   await expect(backup).toHaveAttribute("aria-expanded", "false");
+  // Where the engine emulates a hovering pointer, the pop stays while the
+  // pointer rests on its button; the account band now sits right below it.
+  await page.mouse.move(160, 600);
+  await expect(page.locator("#bkPop")).toBeHidden();
 
   const tabs = page.locator(".account-workspace > .section-tabs");
   await expect(tabs.getByRole("link")).toHaveCount(4);

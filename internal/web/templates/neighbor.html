@@ -1,6 +1,6 @@
 {{define "content"}}
 <section class="stack" data-base-id="{{.Base.ID}}">
-	<div class="account-backlinks">
+	<div class="account-backlinks{{if eq .Section "booking"}} account-backlinks--booking{{end}}">
 	<a class="backlink" href="/?year={{.Year.ID}}">‹ Nachbarn {{.Year.Year}}</a>
 	<a class="backlink" href="/years/{{.Year.ID}}/abschluss">Jahresabschluss prüfen</a>
 	</div>
@@ -13,7 +13,7 @@
 		</div>
 		{{if eq .Section "booking"}}
 		<details class="summary-card__details">
-			<summary>Kontodetails und Exporte</summary>
+			<summary><span>Kontodetails und Exporte</span></summary>
 			{{template "neighbor-summary-breakdown" .}}
 			{{template "neighbor-summary-meta" .}}
 		</details>
@@ -137,7 +137,7 @@
 	<div class="flash flash--info">Dieses Abrechnungsjahr ist <strong>abgeschlossen</strong> – neue Buchungen und Löschungen sind gesperrt.</div>
 	{{end}}
 	{{if and (eq .Section "booking") (not .Completed)}}
-	<h2 class="section-title" id="neue-buchung">Neue Buchung erfassen</h2>
+	<h2 class="section-title booking-title" id="neue-buchung">Neue Buchung erfassen</h2>
 	{{with .Prefilled}}<div class="flash flash--info"><strong>{{.Name}}</strong> wurde über den {{.KindLabel}}-QR vorausgewählt. Bitte Nachbar, Richtung, Datum und Stunden prüfen; gespeichert wird erst mit „Buchung speichern“.</div>{{end}}
 	{{with .PortalRequest}}<div class="flash flash--info" data-portal-request="{{.ID}}">Vorausgefüllt aus der {{if eq .Kind "usage"}}gemeldeten Nutzung{{else}}Anfrage{{end}} vom {{date .CreatedAt}}: <strong>{{.ItemLabel}}</strong>{{with .FieldLabel}} · {{.}}{{end}}. Bitte Datum, Stunden und Belastung prüfen; gebucht wird erst mit „Buchung speichern“, danach gilt die Anfrage als erledigt. <a class="link" href="/anfragen#anfrage-{{.ID}}">Zur Anfrage</a>{{with .Note}}<br><span class="small">Hinweis vom Nachbarn: {{.}}</span>{{end}}</div>{{end}}
 	{{if .HasInvoice}}<p class="flash flash--info">Neue Leistungen werden getrennt von bereits festgeschriebenen Rechnungen erfasst.</p>{{end}}
@@ -441,7 +441,7 @@
 
 	{{if .User.CanWrite}}<details class="card disclosure" id="zahlung-erfassen" open>
 		<summary>Zahlung verbuchen</summary>
-		<form method="post" action="/neighbors/{{.Neighbor.ID}}/payments" class="form">
+		<form method="post" action="/neighbors/{{.Neighbor.ID}}/payments" class="form" data-payment-form data-payment-balance="{{.Remaining.StringFixed 2}}">
 			<input type="hidden" name="year_id" value="{{.Year.ID}}">
 			<input type="hidden" name="neighbor_id" value="{{.Neighbor.ID}}">
 			<input type="hidden" name="origin" value="payments">
@@ -473,6 +473,7 @@
 				{{template "settlement-lines" (dict "Rows" .SettlementLines)}}
 				<p class="small">Rechnungsbetrag {{money .Invoice.Content.Gross}} · bereits angerechnet {{money .AppliedSettlement}} · offen {{money .Remaining}}.</p>
 			</details>{{end}}{{end}}
+			<div class="booking-preview payment-preview" data-payment-preview role="status" aria-live="polite" aria-atomic="true" hidden></div>
 			<div class="btnrow">
 				<button class="btn btn--primary btn--sm" type="submit">Zahlung erfassen</button>
 				{{if .Remaining.IsPositive}}<button class="btn btn--ghost btn--sm" type="submit" formaction="/years/mark-paid" formnovalidate>Gesamten Rest bezahlen</button>{{end}}
@@ -540,7 +541,6 @@
 	{{end}}
 	</div>
 
-	{{if and .User.CanWrite (not .Completed) (ne .Section "booking")}}<a class="fab" href="/neighbors/{{.Neighbor.ID}}?year={{.Year.ID}}&amp;view=booking" aria-label="Neue Buchung" title="Neue Buchung">{{template "ic-plus"}}</a>{{end}}
 </section>
 {{end}}
 

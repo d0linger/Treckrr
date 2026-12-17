@@ -101,7 +101,7 @@
 	<span class="due-anchor" id="offene-zahlungen"></span><span class="due-anchor" id="auszuzahlen"></span>
 	<h2 class="section-title" id="nachbarn">Nachbarn im Jahr {{.Year.Year}}</h2>
 	{{if .Summaries}}
-	<div class="listtools">
+	<div class="listtools" data-list-state="nachbarn-{{.Year.ID}}">
 		<input class="input" type="search" placeholder="Nachbar suchen …" data-search="[data-nb-item]" aria-label="Nachbar suchen"
 			data-search-empty="[data-nb-empty]" data-search-count="[data-nb-count]">
 		<p class="muted small"><span data-nb-count></span></p>
@@ -109,13 +109,16 @@
 		<label class="field"><span>Zahlungsstand</span><select class="select" data-filter="[data-nb-item]" data-seg>
 			<option value="">Alle</option><option value="open">Offen</option><option value="credit">Guthaben</option><option value="settled">Ausgeglichen</option>
 		</select></label>
+		<label class="field"><span>Sortierung</span><select class="select" data-list-sort="[data-nb-item]">
+			<option value="">Standard</option><option value="name">Name A–Z</option><option value="open">Offener Betrag</option><option value="cost">Leistungssaldo</option><option value="paid">Bezahlt</option>
+		</select></label>
 	</div>
 	{{end}}
 	<div class="ledger nb-ledger">
 	{{if .Summaries}}<div class="ledger__head nb-ledger__head" aria-hidden="true"><span>Nachbar</span><span class="num">Leistungssaldo</span><span class="num">Bezahlt</span><span>Zahlungsstand</span></div>{{end}}
 	<div class="list neighbor-account-grid" data-favorite-list="neighbors">
 		{{range .Summaries}}
-		<div class="list__row card neighbor-account-card" data-favorite-id="{{.Neighbor.ID}}" data-nb-item data-category="{{if .Credit}}credit{{else if .Remaining.IsPositive}}open{{else}}settled{{end}}"{{if .Credit}} data-due="credit"{{else if .Remaining.IsPositive}} data-open="1" data-due="open"{{end}}>
+		<div class="list__row card neighbor-account-card" data-favorite-id="{{.Neighbor.ID}}" data-nb-item data-sort-name="{{.Neighbor.Name}}" data-sort-open="{{.Remaining.StringFixed 2}}" data-sort-cost="{{.Cost.StringFixed 2}}" data-sort-paid="{{.PaidAmount.StringFixed 2}}" data-category="{{if .Credit}}credit{{else if .Remaining.IsPositive}}open{{else}}settled{{end}}"{{if .Credit}} data-due="credit"{{else if .Remaining.IsPositive}} data-open="1" data-due="open"{{end}}>
 			<a class="list__main list__main--link" href="/neighbors/{{.Neighbor.ID}}?year={{$.Year.ID}}">
 				<span class="list__title">{{.Neighbor.Name}}</span>
 				<span class="list__sub">{{.Entries}} Buchungen · {{num .Hours}} h</span>

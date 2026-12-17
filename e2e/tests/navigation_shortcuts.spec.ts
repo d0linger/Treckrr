@@ -33,9 +33,18 @@ test("global tools and reporting shortcuts stay direct on desktop and mobile", a
   await expect(drawer).toHaveAttribute("aria-hidden", "false");
   const drawerBackground = await drawer.evaluate((node) => getComputedStyle(node).backgroundColor);
   expect(drawerBackground).not.toBe("rgba(0, 0, 0, 0)");
-  for (const href of ["/", "/years", "/neighbors", "/bases"]) {
+  // Daily destinations stay in the tab bar only; the set-up pages live here.
+  for (const href of ["/", "/neighbors"]) {
     await expect(drawer.locator(`a[href="${href}"]`)).toHaveCount(0);
   }
+  await expect(drawer.locator('a[href^="/buchungen"]')).toHaveCount(0);
+  // Desktop: the rail shows the set-up pages, so the drawer copies are hidden.
+  for (const href of ["/years", "/bases"]) {
+    await expect(drawer.locator(`a[href="${href}"]`)).toBeHidden();
+    await expect(page.locator(`.tabbar a[href="${href}"]`)).toBeVisible();
+  }
+  await expect(page.locator(".tabbar [data-drawer-open]")).toBeHidden();
+  await expect(page.locator('.tabbar a[href^="/buchungen"]')).toHaveCount(1);
   await expect(drawer.getByRole("link", { name: "Mein Konto und Sicherheit" })).toBeVisible();
   await expect(drawer.getByRole("link", { name: /Hinweise/ })).toHaveCount(0);
   await expect(drawer.locator("[data-cmdk-open]")).toHaveCount(0);
@@ -70,6 +79,15 @@ test("global tools and reporting shortcuts stay direct on desktop and mobile", a
   await expect(notifications).toBeVisible();
   await expect(statistics).toBeVisible();
   await expect(comparison).toBeVisible();
+  // Phones: "Mehr" in the tab bar replaces the menu button and leads to the
+  // set-up pages in the drawer.
+  await expect(page.getByRole("button", { name: "Menü" })).toBeHidden();
+  await expect(page.locator('.tabbar a[href="/years"]')).toBeHidden();
+  await page.getByRole("button", { name: "Mehr", exact: true }).click();
+  await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  for (const href of ["/years", "/bases"]) await expect(drawer.locator(`a[href="${href}"]`)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveAttribute("aria-hidden", "true");
   const shortcutSizes = await page.locator(".yearquick:visible").evaluateAll((links) =>
     links.map((link) => ({
       width: link.getBoundingClientRect().width,

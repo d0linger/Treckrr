@@ -6,13 +6,13 @@
 		<h2 class="pagehead__t">Buchungen · {{.Year.Year}}</h2>
 	</div>
 
-	<form method="get" action="/buchungen" class="card form">
+	<form method="get" action="/buchungen" class="card form entries-filter">
 		<input type="hidden" name="year" value="{{.Year.ID}}">
 		{{with .Calendar}}<input type="hidden" name="view" value="kalender"><input type="hidden" name="month" value="{{.Month.Format "2006-01"}}">{{end}}
-		<div class="form__grid form__grid--two">
+		<div class="form__grid form__grid--two entries-filter__quick">
 			<label class="field"><span>Nachbar</span>
 				<select class="select" name="neighbor_id">
-					<option value="">alle</option>
+					<option value="">Alle Nachbarn</option>
 					{{$sel := index .Filter "neighbor_id"}}
 					{{range .Neighbors}}<option value="{{.ID}}" {{if eq $sel (printf "%d" .ID)}}selected{{end}}>{{.Name}}</option>{{end}}
 				</select></label>
@@ -61,7 +61,7 @@
 		</details>
 		<input type="hidden" name="sort" value="{{index .Filter "sort"}}">
 		<input type="hidden" name="dir" value="{{index .Filter "dir"}}">
-		<div class="btnrow">
+		<div class="btnrow entries-filter__actions">
 			<button class="btn btn--primary btn--sm" type="submit">Filtern</button>
 			<a class="btn btn--ghost btn--sm" href="/buchungen?year={{.Year.ID}}">Zurücksetzen</a>
 		</div>

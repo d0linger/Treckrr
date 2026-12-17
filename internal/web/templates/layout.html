@@ -145,7 +145,11 @@
 			<svg class="drawer__head-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
 		</a>
 		<nav class="drawer__nav">
-			<details class="drawer__group" {{if or (eq .Active "mahnwesen") (eq .Active "entries") (eq .Active "journal") (eq .Active "payimport") (eq .Active "recurring") (eq .Active "persons") (eq .Active "requests") .OpenPortalRequests}}open{{end}}>
+			<a class="drawer__item drawer__item--setup {{if eq .Active "years"}}is-active{{end}}" href="/years" {{if eq .Active "years"}}aria-current="page"{{end}}>
+				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="16" y1="3" x2="16" y2="7"/></svg></span>Jahre</a>
+			<a class="drawer__item drawer__item--setup {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}is-active{{end}}" href="/bases" {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}aria-current="page"{{end}}>
+				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="16.5" r="3.8"/><circle cx="18" cy="18" r="2.4"/><path d="M11.3 16.5h4.3"/><path d="M4.3 12.7V6.5h5.9l2 6.2"/><path d="M12.2 12.7h4.6V15.6"/></svg></span>Grundlagen</a>
+			<details class="drawer__group" {{if or (eq .Active "mahnwesen") (eq .Active "journal") (eq .Active "payimport") (eq .Active "recurring") (eq .Active "persons") (eq .Active "requests") .OpenPortalRequests}}open{{end}}>
 				<summary class="drawer__group-toggle">
 					<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></span>
 					<span>Weitere Funktionen<small>Auswertung, Import &amp; Automatisierung</small></span>
@@ -156,8 +160,6 @@
 				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M6 5h12l2 8v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5z"/></svg></span>Anfragen{{if .OpenPortalRequests}} <span class="drawer__count" aria-label="{{.OpenPortalRequests}} offen">{{.OpenPortalRequests}}</span>{{end}}</a>
 			<a class="drawer__item {{if eq .Active "mahnwesen"}}is-active{{end}}" href="/mahnwesen{{if .Year}}?year={{.Year.ID}}{{end}}" {{if eq .Active "mahnwesen"}}aria-current="page"{{end}}>
 				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M5 8h9a3 3 0 0 1 0 6H7"/></svg></span>Mahnwesen</a>
-			<a class="drawer__item {{if eq .Active "entries"}}is-active{{end}}" href="/buchungen{{if .Year}}?year={{.Year.ID}}{{end}}" {{if eq .Active "entries"}}aria-current="page"{{end}}>
-				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>Buchungen &amp; Filter</a>
 			<a class="drawer__item {{if eq .Active "journal"}}is-active{{end}}" href="/rechnungsjournal{{if .Year}}?year={{.Year.ID}}{{end}}" {{if eq .Active "journal"}}aria-current="page"{{end}}>
 				<span class="drawer__ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>Rechnungsjournal</a>
 			<a class="drawer__item {{if eq .Active "payimport"}}is-active{{end}}" href="/payments/import" {{if eq .Active "payimport"}}aria-current="page"{{end}}>
@@ -203,27 +205,47 @@
 		</nav>
 	</aside>
 
-	<nav class="tabbar">
+	{{/* Bottom bar: the daily destinations only (overview, booking journal, the
+	     booking action, neighbours) plus "Mehr", which opens the drawer where the
+	     set-up pages Jahre and Grundlagen live. The same DOM docks left as a rail
+	     on desktop; there is room, so the rail shows the two set-up pages itself
+	     and drops "Mehr" (CSS, .tabbar__item--desk / --more / .drawer__item--setup). */}}
+	<nav class="tabbar" aria-label="Hauptnavigation">
 		<a class="tabbar__item {{if eq .Active "dashboard"}}is-active{{end}}" href="/" {{if eq .Active "dashboard"}}aria-current="page"{{end}}>
 			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 				<path d="M3 11l9-8 9 8"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>
 			</svg></span><span>Übersicht</span>
 		</a>
-		<a class="tabbar__item {{if eq .Active "years"}}is-active{{end}}" href="/years" {{if eq .Active "years"}}aria-current="page"{{end}}>
+		<a class="tabbar__item {{if eq .Active "entries"}}is-active{{end}}" href="/buchungen{{if .Year}}?year={{.Year.ID}}{{end}}" {{if eq .Active "entries"}}aria-current="page"{{end}}>
 			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-				<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="16" y1="3" x2="16" y2="7"/>
-			</svg></span><span>Jahre</span>
+				<rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M9 8.5h6M9 12h6M9 15.5h3.5"/>
+			</svg></span><span>Buchungen</span>
 		</a>
+		{{if .User.CanWrite}}<a class="tabbar__item tabbar__item--book" href="{{if and .Neighbor .Year (not .Completed)}}/neighbors/{{.Neighbor.ID}}?year={{.Year.ID}}&amp;view=booking{{else}}/{{if .Year}}?year={{.Year.ID}}{{end}}#nachbarn{{end}}" title="Neue Buchung">
+			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+				<path d="M12 5v14M5 12h14"/>
+			</svg></span><span>Buchen</span>
+		</a>{{end}}
 		<a class="tabbar__item {{if eq .Active "neighbors"}}is-active{{end}}" href="/neighbors" {{if eq .Active "neighbors"}}aria-current="page"{{end}}>
 			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 				<circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3.1 2.4-5 5.5-5s5.5 1.9 5.5 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 15.3c2.5.4 4 2.1 4 4.7"/>
 			</svg></span><span>Nachbarn</span>
 		</a>
-		<a class="tabbar__item {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}is-active{{end}}" href="/bases" {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}aria-current="page"{{end}}>
+		<a class="tabbar__item tabbar__item--desk {{if eq .Active "years"}}is-active{{end}}" href="/years" {{if eq .Active "years"}}aria-current="page"{{end}}>
+			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="16" y1="3" x2="16" y2="7"/>
+			</svg></span><span>Jahre</span>
+		</a>
+		<a class="tabbar__item tabbar__item--desk {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}is-active{{end}}" href="/bases" {{if or (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}}aria-current="page"{{end}}>
 			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 				<circle cx="7.5" cy="16.5" r="3.8"/><circle cx="18" cy="18" r="2.4"/><path d="M11.3 16.5h4.3"/><path d="M4.3 12.7V6.5h5.9l2 6.2"/><path d="M12.2 12.7h4.6V15.6"/>
 			</svg></span><span>Grundlagen</span>
 		</a>
+		<button class="tabbar__item tabbar__item--more{{if or (eq .Active "years") (eq .Active "bases") (eq .Active "prices") (eq .Active "gespanne")}} is-active{{end}}" type="button" data-drawer-open aria-controls="drawer" aria-expanded="false">
+			<span class="tabbar__pill"><svg class="tabbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+				<line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+			</svg></span><span>Mehr</span>
+		</button>
 	</nav>
 {{end}}
 

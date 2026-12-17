@@ -163,7 +163,18 @@
 		if (!valid || !lines.length) { var hint = document.createElement("p"); hint.className = "muted small"; hint.textContent = "Leistung auswählen und positive Stunden oder Beträge eingeben. Die endgültige Berechnung erfolgt beim Speichern."; preview.appendChild(hint); return; }
 		lines.forEach(function (line) { var row = document.createElement("div"); row.className = "booking-preview__line"; var caption = document.createElement("span"); caption.textContent = line.label + " · " + line.qty.toLocaleString("de-DE", { maximumFractionDigits: 4 }) + " × " + fmt(line.price); var amount = document.createElement("strong"); amount.textContent = fmt(line.amount); row.append(caption, amount); preview.appendChild(row); });
 		var result = document.createElement("div"); result.className = "booking-preview__total"; var caption = document.createElement("span"); caption.textContent = direction() === "out" ? "Der Nachbar schuldet mir zusätzlich" : "Ich schulde dem Nachbarn zusätzlich"; var sum = document.createElement("strong"); sum.textContent = fmt(total); result.append(caption, sum); preview.appendChild(result);
-		if (form.hasAttribute("data-balance")) { var balance = round(Number(form.dataset.balance) + (direction() === "out" ? total : -total)); var rest = document.createElement("p"); rest.className = "muted small"; rest.textContent = "Rechnerischer Rest nach dieser Buchung: " + (balance === 0 ? "ausgeglichen" : fmt(Math.abs(balance)) + (balance > 0 ? " zu meinen Gunsten" : " zu Gunsten des Nachbarn")); preview.appendChild(rest); }
+		// Account effect: the open amount before and after this booking, so a
+		// wrong direction shows up before saving.
+		if (form.hasAttribute("data-balance")) {
+			var before = round(Number(form.dataset.balance)), after = round(before + (direction() === "out" ? total : -total));
+			var side = function (value) { return value === 0 ? "ausgeglichen" : fmt(Math.abs(value)) + (value > 0 ? " zu meinen Gunsten" : " zu Gunsten des Nachbarn"); };
+			[["Konto bisher", before, ""], ["Konto danach", after, " booking-preview__balance--after"]].forEach(function (item) {
+				var line = document.createElement("div"); line.className = "booking-preview__balance" + item[2];
+				var label = document.createElement("span"); label.textContent = item[0];
+				var value = document.createElement("span"); value.textContent = side(item[1]);
+				line.append(label, value); preview.appendChild(line);
+			});
+		}
 	}
 	form.addEventListener("click", function (event) {
 		var target = event.target.closest("button"); if (!target) return;
