@@ -290,10 +290,11 @@ func TestBookingJournalNavigation(t *testing.T) {
 			}
 			tabs := page[tabStart : tabStart+strings.Index(page[tabStart:], `</nav>`)]
 			for _, setup := range []string{`href="/years"`, `href="/bases"`} {
-				if !strings.Contains(drawer, `class="drawer__item drawer__item--setup `) || !strings.Contains(drawer, setup) {
+				// Class and target must sit on the same link.
+				if !regexp.MustCompile(`<a class="drawer__item drawer__item--setup [^>]*` + setup).MatchString(drawer) {
 					t.Errorf("drawer is missing set-up destination %q", setup)
 				}
-				if !strings.Contains(tabs, `class="tabbar__item tabbar__item--desk `) || !strings.Contains(tabs, setup) {
+				if !regexp.MustCompile(`<a class="tabbar__item tabbar__item--desk [^>]*` + setup).MatchString(tabs) {
 					t.Errorf("desktop rail is missing set-up destination %q", setup)
 				}
 			}
@@ -321,16 +322,22 @@ func TestTabBarBookingAction(t *testing.T) {
 		name string
 		data map[string]any
 		href string
+		// closed marks the year completed. The layout reads that from the year,
+		// because not every page sets a separate flag.
+		closed bool
 	}{
 		{name: "reader", data: map[string]any{"User": &models.User{Username: "reader", Role: models.RoleViewer}}},
 		{name: "no_year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}}, href: "/#nachbarn"},
 		{name: "year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}}, href: "/?year=7#nachbarn"},
 		{name: "neighbor", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}, "Neighbor": &models.Neighbor{ID: 3}}, href: "/neighbors/3?year=7&amp;view=booking"},
-		{name: "closed_year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}, "Neighbor": &models.Neighbor{ID: 3}, "Completed": true}, href: "/?year=7#nachbarn"},
+		{name: "closed_year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}, "Neighbor": &models.Neighbor{ID: 3}}, href: "/?year=7#nachbarn", closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.data["Active"] = "dashboard"
+			if tc.closed {
+				tc.data["Year"] = &models.BillingYear{ID: 7, Status: models.YearCompleted}
+			}
 			found := book.FindStringSubmatch(execPage(t, "login", tc.data))
 			if tc.href == "" {
 				if found != nil {

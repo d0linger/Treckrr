@@ -165,6 +165,7 @@
 		var field = form.querySelector("[data-payment-amount]"), box = form.querySelector("[data-payment-preview]");
 		var before = Math.round(Number(form.getAttribute("data-payment-balance")) * 100);
 		if (!field || !box || !isFinite(before)) return;
+		var skonto = form.querySelector('[name="skonto"]');
 		var money = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
 		function state(cents) {
 			if (cents === 0) return "ausgeglichen";
@@ -182,15 +183,19 @@
 			if (!field.value || !isFinite(amount) || amount <= 0) { box.hidden = true; return; }
 			var after = before - amount;
 			box.append(line("Konto bisher", state(before)), line("Konto danach", state(after), " booking-preview__balance--after"));
-			if (after < 0 && before > 0) {
-				var note = document.createElement("p"); note.className = "muted small";
-				note.textContent = "Die Zahlung übersteigt den offenen Betrag um " + money.format(-after / 100) + ".";
-				box.appendChild(note);
+			function note(text) {
+				var p = document.createElement("p"); p.className = "muted small"; p.textContent = text;
+				box.appendChild(p);
 			}
+			if (after < 0 && before > 0) note("Die Zahlung übersteigt den offenen Betrag um " + money.format(-after / 100) + ".");
+			// Skonto is booked as a separate credit from the invoice gross; the
+			// preview shows the payment alone and says so.
+			if (skonto && Number(skonto.value) > 0) note("Skonto ist hier nicht eingerechnet und verringert den offenen Betrag zusätzlich.");
 			box.hidden = false;
 		}
-		field.addEventListener("input", update);
-		// The invoice select fills the amount without an input event.
+		// Amount and Skonto as typed; the invoice select fills the amount
+		// without an input event, so changes count too.
+		form.addEventListener("input", update);
 		form.addEventListener("change", update);
 		update();
 	});
@@ -1008,6 +1013,9 @@
 			}).forEach(function (row) { list.appendChild(row); });
 		}
 		select.addEventListener("change", apply);
+		// favorites.js reorders the list on its own (toggle, sync); a chosen
+		// order is laid over the result again.
+		list.addEventListener("favorites:sorted", function () { if (select.value) apply(); });
 	});
 
 	// List state: search text, filter and order of a list survive leaving the
@@ -1024,7 +1032,9 @@
 			try { stored = JSON.parse(sessionStorage.getItem(key) || "null"); } catch (e) { stored = null; }
 			if (!Array.isArray(stored) || stored.length !== fields.length) return;
 			fields.forEach(function (field, i) {
-				if (typeof stored[i] !== "string" || field.value === stored[i]) return;
+				if (typeof stored[i] !== "string") return;
+				// Dispatched even when the browser already put the value back
+				// (history navigation): the list has not been ordered yet.
 				field.value = stored[i];
 				if (field.value !== stored[i]) return; // option no longer exists
 				field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
@@ -1033,6 +1043,9 @@
 		}
 		box.addEventListener("input", save);
 		box.addEventListener("change", save);
+		// A link that targets rows of the list (#offene-zahlungen, #nachbarn)
+		// must find all of them, so it starts from the unfiltered list.
+		if (location.hash) return;
 		// Deferred scripts run before DOMContentLoaded, favorites.js after this file.
 		if (document.readyState === "complete") restore(); else document.addEventListener("DOMContentLoaded", restore);
 	});

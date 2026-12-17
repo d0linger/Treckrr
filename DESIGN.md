@@ -219,7 +219,7 @@ Sheets use gently technical 10px corners; controls and small plates use 6–8px 
 
 ### Navigation
 
-The chassis uses mono labels and explicit active state. Mobile uses four bottom destinations; desktop docks them as an unnumbered left rail, since the destinations are not a sequence. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
+The chassis uses mono labels and explicit active state. Mobile uses a bottom bar of daily destinations plus "Mehr"; desktop docks them as an unnumbered left rail, since the destinations are not a sequence. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
 
 ### Werkblatt Backdrop
 

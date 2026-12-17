@@ -160,9 +160,11 @@ test("narrow mobile booking keeps all utilities, tabs and account details reacha
   await page.evaluate(() => document.fonts.ready);
   // One header row on phones: the menu button yields to "Mehr" in the tab bar,
   // and a long title takes at most two lines beside the remaining utilities.
-  const utilities = page.locator(".appbar__tools .appbar__icon:visible");
+  const utilities = page.locator(".appbar__tools .appbar__icon:visible:not([data-drawer-open])");
   await expect(utilities).toHaveCount(4);
-  await expect(page.locator(".appbar [data-drawer-open]")).toBeHidden();
+  // Clipped for touch, but still the first stop for keyboard users.
+  const menu = page.locator(".appbar [data-drawer-open]");
+  expect((await menu.boundingBox())!.width).toBeLessThanOrEqual(1);
   for (const utility of await utilities.all()) {
     await expectTouchTarget(utility);
     await expect(utility).toBeInViewport({ ratio: 1 });
@@ -173,7 +175,7 @@ test("narrow mobile booking keeps all utilities, tabs and account details reacha
   const headerGeometry = await page.locator(".appbar").evaluate(header => {
     const title = header.querySelector<HTMLElement>(".appbar__title")!;
     const tools = header.querySelector<HTMLElement>(".appbar__tools")!;
-    const controls = [...tools.querySelectorAll<HTMLElement>(".appbar__icon")]
+    const controls = [...tools.querySelectorAll<HTMLElement>(".appbar__icon:not([data-drawer-open])")]
       .filter(node => node.getClientRects().length > 0).map(node => node.getBoundingClientRect());
     const titleBox = title.getBoundingClientRect(), toolsBox = tools.getBoundingClientRect();
     return {

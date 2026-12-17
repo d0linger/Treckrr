@@ -81,7 +81,8 @@ test("global tools and reporting shortcuts stay direct on desktop and mobile", a
   await expect(comparison).toBeVisible();
   // Phones: "Mehr" in the tab bar replaces the menu button and leads to the
   // set-up pages in the drawer.
-  await expect(page.getByRole("button", { name: "Menü" })).toBeHidden();
+  // The menu button is clipped for touch but stays reachable by keyboard.
+  expect((await page.getByRole("button", { name: "Menü", exact: true }).boundingBox())!.width).toBeLessThanOrEqual(1);
   await expect(page.locator('.tabbar a[href="/years"]')).toBeHidden();
   await page.getByRole("button", { name: "Mehr", exact: true }).click();
   await expect(drawer).toHaveAttribute("aria-hidden", "false");
@@ -96,6 +97,23 @@ test("global tools and reporting shortcuts stay direct on desktop and mobile", a
   );
   expect(shortcutSizes.every(({ width, height }) => width >= 43.5 && height >= 43.5)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("the real pages carry the values the list tools and the payment preview read", async ({ page }) => {
+  await login(page);
+  await page.goto("/?year=1");
+  await expect(page.locator('[data-list-state="nachbarn-1"] select[data-list-sort="[data-nb-item]"]')).toHaveCount(1);
+  const rows = page.locator("[data-favorite-list] > [data-nb-item]");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-sort-name", "E2E Nachbar");
+  await expect(rows.first()).toHaveAttribute("data-sort-open", "72.00");
+  await expect(rows.first()).toHaveAttribute("data-sort-cost", "92.00");
+  await expect(rows.first()).toHaveAttribute("data-sort-paid", "20.00");
+
+  await page.goto("/neighbors/1?year=1&view=payments");
+  const payment = page.locator('form[data-payment-form][data-payment-balance="72.00"]');
+  await payment.locator("[data-payment-amount]").fill("22");
+  await expect(payment.locator("[data-payment-preview]")).toContainText("offen 50,00");
 });
 
 test("neighbor account exposes receipt and export in its summary header", async ({ page }) => {

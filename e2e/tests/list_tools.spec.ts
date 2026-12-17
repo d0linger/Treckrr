@@ -31,6 +31,7 @@ function fixture(): string {
     </div>
     <form method="post" action="/neighbors/1/payments" data-payment-form data-payment-balance="227.55">
       <label>Betrag<input type="number" step="0.01" name="amount" data-payment-amount></label>
+      <label>Skonto %<input type="number" step="0.1" name="skonto"></label>
       <div data-payment-preview role="status" hidden></div>
     </form>
   </main>
@@ -83,6 +84,13 @@ test("a favourite stays on top of every order", async ({ page }) => {
   expect(await names(page)).toEqual(["Moser", "Ämter", "Gruber", "Zeller"]);
   await page.getByLabel("Sortierung").selectOption("cost");
   expect(await names(page)).toEqual(["Moser", "Zeller", "Gruber", "Ämter"]);
+  // Dropping the favourite puts the row back into the chosen order.
+  await page.getByLabel("Sortierung").selectOption("name");
+  await page.locator('[data-favorite-id="4"] [data-favorite-toggle]').click();
+  expect(await names(page)).toEqual(["Moser", "Zeller", "Ämter", "Gruber"]);
+  await page.locator('[data-favorite-id="4"] [data-favorite-toggle]').click();
+  await page.locator('[data-favorite-id="1"] [data-favorite-toggle]').click();
+  expect(await names(page)).toEqual(["Ämter", "Gruber", "Moser", "Zeller"]);
 });
 
 test("search, payment state and order survive a reload in the same tab", async ({ page }) => {
@@ -99,10 +107,19 @@ test("search, payment state and order survive a reload in the same tab", async (
   expect(await names(page)).toEqual(["Ämter", "Moser"]);
   // The plates that mirror the select follow the restored value.
   await expect(page.getByRole("radio", { name: "Offen", exact: true })).toHaveAttribute("aria-checked", "true");
+  // The state is kept per year.
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("treckrr-list:")))).toEqual(["treckrr-list:nachbarn-7"]);
+});
 
-  // Another year keeps its own state.
-  await page.evaluate(() => document.querySelector("[data-list-state]")!.setAttribute("data-list-state", "nachbarn-8"));
-  expect(await page.evaluate(() => sessionStorage.getItem("treckrr-list:nachbarn-8"))).toBeNull();
+test("a link that targets rows starts from the unfiltered list", async ({ page }) => {
+  await open(page);
+  await page.getByLabel("Nachbar suchen").fill("Moser");
+  await page.getByLabel("Sortierung").selectOption("name");
+  // Leave the document first: a hash on the same URL would not reload it.
+  await page.goto("about:blank");
+  await page.goto("http://list-tools.test/fixture#offene-zahlungen");
+  await expect(page.getByLabel("Nachbar suchen")).toHaveValue("");
+  expect(await names(page)).toEqual(["Moser", "Ämter", "Gruber", "Zeller"]);
 });
 
 test("the payment preview shows the account before and after the entered amount", async ({ page }) => {
@@ -120,6 +137,9 @@ test("the payment preview shows the account before and after the entered amount"
   await amount.fill("300");
   await expect(preview).toContainText("Guthaben 72,45");
   await expect(preview).toContainText("übersteigt den offenen Betrag um 72,45");
+  await expect(preview).not.toContainText("Skonto");
+  await page.getByLabel("Skonto %").fill("2");
+  await expect(preview).toContainText("Skonto ist hier nicht eingerechnet");
   await amount.fill("");
   await expect(preview).toBeHidden();
 });

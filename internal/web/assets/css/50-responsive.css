@@ -1,7 +1,7 @@
 /* ---- Desktop nav rail (Werkblatt, ≥1024px) ----------------------------- */
 /* The bottom tab bar docks LEFT as a chassis rail — a pure CSS repositioning
    of the same DOM (same links, handlers, e2e selectors). It fuses with the
-   chassis app bar into one machine frame. The four destinations are not a
+   chassis app bar into one machine frame. The destinations are not a
    sequence, so they carry no numbers. Placed last to win the cascade. */
 @media (min-width: 1024px) {
 	body.has-nav { padding-left: 212px; padding-bottom: 0; }
@@ -32,8 +32,7 @@
 	.tabbar__item--book .tabbar__icon { width: 16px; height: 16px; }
 	.tabbar__item--desk { display: flex; }
 	.tabbar__item--more, .drawer__item--setup { display: none; }
-	/* No bottom bar on desktop: dock FAB and toasts to the viewport bottom. */
-	.fab { bottom: 1.25rem; }
+	/* No bottom bar on desktop: dock toasts to the viewport bottom. */
 	.toast { left: calc(212px + .8rem); bottom: 1rem; }
 	.beleg-toast { bottom: 1.25rem; }
 }
@@ -241,7 +240,10 @@
 	.appbar__brand > span { display: none; }
 	.appbar__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; text-align: left; font-size: .9rem; line-height: 1.2; margin: 0; }
 	.appbar__tools { gap: 0; }
-	.appbar__tools > [data-drawer-open] { display: none; }
+	/* "Mehr" replaces the menu button for touch. The button stays first in the
+	   tab order for keyboard users and shows itself when it takes the focus. */
+	.appbar__tools > [data-drawer-open]:not(:focus-visible) { position: absolute; width: 1px; height: 1px; min-width: 0; min-height: 0; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); border: 0; }
+	.appbar__tools > [data-drawer-open]:focus-visible { position: absolute; right: .5rem; top: calc(.15rem + env(safe-area-inset-top)); z-index: 2; background: var(--surface); }
 	.appbar__offline { flex: 1 0 100%; min-height: var(--tap); font-size: var(--fs-xs); white-space: normal; }
 	.appbar__tools .bkdot { position: static; }
 	.appbar__tools .bkdot__pop { left: .5rem; right: .5rem; top: calc(100% + .25rem); width: auto; max-width: none; }

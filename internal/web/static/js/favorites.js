@@ -131,6 +131,8 @@
 			return ai - bi;
 		});
 		rows.forEach(function (row) { list.appendChild(row); });
+		// A list with its own order (dashboard neighbours) lays it over this one.
+		list.dispatchEvent(new CustomEvent("favorites:sorted"));
 	}
 
 	document.querySelectorAll("[data-favorite-list]").forEach(function (list) {

@@ -1069,15 +1069,6 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 .bkdot__pop-meta { font-size: .78rem; color: var(--muted); }
 .bkdot__pop-link { font-size: .78rem; margin-top: .2rem; font-weight: 600; }
 
-/* ---- Floating action button (quick-book) ------------------------------ */
-/* Quick-book is THE action — it wears the signal orange. */
-.fab { position: fixed; right: 1rem; z-index: 25;
-	bottom: calc(1rem + 58px + env(safe-area-inset-bottom));
-	width: 52px; height: 52px; border-radius: 50%; background: var(--signal); color: var(--on-signal);
-	display: grid; place-items: center; font-size: 1.6rem; font-weight: 700; text-decoration: none;
-	box-shadow: 0 6px 18px color-mix(in srgb, var(--signal) 45%, transparent), 0 2px 6px rgba(0, 0, 0, .3); }
-.fab:hover { background: var(--signal-press); }
-
 /* An account the sign-in policy requires to add a second factor. */
 .chip--warn { background: var(--danger-tint); color: var(--danger-text); font-weight: 700; }
 .mfa-banner { margin-bottom: .9rem; }
