@@ -102,18 +102,25 @@ test("global tools and reporting shortcuts stay direct on desktop and mobile", a
 test("the real pages carry the values the list tools and the payment preview read", async ({ page }) => {
   await login(page);
   await page.goto("/?year=1");
-  await expect(page.locator('[data-list-state="nachbarn-1"] select[data-list-sort="[data-nb-item]"]')).toHaveCount(1);
-  const rows = page.locator("[data-favorite-list] > [data-nb-item]");
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toHaveAttribute("data-sort-name", "E2E Nachbar");
-  await expect(rows.first()).toHaveAttribute("data-sort-open", "72.00");
-  await expect(rows.first()).toHaveAttribute("data-sort-cost", "92.00");
-  await expect(rows.first()).toHaveAttribute("data-sort-paid", "20.00");
+  await expect(page.locator('[data-list-state="nachbarn-1"][data-list-anchors~="nachbarn"] select[data-list-sort="[data-nb-item]"]')).toHaveCount(1);
+  // Other specs book and pay on the shared fixture, so the amounts are read,
+  // not assumed: the rendered text and the machine values must agree.
+  const row = page.locator("[data-favorite-list] > [data-nb-item]").first();
+  await expect(row).toHaveAttribute("data-sort-name", "E2E Nachbar");
+  for (const key of ["open", "cost", "paid"]) {
+    await expect(row).toHaveAttribute(`data-sort-${key}`, /^-?\d+\.\d{2}$/);
+  }
 
   await page.goto("/neighbors/1?year=1&view=payments");
-  const payment = page.locator('form[data-payment-form][data-payment-balance="72.00"]');
+  const payment = page.locator("form[data-payment-form]");
+  const balance = Number(await payment.getAttribute("data-payment-balance"));
+  expect(Number.isFinite(balance)).toBe(true);
+  const money = (value: number) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2 }).format(Math.abs(value));
+  const state = (value: number) => Math.abs(value) < 0.005 ? "ausgeglichen" : `${value > 0 ? "offen" : "Guthaben"} ${money(value)}`;
   await payment.locator("[data-payment-amount]").fill("22");
-  await expect(payment.locator("[data-payment-preview]")).toContainText("offen 50,00");
+  const preview = payment.locator("[data-payment-preview]");
+  await expect(preview.locator(".booking-preview__balance").first()).toContainText(state(balance));
+  await expect(preview.locator(".booking-preview__balance--after")).toContainText(state(balance - 22));
 });
 
 test("neighbor account exposes receipt and export in its summary header", async ({ page }) => {

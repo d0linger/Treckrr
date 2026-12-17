@@ -878,10 +878,14 @@
 	});
 
 	// List state: search text, filter and order of a list survive leaving the
-	// page and coming back within the same browser tab. Restored once all
-	// deferred scripts have run, so the favourites are already in place.
+	// page and coming back within the same browser tab. Kept per signed-in
+	// account, so the next account in the same tab starts fresh. Restored once
+	// all deferred scripts have run, so the favourites are already in place.
 	document.querySelectorAll("[data-list-state]").forEach(function (box) {
-		var key = "treckrr-list:" + box.getAttribute("data-list-state");
+		var account = document.querySelector('meta[name="user-id"]');
+		if (!account || !account.content) return;
+		var key = "treckrr-list:" + account.content + ":" + box.getAttribute("data-list-state");
+		var anchors = (box.getAttribute("data-list-anchors") || "").split(" ").filter(Boolean);
 		var fields = Array.prototype.slice.call(box.querySelectorAll("input[type=search], select"));
 		function save() {
 			try { sessionStorage.setItem(key, JSON.stringify(fields.map(function (f) { return f.value; }))); } catch (e) { /* storage unavailable */ }
@@ -891,20 +895,37 @@
 			try { stored = JSON.parse(sessionStorage.getItem(key) || "null"); } catch (e) { stored = null; }
 			if (!Array.isArray(stored) || stored.length !== fields.length) return;
 			fields.forEach(function (field, i) {
-				if (typeof stored[i] !== "string") return;
 				// Dispatched even when the browser already put the value back
 				// (history navigation): the list has not been ordered yet.
-				field.value = stored[i];
-				if (field.value !== stored[i]) return; // option no longer exists
-				field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
-				field.dispatchEvent(new Event("seg:sync"));
+				if (typeof stored[i] === "string") set(field, stored[i]);
 			});
+		}
+		function set(field, value) {
+			field.value = value;
+			if (field.value !== value) return; // option no longer exists
+			field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+			field.dispatchEvent(new Event("seg:sync"));
+		}
+		// A link that targets the list (data-list-anchors) must find every row.
+		function targeted(hash) { return anchors.indexOf(decodeURIComponent(hash.slice(1))) >= 0; }
+		function reset() {
+			fields.forEach(function (field) {
+				var initial = field.tagName === "SELECT" && field.options.length ? field.options[0].value : "";
+				if (field.value !== initial) set(field, initial);
+			});
+			save();
 		}
 		box.addEventListener("input", save);
 		box.addEventListener("change", save);
-		// A link that targets rows of the list (#offene-zahlungen, #nachbarn)
-		// must find all of them, so it starts from the unfiltered list.
-		if (location.hash) return;
+		// Same-document links reload nothing, also when the hash is already set.
+		document.addEventListener("click", function (e) {
+			var link = e.target instanceof Element ? e.target.closest("a[href]") : null;
+			if (!link) return;
+			var url = new URL(link.href, location.href);
+			if (url.origin === location.origin && url.pathname === location.pathname && url.search === location.search && targeted(url.hash)) reset();
+		});
+		window.addEventListener("hashchange", function () { if (targeted(location.hash)) reset(); });
+		if (targeted(location.hash)) { save(); return; }
 		// Deferred scripts run before DOMContentLoaded, favorites.js after this file.
 		if (document.readyState === "complete") restore(); else document.addEventListener("DOMContentLoaded", restore);
 	});

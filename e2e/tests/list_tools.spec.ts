@@ -14,8 +14,9 @@ function row(id: number, name: string, open: string, cost: string, paid: string,
 /** The neighbour list tools and a payment form, as the templates render them. */
 function fixture(): string {
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="csrf-token" content="fixture"><meta name="user-id" content="1"><title>Fixture</title></head><body>
-  <main>
-    <div class="listtools" data-list-state="nachbarn-7">
+  <main id="main">
+    <h2 id="nachbarn">Nachbarn</h2><a href="#nachbarn" data-book>Buchen</a><a href="#main" data-skip>Zum Inhalt</a>
+    <div class="listtools" data-list-state="nachbarn-7" data-list-anchors="nachbarn offene-zahlungen auszuzahlen">
       <input type="search" data-search="[data-nb-item]" aria-label="Nachbar suchen" data-search-empty="[data-nb-empty]" data-search-count="[data-nb-count]">
       <span data-nb-count></span><p data-nb-empty hidden>Kein Nachbar passt zur Suche.</p>
       <label><span>Zahlungsstand</span><select data-filter="[data-nb-item]" data-seg>
@@ -108,7 +109,10 @@ test("search, payment state and order survive a reload in the same tab", async (
   // The plates that mirror the select follow the restored value.
   await expect(page.getByRole("radio", { name: "Offen", exact: true })).toHaveAttribute("aria-checked", "true");
   // The state is kept per year.
-  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("treckrr-list:")))).toEqual(["treckrr-list:nachbarn-7"]);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith("treckrr-list:")))).toEqual(["treckrr-list:1:nachbarn-7"]);
+  // A hash that does not target the list changes nothing.
+  await page.locator("[data-skip]").click();
+  await expect(page.getByLabel("Nachbar suchen")).toHaveValue("e");
 });
 
 test("a link that targets rows starts from the unfiltered list", async ({ page }) => {
@@ -118,6 +122,30 @@ test("a link that targets rows starts from the unfiltered list", async ({ page }
   // Leave the document first: a hash on the same URL would not reload it.
   await page.goto("about:blank");
   await page.goto("http://list-tools.test/fixture#offene-zahlungen");
+  await expect(page.getByLabel("Nachbar suchen")).toHaveValue("");
+  expect(await names(page)).toEqual(["Moser", "Ämter", "Gruber", "Zeller"]);
+
+  // Same-document link, also when the hash is already the current one.
+  for (let round = 0; round < 2; round++) {
+    await page.getByLabel("Nachbar suchen").fill("nobody");
+    await page.locator("select[data-filter]").selectOption("credit");
+    expect(await names(page)).toEqual([]);
+    await page.locator("[data-book]").click();
+    await expect(page.getByLabel("Nachbar suchen")).toHaveValue("");
+    await expect(page.locator("select[data-filter]")).toHaveValue("");
+    expect(await names(page)).toEqual(["Moser", "Ämter", "Gruber", "Zeller"]);
+  }
+  // The fresh start is what a later plain visit restores.
+  await page.goto("about:blank");
+  await page.goto("http://list-tools.test/fixture");
+  await expect(page.getByLabel("Nachbar suchen")).toHaveValue("");
+});
+
+test("list state belongs to the signed-in account", async ({ page }) => {
+  await open(page);
+  await page.getByLabel("Nachbar suchen").fill("Moser");
+  await page.route("**/fixture", route => route.fulfill({ contentType: "text/html", body: fixture().replace('name="user-id" content="1"', 'name="user-id" content="2"') }));
+  await page.reload();
   await expect(page.getByLabel("Nachbar suchen")).toHaveValue("");
   expect(await names(page)).toEqual(["Moser", "Ämter", "Gruber", "Zeller"]);
 });
