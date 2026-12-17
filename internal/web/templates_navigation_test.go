@@ -228,11 +228,12 @@ func TestNeighborAccountNavigation(t *testing.T) {
 	}
 }
 
-// TestDrawerBookingNavigation preserves year context, active-page semantics,
-// and the signed-in navigation boundary for the consistently named entry.
-func TestDrawerBookingNavigation(t *testing.T) {
+// TestBookingJournalNavigation preserves year context, active-page semantics
+// and the signed-in navigation boundary of the booking journal, which is a
+// persistent tab and therefore must not be repeated in the drawer.
+func TestBookingJournalNavigation(t *testing.T) {
 	t.Parallel()
-	bookingLink := regexp.MustCompile(`(?s)<a class="drawer__item[^"]*" href="/buchungen[^"]*"[^>]*>.*?</a>`)
+	bookingLink := regexp.MustCompile(`(?s)<a class="tabbar__item[^"]*" href="/buchungen[^"]*"[^>]*>.*?</a>`)
 	for _, tc := range []struct {
 		name   string
 		user   *models.User
@@ -247,18 +248,20 @@ func TestDrawerBookingNavigation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			page := execPage(t, "login", map[string]any{
-				"User": tc.user, "Year": tc.year, "Active": tc.active,
-			})
+			data := map[string]any{"User": tc.user, "Active": tc.active}
+			if tc.year != nil {
+				data["Year"] = tc.year
+			}
+			page := execPage(t, "login", data)
 			links := bookingLink.FindAllString(page, -1)
 			if tc.user == nil {
-				if len(links) != 0 {
+				if len(links) != 0 || strings.Contains(page, `class="tabbar"`) {
 					t.Fatal("anonymous page exposes authenticated booking navigation")
 				}
 				return
 			}
 			if len(links) != 1 {
-				t.Fatalf("drawer booking links = %d, want 1", len(links))
+				t.Fatalf("tab bar booking links = %d, want 1", len(links))
 			}
 			for _, label := range []string{"Weitere Funktionen", "Mein Konto &amp; Sicherheit"} {
 				if !strings.Contains(page, label) {
@@ -274,25 +277,76 @@ func TestDrawerBookingNavigation(t *testing.T) {
 				t.Fatal("application drawer is not closed")
 			}
 			drawer := page[drawerStart : drawerStart+drawerEnd]
-			for _, duplicate := range []string{`href="/"`, `href="/years"`, `href="/neighbors"`, `href="/bases"`} {
+			for _, duplicate := range []string{`href="/"`, `href="/neighbors"`, `href="/buchungen`} {
 				if strings.Contains(drawer, duplicate) {
 					t.Errorf("drawer still duplicates persistent navigation destination %q", duplicate)
 				}
 			}
+			// The set-up pages are drawer entries on the bottom bar and rail
+			// entries on desktop; CSS shows exactly one of the two.
+			tabStart := strings.Index(page, `<nav class="tabbar"`)
+			if tabStart < 0 {
+				t.Fatal("tab bar is missing")
+			}
+			tabs := page[tabStart : tabStart+strings.Index(page[tabStart:], `</nav>`)]
+			for _, setup := range []string{`href="/years"`, `href="/bases"`} {
+				// Class and target must sit on the same link.
+				if !regexp.MustCompile(`<a class="drawer__item drawer__item--setup [^>]*` + setup).MatchString(drawer) {
+					t.Errorf("drawer is missing set-up destination %q", setup)
+				}
+				if !regexp.MustCompile(`<a class="tabbar__item tabbar__item--desk [^>]*` + setup).MatchString(tabs) {
+					t.Errorf("desktop rail is missing set-up destination %q", setup)
+				}
+			}
+			if !strings.Contains(tabs, "data-drawer-open") {
+				t.Error("tab bar has no control that opens the drawer")
+			}
 			link := links[0]
-			if !strings.Contains(link, `href="`+tc.href+`"`) || !strings.Contains(link, "Buchungen &amp; Filter</a>") {
+			if !strings.Contains(link, `href="`+tc.href+`"`) || !strings.Contains(link, "<span>Buchungen</span>") {
 				t.Errorf("booking link must retain year and consistent label: %s", link)
 			}
 			wantActive := tc.active == "entries"
 			if strings.Contains(link, `aria-current="page"`) != wantActive || strings.Contains(link, "is-active") != wantActive {
 				t.Errorf("booking active state does not match current page %q", tc.active)
 			}
-			advanced := regexp.MustCompile(`(?s)<details class="drawer__group"([^>]*)>.*?Buchungen &amp; Filter</a>`).FindStringSubmatch(page)
-			if len(advanced) != 2 {
-				t.Fatal("booking navigation is not inside the advanced-function disclosure")
+		})
+	}
+}
+
+// TestTabBarBookingAction offers the booking action only to users who may
+// write, and sends it to the open neighbor account when there is one.
+func TestTabBarBookingAction(t *testing.T) {
+	t.Parallel()
+	book := regexp.MustCompile(`<a class="tabbar__item tabbar__item--book" href="([^"]*)"`)
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+		href string
+		// closed marks the year completed. The layout reads that from the year,
+		// because not every page sets a separate flag.
+		closed bool
+	}{
+		{name: "reader", data: map[string]any{"User": &models.User{Username: "reader", Role: models.RoleViewer}}},
+		{name: "no_year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}}, href: "/#nachbarn"},
+		{name: "year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}}, href: "/?year=7#nachbarn"},
+		{name: "neighbor", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}, "Neighbor": &models.Neighbor{ID: 3}}, href: "/neighbors/3?year=7&amp;view=booking"},
+		{name: "closed_year", data: map[string]any{"User": &models.User{Username: "editor", Role: models.RoleEditor}, "Year": &models.BillingYear{ID: 7}, "Neighbor": &models.Neighbor{ID: 3}}, href: "/?year=7#nachbarn", closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.data["Active"] = "dashboard"
+			if tc.closed {
+				tc.data["Year"] = &models.BillingYear{ID: 7, Status: models.YearCompleted}
 			}
-			if strings.Contains(advanced[1], "open") != wantActive {
-				t.Errorf("advanced-function disclosure open state does not match current page %q", tc.active)
+			found := book.FindStringSubmatch(execPage(t, "login", tc.data))
+			if tc.href == "" {
+				if found != nil {
+					t.Fatalf("read-only user is offered the booking action: %s", found[1])
+				}
+				return
+			}
+			if found == nil || found[1] != tc.href {
+				t.Fatalf("booking action = %v, want %q", found, tc.href)
 			}
 		})
 	}

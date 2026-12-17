@@ -286,6 +286,8 @@ test("own and incoming itemized totals use independent helper hours and literal 
   await person(form).locator('[name="person_hours"]').fill("1.5");
   await person(form).locator('[name="person_rate"]').fill("20");
   await expect(form.locator(".booking-preview__total")).toContainText("122,00");
+  await expect(form.locator(".booking-preview__balance").first()).toHaveText(/Konto bisher\s*72,00 € zu meinen Gunsten/);
+  await expect(form.locator(".booking-preview__balance--after")).toHaveText(/Konto danach\s*194,00 € zu meinen Gunsten/);
   await expect(form.locator("[data-booking-preview]")).toContainText("194,00 € zu meinen Gunsten");
   await form.locator('[name="booking_direction"][value="in"]').check();
   await form.locator('[name="mode"]').selectOption("free");

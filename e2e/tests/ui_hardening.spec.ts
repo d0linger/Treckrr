@@ -42,7 +42,7 @@ test("mobile chrome keeps primary controls comfortably tappable", async ({ page 
 	await expect(page.locator('.tabbar__item[aria-current="page"]')).toHaveCount(1);
 
   const controls = page.locator(
-    ".appbar__brand:visible, .appbar__icon:visible, .yearselect select:visible, .btn--sm:visible, .btn--xs:visible, .iconact:visible, .backbtn:visible, .backlink:visible, .workspace__back:visible, .barchart__label:visible, .switch:visible"
+    ".appbar__brand:visible, .appbar__icon:visible:not(.appbar__tools > [data-drawer-open]), .yearselect select:visible, .btn--sm:visible, .btn--xs:visible, .iconact:visible, .backbtn:visible, .backlink:visible, .workspace__back:visible, .barchart__label:visible, .switch:visible"
   );
   expect(await controls.count()).toBeGreaterThan(2);
   const undersized = await controls.evaluateAll((nodes) =>
@@ -83,7 +83,7 @@ test("mobile chrome keeps primary controls comfortably tappable", async ({ page 
 test("custom dialogs contain focus and return it to their trigger", async ({ page }) => {
   await login(page);
 
-  const menu = page.locator("[data-drawer-open]");
+  const menu = page.locator(".appbar [data-drawer-open]");
   await menu.focus();
   await menu.click();
   await expect(page.locator("#drawer")).toHaveAttribute("aria-hidden", "false");
@@ -122,7 +122,7 @@ test("character shortcut preference survives reload and keeps explicit navigatio
   await setting.uncheck();
   await page.reload();
   await expect(setting).not.toBeChecked();
-  const menu = page.locator("[data-drawer-open]");
+  const menu = page.locator(".appbar [data-drawer-open]");
   await menu.focus();
   await page.keyboard.press("?");
   await page.keyboard.press("g");

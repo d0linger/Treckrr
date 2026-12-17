@@ -533,6 +533,14 @@ input[type="file"].input::file-selector-button:hover { background: var(--surface
 }
 
 .tabbar__item span:last-child { white-space: nowrap; }
+/* Set-up pages: in the drawer on the bottom bar, in the rail on desktop. */
+.tabbar__item--desk { display: none; }
+/* "Mehr" opens the drawer: a button that looks like its neighbours. */
+button.tabbar__item { border: 0; background: none; margin: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
+/* "Buchen" is the one action in the bar: it carries the signal colour. */
+.tabbar__item--book { font-weight: 700; }
+.tabbar__item--book .tabbar__pill { background: var(--signal); color: var(--on-signal); }
+.tabbar__item--book:hover .tabbar__pill { background: var(--signal-press); }
 
 /* Fallback where backdrop-filter is unsupported: opaque bars keep text legible. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -1053,19 +1061,13 @@ a.paychip--credit:hover { background: color-mix(in srgb, var(--owe) 22%, transpa
 /* Hover (desktop) or the JS .is-open toggle (tap/keyboard) reveal the popover — NOT
    :focus-within, which would keep it open after a click-to-close because the button
    retains focus. Screen readers get the state from the button's aria-label anyway. */
-.bkdot:hover .bkdot__pop, .bkdot.is-open .bkdot__pop { display: flex; }
+.bkdot.is-open .bkdot__pop { display: flex; }
+/* Hover opens it only where hovering exists: on touch screens a tap leaves a
+   sticky hover that would keep the pop over the content below the header. */
+@media (hover: hover) { .bkdot:hover .bkdot__pop { display: flex; } }
 .bkdot__pop-title { font-weight: 700; font-size: .85rem; }
 .bkdot__pop-meta { font-size: .78rem; color: var(--muted); }
 .bkdot__pop-link { font-size: .78rem; margin-top: .2rem; font-weight: 600; }
-
-/* ---- Floating action button (quick-book) ------------------------------ */
-/* Quick-book is THE action — it wears the signal orange. */
-.fab { position: fixed; right: 1rem; z-index: 25;
-	bottom: calc(1rem + 58px + env(safe-area-inset-bottom));
-	width: 52px; height: 52px; border-radius: 50%; background: var(--signal); color: var(--on-signal);
-	display: grid; place-items: center; font-size: 1.6rem; font-weight: 700; text-decoration: none;
-	box-shadow: 0 6px 18px color-mix(in srgb, var(--signal) 45%, transparent), 0 2px 6px rgba(0, 0, 0, .3); }
-.fab:hover { background: var(--signal-press); }
 
 /* An account the sign-in policy requires to add a second factor. */
 .chip--warn { background: var(--danger-tint); color: var(--danger-text); font-weight: 700; }

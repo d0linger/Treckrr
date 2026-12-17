@@ -131,12 +131,16 @@
 			return ai - bi;
 		});
 		rows.forEach(function (row) { list.appendChild(row); });
+		// A list with its own order (dashboard neighbours) lays it over this one.
+		list.dispatchEvent(new CustomEvent("favorites:sorted"));
 	}
 
 	document.querySelectorAll("[data-favorite-list]").forEach(function (list) {
 		var kind = list.getAttribute("data-favorite-list");
 		sortItems(list, kind);
-		refreshers.push(function () { sortItems(list, kind); list.querySelectorAll("[data-favorite-id]").forEach(function (row) { var b = row.querySelector("[data-favorite-toggle]"); if (b) updateButton(b, read(kind).indexOf(row.dataset.favoriteId) >= 0); }); });
+		// Buttons first: sortItems announces the new order, and a list with its
+		// own order reads the favourites from the buttons.
+		refreshers.push(function () { list.querySelectorAll("[data-favorite-id]").forEach(function (row) { var b = row.querySelector("[data-favorite-toggle]"); if (b) updateButton(b, read(kind).indexOf(row.dataset.favoriteId) >= 0); }); sortItems(list, kind); });
 		list.querySelectorAll("[data-favorite-id]").forEach(function (row) {
 			var id = row.getAttribute("data-favorite-id");
 			var button = row.querySelector("[data-favorite-toggle]");

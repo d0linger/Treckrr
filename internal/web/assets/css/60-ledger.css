@@ -196,3 +196,80 @@ html { scroll-padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
 @media print {
 	.savebar { position: static; box-shadow: none; }
 }
+
+/* Account effect of a booking or payment: before and after, under the sum. */
+.booking-preview__balance { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 .75rem; align-items: baseline; margin-top: .3rem; color: var(--muted); font-size: var(--fs-sm); }
+.booking-preview__balance > :first-child { white-space: nowrap; }
+.booking-preview__balance > :last-child { margin-left: auto; font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.booking-preview__balance--after { color: var(--text); font-weight: 650; }
+.payment-preview .booking-preview__balance:first-child { margin-top: 0; }
+
+/* Phone booking view: the form starts as high as possible. The account band
+   shrinks to one line, and captions that repeat the visible choice are kept
+   for assistive technology only. */
+@media (max-width: 600px) {
+	/* The tab bar and the account tabs lead back; the links above the band go. */
+	.account-backlinks--booking { display: none; }
+	.summary-card--booking { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: .3rem .3rem .3rem .75rem; column-gap: .25rem; row-gap: 0; }
+	.summary-card--booking > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 .6rem; }
+	.summary-card--booking .summary-card__value { font-size: 1.15rem; }
+	.summary-card--booking .summary-card__details { border-top: 0; padding-top: 0; }
+	.summary-card--booking .summary-card__details > summary { justify-content: center; min-width: var(--tap); }
+	.summary-card--booking .summary-card__details > summary::after { margin-left: 0; }
+	.summary-card--booking .summary-card__details:not([open]) > summary > span,
+	.booking-title,
+	.booking .booking-direction > legend,
+	.booking label.field:has(> [data-booking-kind]) > span:first-child { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+	.summary-card--booking .summary-card__details[open] { grid-column: 1 / -1; border-top: 1px solid currentColor; }
+	.summary-card--booking .summary-card__details[open] > summary { justify-content: flex-start; }
+	.summary-card--booking .summary-card__details[open] > summary::after { margin-left: auto; }
+	.booking .booking-direction { position: relative; }
+	/* The empty draft status line stays a live region but takes no room. */
+	.booking [data-booking-draft-status]:empty { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; }
+	.booking { position: relative; }
+	/* The band already names the year; switching it is one tap away on the
+	   account's other tabs. */
+	body:has(.summary-card--booking) .yearbar { display: none; }
+	/* Four kinds in one row, the date beside its shortcuts, and the invoicing
+	   note after the fields, so rig and hours come up on the first screen. */
+	.stack:has(> .summary-card--booking) { gap: .5rem; }
+	.stack:has(> .summary-card--booking) .account-workspace { padding-top: .25rem; gap: .5rem; }
+	.booking.card { padding-top: .6rem; }
+	.booking .booking__fields { gap: .5rem; }
+	.booking .seg--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	.booking .seg--four .seg__item { padding-inline: .1rem; font: 600 .76rem/1.15 var(--font-body); }
+	.booking div:has(> .date-shortcuts) { display: flex; align-items: flex-end; gap: .4rem; }
+	.booking div:has(> .date-shortcuts) > .field { flex: 1 1 auto; min-width: 0; margin: 0; }
+	.booking .date-shortcuts { flex: 0 0 auto; display: flex; gap: .3rem; margin: 0; }
+	.booking__fields > [data-booking-direction-note] { order: 9; }
+	.booking label.field:has(> [data-mode-select]) > span:first-child { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+	.booking label.field:has(> [data-mode-select]) { position: relative; }
+}
+
+/* Neighbour list tools: search, payment state and order share one row. */
+.listtools .field { margin: 0; }
+
+/* Booking journal on phones: the filter card is three compact rows, so the
+   first bookings are visible without scrolling. Captions stay available to
+   assistive technology. */
+@media (max-width: 600px) {
+	.entries-filter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
+	.entries-filter__quick, .entries-filter__actions { display: contents; }
+	.entries-filter__quick > .field { position: relative; margin: 0; }
+	.entries-filter__quick > .field > span:first-child { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+	.entries-filter__quick > .field:nth-child(2) { grid-area: 1 / 1 / 2 / -1; }
+	.entries-filter__quick > .field:nth-child(1) { grid-area: 2 / 1; }
+	.entries-filter__actions > button { grid-area: 2 / 2; }
+	.entries-filter > details { grid-area: 3 / 1; border-top: 0; padding-top: 0; min-width: 0; }
+	.entries-filter > details > summary > .small { display: none; }
+	.entries-filter__actions > a { grid-area: 3 / 2; }
+	.entries-filter > details[open] { grid-column: 1 / -1; }
+	.entries-filter:has(> details[open]) .entries-filter__actions > a { grid-area: 4 / 1 / 5 / -1; }
+}
+
+/* Narrow phones: the amount in the save bar is never covered by the button. */
+@media (max-width: 420px) {
+	.savebar { gap: .5rem; }
+	.savebar .btn { padding-inline: .7rem; }
+	.savebar__sum strong { font-size: 1.05rem; }
+}

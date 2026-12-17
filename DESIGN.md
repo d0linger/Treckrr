@@ -156,9 +156,9 @@ The palette reads as technical paper and agricultural machinery: green provides 
 
 ## Layout
 
-The application is mobile-first. Authenticated pages use a bottom tab bar on narrow screens and dock the same navigation as a 212px left rail at 1024px. The sticky app bar and optional year bar form one chassis. Primary content stays in a centered 720px work column (940px from 900px viewport width); dense datasets may use responsive grids or controlled horizontal table scrolling. From 1100px the booking form places its calculation and save action in a sticky column beside the fields; below that they follow the fields, and on phones the amount and the save action stay in a bar above the tab bar.
+The application is mobile-first. Authenticated pages use a bottom tab bar on narrow screens and dock the same navigation as a 212px left rail at 1024px. The bar carries the daily destinations only: Übersicht, Buchungen, the signal-coloured booking action (writers only), Nachbarn, and "Mehr", which opens the drawer; the set-up pages Jahre and Grundlagen live in the drawer there, while the desktop rail has room to list them itself and drops "Mehr". The sticky app bar and optional year bar form one chassis. On phones the app bar is a single row: the menu button yields to "Mehr" and a long title takes at most two lines. Primary content stays in a centered 720px work column (940px from 900px viewport width); dense datasets may use responsive grids or controlled horizontal table scrolling. From 1100px the booking form places its calculation and save action in a sticky column beside the fields; below that they follow the fields, and on phones the amount and the save action stay in a bar above the tab bar. The phone booking view is compact so that rig and hours are reachable on the first screen: the account band is one line, the year bar is hidden there, and captions that repeat a visible choice are kept for assistive technology only.
 
-Use a compact rhythm built from roughly 4px, 8px, 12px, and 16px increments. Shared controls are at least 44px high on narrow or coarse-pointer devices. At 480px, redundant app-bar actions may yield to their drawer equivalent so titles remain legible.
+Use a compact rhythm built from roughly 4px, 8px, 12px, and 16px increments. Shared controls are at least 44px high on narrow or coarse-pointer devices. Redundant app-bar actions may yield to their drawer or tab-bar equivalent so titles remain legible.
 
 ## Elevation & Depth
 
@@ -219,7 +219,7 @@ Sheets use gently technical 10px corners; controls and small plates use 6–8px 
 
 ### Navigation
 
-The chassis uses mono labels and explicit active state. Mobile uses four bottom destinations; desktop docks them as an unnumbered left rail, since the destinations are not a sequence. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
+The chassis uses mono labels and explicit active state. Mobile uses a bottom bar of daily destinations plus "Mehr"; desktop docks them as an unnumbered left rail, since the destinations are not a sequence. Active links carry `aria-current`, and drawer/palette overlays contain and restore keyboard focus.
 
 ### Werkblatt Backdrop
 

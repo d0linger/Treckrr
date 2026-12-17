@@ -3,7 +3,7 @@
 {{$v := or .BookingValues (dict)}}{{$kind := or (index $v "booking_kind") "equipment"}}{{$direction := or (index $v "booking_direction") "out"}}{{$mode := or (index $v "mode") "gespann"}}{{$unit := index $v "unit"}}
 <form method="post" action="{{or .BookingAction "/entries"}}" class="card form booking" data-entry-form data-unified-booking
 	{{if .BookingEdit}}data-entry-edit{{else}}data-entry-create{{if and (not .BookingCopy) (not .BookingPrefilled)}} data-entry-defaults{{end}}{{end}}
- data-pricing-url="/api/base/{{.Base.ID}}/pricing"{{with .MeterReadingsJSON}} data-meter-last="{{.}}"{{end}}{{with .PriceTermsJSON}} data-price-terms="{{.}}"{{end}}{{if .Base.HasBillingRule}} data-billing-increment="{{numInput .Base.BillingIncrementH}}" data-billing-minimum="{{numInput .Base.MinimumH}}"{{end}} data-neighbor-name="{{.Neighbor.Name}}" {{if .BookingLocked}}data-booking-locked{{end}}>
+ data-pricing-url="/api/base/{{.Base.ID}}/pricing"{{with .MeterReadingsJSON}} data-meter-last="{{.}}"{{end}}{{with .PriceTermsJSON}} data-price-terms="{{.}}"{{end}}{{if .Base.HasBillingRule}} data-billing-increment="{{numInput .Base.BillingIncrementH}}" data-billing-minimum="{{numInput .Base.MinimumH}}"{{end}} data-neighbor-name="{{.Neighbor.Name}}"{{if and (not .BookingEdit) (not .BookingCopy)}}{{with .Remaining}} data-balance="{{.StringFixed 2}}"{{end}}{{end}} {{if .BookingLocked}}data-booking-locked{{end}}>
 	<input type="hidden" name="booking_form_version" value="{{or .BookingFormVersion "3"}}">
 	<input type="hidden" name="year_id" value="{{.Year.ID}}">
 	<input type="hidden" name="neighbor_id" value="{{.Neighbor.ID}}">
