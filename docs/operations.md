@@ -336,10 +336,14 @@ BusyBox 1.38.0-r9, OpenSSL 3.5.10-r0, libxml2 2.13.9-r5). It replaced
 were below Alpine's security fixes.
 The scheduled supply-chain workflow scans this exact Compose reference for both
 supported architectures. Its application-image results do not cover the database.
-On 21 December 2026 Trivy 0.77.0 scans of AMD64 and ARM64 (High/Critical,
-fixable only) each reported 3 detections in Alpine packages (one BusyBox advisory, down from 21 in
-the previous digest) and 31 in the Go standard library embedded in gosu, which
-only an upstream rebuild of the official image can fix.
+On 21 December 2026, Trivy 0.77.0 scans of AMD64 and ARM64 (High/Critical,
+fixable only) each reported:
+- 3 Alpine package detections: one remaining BusyBox advisory, which affects
+  busybox, busybox-binsh and ssl_client. The same scan of the previous digest
+  reported 21.
+- 31 detections in the Go standard library embedded in gosu. Only an upstream
+  rebuild of the official image can fix these.
+
 Before moving the pin, check the entire candidate image, including gosu, with
 current advisory data. Run the PG18 financial and restore tests, and update the
 Compose profiles and the billing parity harness together.
