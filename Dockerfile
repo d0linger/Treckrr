@@ -17,7 +17,7 @@
 # The build stage runs on the builder's own platform and cross-compiles for the
 # target: a CGO-free Go build needs no emulation, so an arm64 image does not
 # compile under QEMU. BuildKit sets BUILDPLATFORM, TARGETOS and TARGETARCH.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 WORKDIR /src
 
