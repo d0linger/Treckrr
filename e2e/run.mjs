@@ -64,7 +64,8 @@ try {
   const runAndPublish = [
     'out=/tmp/treckrr-test-results',
     'publish() { if [ -d "$out" ]; then cp -R "$out"/. /work/e2e/test-results/; fi; }',
-    'npx playwright test --output="$out" "$@" & pid=$!',
+    // The CLI itself, not npx, so the signal and the wait reach Playwright.
+    './node_modules/.bin/playwright test --output="$out" "$@" & pid=$!',
     'trap \'kill -TERM "$pid" 2>/dev/null; wait "$pid"; publish; exit 143\' INT TERM',
     'wait "$pid"; status=$?',
     'publish || status=1',
