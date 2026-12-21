@@ -55,8 +55,16 @@ try {
   // --visual runs only the visual regression projects on this fresh stack.
   const visual = process.argv.includes('--visual');
   const args = process.argv.slice(2).filter((arg) => arg !== '--visual');
+  // Playwright saves downloads under its output directory. Chromium 161
+  // (Playwright 1.66.1) cancels every download written to a Docker Desktop
+  // bind mount from a Windows host, so the run writes to a container-local
+  // directory and copies the results to the mounted folder when it ends.
+  const output = '/tmp/treckrr-test-results';
   await docker(['run', '--rm', '--no-deps', ...(visual ? ['-e', 'TRECKRR_E2E_VISUAL=1'] : []),
-    'browser', 'npx', 'playwright', 'test', ...args]);
+    'browser', 'sh', '-c',
+    `npx playwright test --output=${output} "$@"; status=$?; ` +
+    `if [ -d ${output} ]; then cp -R ${output}/. /work/e2e/test-results/ || status=1; fi; exit $status`,
+    'playwright-test', ...args]);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
