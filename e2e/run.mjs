@@ -58,13 +58,20 @@ try {
   // Playwright saves downloads under its output directory. Chromium 161
   // (Playwright 1.66.1) cancels every download written to a Docker Desktop
   // bind mount from a Windows host, so the run writes to a container-local
-  // directory and copies the results to the mounted folder when it ends.
-  const output = '/tmp/treckrr-test-results';
+  // directory and copies the results to the mounted folder when it ends. A
+  // stop signal (interrupt, or `compose down` during cleanup) stops Playwright
+  // and still copies what the run has written before the container goes away.
+  const runAndPublish = [
+    'out=/tmp/treckrr-test-results',
+    'publish() { if [ -d "$out" ]; then cp -R "$out"/. /work/e2e/test-results/; fi; }',
+    'npx playwright test --output="$out" "$@" & pid=$!',
+    'trap \'kill -TERM "$pid" 2>/dev/null; wait "$pid"; publish; exit 143\' INT TERM',
+    'wait "$pid"; status=$?',
+    'publish || status=1',
+    'exit "$status"',
+  ].join('\n');
   await docker(['run', '--rm', '--no-deps', ...(visual ? ['-e', 'TRECKRR_E2E_VISUAL=1'] : []),
-    'browser', 'sh', '-c',
-    `npx playwright test --output=${output} "$@"; status=$?; ` +
-    `if [ -d ${output} ]; then cp -R ${output}/. /work/e2e/test-results/ || status=1; fi; exit $status`,
-    'playwright-test', ...args]);
+    'browser', 'sh', '-c', runAndPublish, 'playwright-test', ...args]);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
