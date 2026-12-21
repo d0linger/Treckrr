@@ -2,10 +2,14 @@
 # Usage: `make check` before committing; `make run` to start the app.
 
 IMG    := golang:1.27.5-alpine3.25
+# Alpine 3.25 ships PostgreSQL clients 17-19 only. The PG16 test run takes its
+# matching pg_dump/psql from the same Go release on Alpine 3.24.
+IMG_PG16 := golang:1.27.5-alpine3.24
 LINT   := golangci/golangci-lint:v2.16.0
 PG_MAJOR ?= 18
+TEST_IMG := $(if $(filter 16,$(PG_MAJOR)),$(IMG_PG16),$(IMG))
 GO     := docker run --rm -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.5 $(IMG) sh -c
-GOTEST := docker run --rm --network treckrr-itest -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.5 -e PG_MAJOR="$(PG_MAJOR)" -e TEST_DATABASE_URL="$(TEST_DATABASE_URL)" -e TEST_INVOICE_MIGRATION_DATABASES="$(TEST_INVOICE_MIGRATION_DATABASES)" $(IMG) sh -c
+GOTEST := docker run --rm --network treckrr-itest -v "$(CURDIR):/src" -v treckrr-gomod:/go/pkg/mod -w /src -e GOTOOLCHAIN=go1.27.5 -e PG_MAJOR="$(PG_MAJOR)" -e TEST_DATABASE_URL="$(TEST_DATABASE_URL)" -e TEST_INVOICE_MIGRATION_DATABASES="$(TEST_INVOICE_MIGRATION_DATABASES)" $(TEST_IMG) sh -c
 
 .PHONY: help run down logs demo demo-down demo-reset build vet fmt fmt-check lint deadcode test test-unit test-parity check
 
