@@ -329,18 +329,21 @@ RP_ORIGIN=https://treckrr.example.org
 
 ## Rootless and hardened deployment
 
-The database uses the digest-pinned official PostgreSQL 18 Alpine image. On
-5 December 2026 its published digest was still `0115267ab5a5…`. It includes
-BusyBox, OpenSSL and libxml2 packages below Alpine 3.24's security fixes.
-Keep this update pending until an official PG18 image includes BusyBox
-1.37.0-r32, OpenSSL 3.5.10-r0 and libxml2 2.13.9-r5 or later fixed versions.
+The database uses the digest-pinned official PostgreSQL 18 Alpine image. Since
+21 December 2026 the pin is `8b91ad9fee48…` (PostgreSQL 18.7 on Alpine 3.25.1,
+BusyBox 1.38.0-r9, OpenSSL 3.5.10-r0, libxml2 2.13.9-r5). It replaced
+`0115267ab5a5…` (Alpine 3.24.4), whose BusyBox, OpenSSL and libxml2 packages
+were below Alpine's security fixes.
 The scheduled supply-chain workflow scans this exact Compose reference for both
 supported architectures. Its application-image results do not cover the database.
-The December 5 AMD64 scan reported 14 fixable High detections in Alpine packages
-and 26 High/Critical detections in the Go standard library embedded in gosu.
-Check the entire candidate image, including gosu, with current advisory data. Run the PG18
-financial and restore tests, and update the Compose profiles and the billing
-parity harness together. [Alpine 3.24 security data](https://secdb.alpinelinux.org/v3.24/)
+On 21 December 2026 Trivy 0.77.0 scans of AMD64 and ARM64 (High/Critical,
+fixable only) each reported 3 detections in Alpine packages (one BusyBox advisory, down from 21 in
+the previous digest) and 31 in the Go standard library embedded in gosu, which
+only an upstream rebuild of the official image can fix.
+Before moving the pin, check the entire candidate image, including gosu, with
+current advisory data. Run the PG18 financial and restore tests, and update the
+Compose profiles and the billing parity harness together.
+[Alpine 3.25 security data](https://secdb.alpinelinux.org/v3.25/)
 
 The shipped Compose file is hardened by default; nothing below needs to be
 switched on.

@@ -130,7 +130,7 @@ try {
   await run('docker', ['run', '-d', '--rm', '--name', dbName, '--label', `treckrr.validation=${id}`,
     '--network', 'none', '--tmpfs', '/var/lib/postgresql',
     '-e', 'POSTGRES_USER=treckrr_test', '-e', 'POSTGRES_PASSWORD=synthetic-test-only', '-e', 'POSTGRES_DB=treckrr_parity_admin',
-    'postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71'], 'database');
+    'postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5'], 'database');
   databaseCreated = true;
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt++) {
