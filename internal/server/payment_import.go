@@ -65,6 +65,25 @@ func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
 	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
 }
 
+// assignField and the hash of a credit name its field in the preview form.
+const assignField = "assign_"
+
+// previewListsOnly reports whether the file still yields every credit that the
+// preview showed. After an update it may be read differently, and a credit
+// missing now would be left out without a word.
+func previewListsOnly(form url.Values, txns []bankimport.Txn) bool {
+	listed := make(map[string]bool, len(txns))
+	for _, t := range txns {
+		listed[t.Hash] = true
+	}
+	for field := range form {
+		if hash, ok := strings.CutPrefix(field, assignField); ok && !listed[hash] {
+			return false
+		}
+	}
+	return true
+}
+
 // Choice is what the preview submits for an automatic assignment. The invoice ID
 // alone means that the operator chose it.
 func (r paymentImportRow) Choice() string {
@@ -77,7 +96,7 @@ func (r paymentImportRow) Choice() string {
 // confirm holds the credit to what the preview submitted: the assignment shown
 // there, the invoice chosen by the operator, or none.
 func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.InvoiceRefTarget) {
-	field := "assign_" + r.Txn.Hash
+	field := assignField + r.Txn.Hash
 	choice := choices.Get(field)
 	if choice == r.Choice() {
 		return
@@ -419,6 +438,11 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 	txns, perr := bankimport.Parse(raw)
 	if perr != nil {
 		s.setFlash(w, r, "error", perr.Error())
+		redirect(w, r, "/payments/import")
+		return
+	}
+	if !previewListsOnly(r.PostForm, txns) {
+		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, "/payments/import")
 		return
 	}

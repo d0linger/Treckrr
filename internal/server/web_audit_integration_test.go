@@ -121,6 +121,14 @@ func TestPaymentImportByTokenIntegration(t *testing.T) {
 	if !strings.Contains(unconfirmed, "0 Zahlung(en) importiert") || !strings.Contains(unconfirmed, msgAssignmentChanged) {
 		t.Error("an unconfirmed assignment is not reported")
 	}
+	// Neither does one that lists a credit the file does not hold.
+	outdated := url.Values{assignField + "gone": {""}}
+	for field, value := range form {
+		outdated[field] = value
+	}
+	if page := e.post("/payments/import", outdated); !strings.Contains(page, msgImportExpired) {
+		t.Error("an outdated preview was accepted")
+	}
 	done := e.post("/payments/import", form)
 	if !strings.Contains(done, "1 Zahlung(en) importiert") {
 		t.Errorf("commit flash does not report the booked credit")
