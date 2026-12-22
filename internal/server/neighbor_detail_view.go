@@ -20,8 +20,7 @@ type neighborDetailView struct {
 	Neighbor           *models.Neighbor
 	Entries            []models.Entry
 	BookingCount       int
-	LinkedFrom         map[int64]int64
-	PairLabel          map[int64]string
+	Links              map[int64]entryLinks
 	TotalCost          decimal.Decimal
 	TotalHours         decimal.Decimal
 	Ledger             []models.LedgerEntry
@@ -70,8 +69,7 @@ func (v neighborDetailView) bind(data pageData) {
 	data["Neighbor"] = v.Neighbor
 	data["Entries"] = v.Entries
 	data["BookingCount"] = v.BookingCount
-	data["LinkedFrom"] = v.LinkedFrom
-	data["PairLabel"] = v.PairLabel
+	data["Links"] = v.Links
 	data["TotalCost"] = v.TotalCost
 	data["TotalHours"] = v.TotalHours
 	data["Ledger"] = v.Ledger

@@ -245,6 +245,10 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		s.rejectUnifiedBooking(w, r, "Diese Buchung ist keine eigene Leistung.")
 		return
 	}
+	if msg := orphanedRigMessage(existing, draft.Entry, draft.MachineIDs); msg != "" {
+		s.rejectUnifiedBooking(w, r, msg)
+		return
+	}
 	draft.Entry.ID = existing.ID
 	helpers := bookingHelpers(draft.Entry, draft.BookedPeople)
 	if existing.LinkedEntryID != nil {
@@ -259,6 +263,11 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 	if err != nil {
 		s.unifiedBookingError(w, r, err)
 		return
+	}
+	if existing.LinkedEntryID != nil {
+		// UpdateEntryGroup audits itself; a single linked helper does not.
+		s.audit(r, "update", "entry", existing.ID,
+			s.neighborName(r, existing.NeighborID)+" · "+entryUpdateDetail(existing, draft.Entry))
 	}
 	s.setFlash(w, r, "success", "Buchung und Personen aktualisiert.")
 	redirect(w, r, neighborBookingsURL(existing.NeighborID, existing.BillingYearID))

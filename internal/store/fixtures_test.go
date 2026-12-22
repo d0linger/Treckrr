@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/d0linger/treckrr/internal/db"
+	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 )
 
@@ -265,4 +266,22 @@ func purgeRootsByID(t *testing.T, ctx context.Context, pool *sql.DB, yearIDs, ne
 	if len(neighborIDs) > 0 {
 		exec(`DELETE FROM neighbors WHERE id = ANY($1)`, neighborIDs)
 	}
+}
+
+func entryIDs(entries []models.Entry) []int64 {
+	ids := make([]int64, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+// groupMembers returns the helpers of a machine booking.
+func groupMembers(t *testing.T, st *store.Store, mainID int64) []int64 {
+	t.Helper()
+	helpers, err := st.EntryCompanions(t.Context(), mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entryIDs(helpers)
 }

@@ -56,7 +56,7 @@ func (s *Server) bookingPeopleFromForm(r *http.Request, kind, _ string, previous
 		seen[rowID] = true
 		if state == "remove" {
 			if existed {
-				prior.Voided = true
+				prior.Voided, prior.Removed = true, true
 				people = append(people, prior)
 			}
 			continue
@@ -126,11 +126,15 @@ func bookingDecimal(raw string) (decimal.Decimal, error) {
 
 // bookingEntryPerson snapshots a person's line without accepting a client total.
 func bookingEntryPerson(p models.BookingPerson, main *models.Entry) *models.Entry {
+	reason := ""
+	if p.Removed {
+		reason = store.RemovedFromGroupReason
+	}
 	return &models.Entry{
 		ID: p.ID, NeighborID: main.NeighborID, BillingYearID: main.BillingYearID,
 		Date: main.Date, TaskLabel: "Mannstunden " + p.Name, Unit: models.UnitMannstunde,
 		Quantity: p.Hours, UnitPrice: p.Rate, Cost: money.Amount(p.Hours, p.Rate),
-		PersonID: p.PersonID, PersonName: p.Name, Voided: p.Voided,
+		PersonID: p.PersonID, PersonName: p.Name, Voided: p.Voided, VoidReason: reason,
 		RequestFingerprint: main.RequestFingerprint, FieldID: main.FieldID, FieldLabel: main.FieldLabel,
 	}
 }

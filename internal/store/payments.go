@@ -56,6 +56,9 @@ type PaymentResult struct {
 var (
 	// ErrPaymentAmount rejects a zero or negative payment amount.
 	ErrPaymentAmount = errors.New("payment amount must be greater than zero")
+	// ErrPaymentDate rejects a missing date. PostgreSQL stores year 1 happily, but
+	// the allocation plan refuses such a payment and the account stops loading.
+	ErrPaymentDate = errors.New("payment date is required")
 	// ErrSkontoYearCompleted refuses a Skonto in a completed year BEFORE the
 	// payment is recorded: the credit note is a tax document and completed
 	// years are locked for those, while the payment alone would still be valid.
@@ -83,6 +86,9 @@ func (s *Store) RecordPayment(ctx context.Context, in PaymentInput) (PaymentResu
 	amount := models.RoundMoney(in.Amount)
 	if !amount.IsPositive() {
 		return PaymentResult{}, ErrPaymentAmount
+	}
+	if in.PaidOn.IsZero() {
+		return PaymentResult{}, ErrPaymentDate
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -216,6 +222,9 @@ func (s *Store) UpdatePayment(ctx context.Context, id int64, amount decimal.Deci
 	amount = models.RoundMoney(amount)
 	if !amount.IsPositive() {
 		return false, ErrPaymentAmount
+	}
+	if paidOn.IsZero() {
+		return false, ErrPaymentDate
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

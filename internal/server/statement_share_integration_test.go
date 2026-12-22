@@ -27,6 +27,9 @@ func TestStatementShareIntegration(t *testing.T) {
 		"unit": {"Pauschale"}, "quantity": {"1"}, "unit_price": {"120"},
 		"task_label": {"SICHTBARE LEISTUNG"}, "note": {"PRIVATE NOTIZ"},
 	})
+	e.post(fmt.Sprintf("/neighbors/%d/payments", e.neighborID), url.Values{
+		"year_id": {itoa64(e.yearID64)}, "amount": {"5"}, "paid_on": {fmt.Sprintf("%d-05-13", e.year)}, "note": {"PRIVATE ZAHLUNGSNOTIZ"},
+	})
 	account := fmt.Sprintf("/neighbors/%d?year=%d", e.neighborID, e.yearID64)
 	created := e.post(fmt.Sprintf("/neighbors/%d/zwischenstand/share?year=%d", e.neighborID, e.yearID64), url.Values{"days": {"7"}})
 	match := statementLinkRe.FindStringSubmatch(created)
@@ -61,7 +64,7 @@ func TestStatementShareIntegration(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("public statement: status %d", status)
 	}
-	for _, want := range []string{"Zwischenstand", `id="beleg"`, "SICHTBARE LEISTUNG", "Leistungen netto", "Noch nicht abgerechnet 120,00",
+	for _, want := range []string{"Zwischenstand", `id="beleg"`, "SICHTBARE LEISTUNG", "Leistungen netto", `<span class="beleg__t">Zahlung</span>`, "−5,00", "Noch nicht abgerechnet 120,00",
 		"120,00", "Das ist noch keine Rechnung", "/s/konto/" + token + "/preisblatt.pdf", "Preisblatt mit allen Sätzen (PDF)"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("public statement lacks %q", want)
@@ -69,7 +72,7 @@ func TestStatementShareIntegration(t *testing.T) {
 	}
 	// The public Beleg is a projection: calculation paths, document history and
 	// every operator control of the authenticated Beleg stay behind the login.
-	for _, forbidden := range []string{"PRIVATE NOTIZ", "Abmelden", "/entries/", "Rechenweg", "beleg__calc",
+	for _, forbidden := range []string{"PRIVATE NOTIZ", "PRIVATE ZAHLUNGSNOTIZ", "Abmelden", "/entries/", "Rechenweg", "beleg__calc",
 		"Belegverlauf", "data-beleg-share", "data-beleg-grund", "/neighbors/"} {
 		if strings.Contains(page, forbidden) {
 			t.Errorf("public statement leaks %q", forbidden)

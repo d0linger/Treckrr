@@ -104,11 +104,7 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 	if err := st.CreateRecurring(ctx, sourceB, nid, tmpl(gonePID, goneName), "weekly", today); err != nil {
 		t.Fatalf("rule B: %v", err)
 	}
-	partnerB, err := st.LinkedPartnerID(ctx, sourceB)
-	if err != nil {
-		t.Fatalf("source companion: %v", err)
-	}
-	if err := st.DeleteEntryPair(ctx, sourceB, partnerB); err != nil {
+	if _, err := st.DeleteEntryGroup(ctx, sourceB, groupMembers(t, st, sourceB)); err != nil {
 		t.Fatalf("delete source pair: %v", err)
 	}
 	if _, err := pool.ExecContext(ctx, `DELETE FROM persons WHERE id=$1`, gonePID); err != nil {
@@ -325,11 +321,12 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
+				clicked, linked := machineID, partnerID
 				if fromCompanion {
-					done <- st.DeleteEntryPair(lockCtx, partnerID, machineID)
-				} else {
-					done <- st.DeleteEntryPair(lockCtx, machineID, partnerID)
+					clicked, linked = partnerID, machineID
 				}
+				_, err := st.DeleteEntryGroup(lockCtx, clicked, []int64{linked})
+				done <- err
 			}()
 			// Wait for the delete to block on our source lock. If it locks the
 			// companion first, acquiring the series' second lock will fail.

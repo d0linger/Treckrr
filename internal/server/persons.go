@@ -70,12 +70,7 @@ func (s *Server) personForm(w http.ResponseWriter, r *http.Request) (name string
 	if s.tooLong(w, r, "Notiz", note, maxNoteLen) {
 		return "", rate, "", false
 	}
-	if s.tooLong(w, r, "Stundensatz", r.FormValue("hourly_rate"), maxDecimalLen) {
-		return "", rate, "", false
-	}
-	rate = formDecimal(r, "hourly_rate")
-	if rate.IsNegative() {
-		s.setFlash(w, r, "error", "Der Stundensatz darf nicht negativ sein.")
+	if rate, ok = s.catalogDecimal(w, r, "hourly_rate", "Stundensatz", false); !ok {
 		return "", rate, "", false
 	}
 	return name, rate, note, true
@@ -278,9 +273,13 @@ func (s *Server) handleMannstundenAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	rate := person.HourlyRate
-	if override := formDecimal(r, "hourly_rate"); override.IsPositive() {
-		rate = override
+	rate, ok := s.catalogDecimal(w, r, "hourly_rate", "Stundensatz", false)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
+	if rate.IsZero() {
+		rate = person.HourlyRate
 	}
 	if !rate.IsPositive() {
 		s.setFlash(w, r, "error", "Für diese Person ist kein Stundensatz hinterlegt — bitte einen Satz angeben.")

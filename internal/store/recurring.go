@@ -74,7 +74,7 @@ func (s *Store) CreateRecurringUntil(ctx context.Context, sourceEntryID, neighbo
 		companionHours, companionRate = t.Companion.Hours.String(), t.Companion.Rate.String()
 	}
 	// Recheck and lock the source and selected companion through insertion.
-	// Ascending IDs match DeleteEntryPair, avoiding a source/companion deadlock.
+	// Ascending IDs match DeleteEntryGroup, avoiding a source/companion deadlock.
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, voided FROM entries
 		 WHERE id=$1 OR (linked_entry_id=$1 AND person_id=$2 AND unit_price=$4::numeric

@@ -75,7 +75,7 @@ func (s *Store) VoidBookings(ctx context.Context, refs []BookingRef, voided bool
 	if err := lockBulkBookingAccounts(ctx, tx, entryIDs, ledgerIDs); err != nil {
 		return 0, err
 	}
-	const entryQuery = `UPDATE entries b SET voided=$2,void_reason=CASE WHEN $2 THEN $3 ELSE '' END
+	const entryQuery = `UPDATE entries b SET voided=$2,void_reason=CASE WHEN $2 THEN $3 ELSE '' END,voided_at=CASE WHEN $2 THEN statement_timestamp() END
 		 WHERE b.id=ANY($1) AND b.voided<>$2
 		 AND EXISTS(SELECT 1 FROM billing_year_neighbors m WHERE m.billing_year_id=b.billing_year_id AND m.neighbor_id=b.neighbor_id)
 		 AND EXISTS(SELECT 1 FROM billing_years y WHERE y.id=b.billing_year_id AND y.status<>'completed')

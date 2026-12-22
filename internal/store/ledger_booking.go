@@ -202,12 +202,15 @@ func (s *Store) UpdateLedgerBooking(ctx context.Context, id int64, in LedgerBook
 	if err := lockMutableBookingAccount(ctx, tx, yearID, neighborID); err != nil {
 		return err
 	}
-	var storedKind string
-	var incoming bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(booking->>'kind',''), amount<0 FROM neighbor_ledger WHERE id=$1 FOR UPDATE`, id).Scan(&storedKind, &incoming); err != nil {
+	before, err := ledgerForUpdate(ctx, tx, id)
+	if err != nil {
 		return err
 	}
-	if storedKind != in.Booking.Kind || incoming != in.Incoming {
+	var storedKind string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(booking->>'kind','') FROM neighbor_ledger WHERE id=$1`, id).Scan(&storedKind); err != nil {
+		return err
+	}
+	if storedKind != in.Booking.Kind || before.Amount.IsNegative() != in.Incoming {
 		return ErrBookingKindLocked
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE neighbor_ledger SET amount=$2, description=$3, posting_date=$4, booking=$5
@@ -222,7 +225,8 @@ func (s *Store) UpdateLedgerBooking(ctx context.Context, id int64, in LedgerBook
 	if n == 0 {
 		return ErrNotFound
 	}
-	if err := addAuditTx(ctx, tx, "ledger_update", "ledger", strconv.FormatInt(id, 10), fmt.Sprintf("structured; %s", ledgerAuditState(amount, in.Date, false))); err != nil {
+	if err := addAuditTx(ctx, tx, "ledger_update", "ledger", strconv.FormatInt(id, 10), fmt.Sprintf("structured; before{%s} after{%s}",
+		ledgerAuditState(before.Amount, before.Date, before.Voided), ledgerAuditState(amount, in.Date, before.Voided))); err != nil {
 		return err
 	}
 	return tx.Commit()

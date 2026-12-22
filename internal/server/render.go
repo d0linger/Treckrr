@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
 
+	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/web"
 )
 
@@ -333,6 +335,62 @@ func formInt64Ptr(r *http.Request, name string) *int64 {
 // "." as the decimal separator (German users type commas). Empty/invalid -> 0.
 func formDecimal(r *http.Request, name string) decimal.Decimal {
 	return parseGermanDecimal(r.FormValue(name))
+}
+
+// catalogDecimal reads a non-negative price or size. Unlike formDecimal it
+// refuses unreadable input: storing 0 for a typing mistake would change every
+// price calculated from the field. Empty means 0 unless the form requires it.
+// On false the German message is set and the caller redirects.
+func (s *Server) catalogDecimal(w http.ResponseWriter, r *http.Request, name, label string, required bool) (decimal.Decimal, bool) {
+	raw := trimmed(r, name)
+	if s.tooLong(w, r, label, raw, maxDecimalLen) {
+		return decimal.Zero, false
+	}
+	if raw == "" && !required {
+		return decimal.Zero, true
+	}
+	if groupedThousands.MatchString(raw) {
+		s.setFlash(w, r, "error", label+": "+msgNumberGrouping)
+		return decimal.Zero, false
+	}
+	value, ok := parseGermanDecimalOK(raw)
+	if !ok || value.IsNegative() {
+		s.setFlash(w, r, "error", label+" muss eine nichtnegative Zahl sein.")
+		return decimal.Zero, false
+	}
+	return value, true
+}
+
+// groupedThousands matches "1.500": a German reader means 1500, the parser reads
+// 1.5. Fields for money and prices refuse it instead of choosing a meaning.
+var groupedThousands = regexp.MustCompile(`^\s*[+-]?[1-9]\d{0,2}\.\d{3}\s*$`)
+
+const msgNumberGrouping = "Bitte ohne Tausenderpunkt und mit Dezimalkomma eingeben, zum Beispiel 1500 oder 2,955."
+
+// groupedPriceMessage checks the price fields of a booking form. They allow four
+// decimals and are prefilled with a decimal point, so "1.255" may be the form's
+// own value; "1.250" is not, because a prefill has no trailing zeros.
+func groupedPriceMessage(r *http.Request) string {
+	for _, field := range []string{"amount", "unit_price", "partner_rate", "person_rate", "partner_person_rate"} {
+		for _, raw := range r.Form[field] {
+			if groupedThousands.MatchString(raw) && strings.HasSuffix(strings.TrimSpace(raw), "0") {
+				return msgNumberGrouping
+			}
+		}
+	}
+	return ""
+}
+
+// moneyInputError explains why a typed amount cannot be used as euros and
+// cents, or returns "". raw is the text that amount was parsed from.
+func moneyInputError(raw string, amount decimal.Decimal) string {
+	switch {
+	case groupedThousands.MatchString(raw):
+		return msgNumberGrouping
+	case models.HasSubCent(amount):
+		return msgMoneyCents
+	}
+	return ""
 }
 
 // maxDecimalLen bounds the input decimal parsing will even attempt. Building the

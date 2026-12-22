@@ -145,8 +145,13 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		// the basis. Repricing one as if it were a rig yields rate 0 and cost 0 —
 		// applying that would wipe every Pauschale/ha/Ballen booking to zero. The
 		// old tractor guard excluded them by accident; this excludes them on purpose.
+		//
+		// Deleting a tractor or load level clears the booking's reference but keeps
+		// its label. Such a booking had a rig that no longer resolves; pricing it as
+		// machines-only would silently drop the tractor's share.
 		hourly := e.Unit == "" || e.Unit == "h"
-		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil && len(emMap[e.ID]) > 0
+		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil &&
+			e.TractorLabel == "" && e.LoadLabel == "" && len(emMap[e.ID]) > 0
 		var t *models.Tractor
 		var l *models.LoadLevel
 		if hourly && e.TractorID != nil && e.LoadLevelID != nil {
@@ -340,7 +345,7 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 		return 0, oldTotal, newTotal, e
 	}
 	// Same optimistic treatment the per-booking guard below uses, one level up.
-	revNow, e := s.basisRevisionTx(ctx, tx, yearID)
+	revNow, e := lockBasisRevision(ctx, tx, yearID)
 	if e != nil {
 		return 0, oldTotal, newTotal, e
 	}
@@ -393,6 +398,14 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 		if n == 0 {
 			return 0, oldTotal, newTotal, ErrRecalcConflict
 		}
+		// The machine shares belong to the price just written; statistics read them.
+		machineIDs, e := entryMachineIDsTx(ctx, tx, r.EntryID)
+		if e != nil {
+			return 0, oldTotal, newTotal, e
+		}
+		if e := replaceEntryMachineSnapshotsTx(ctx, tx, r.EntryID, machineIDs); e != nil {
+			return 0, oldTotal, newTotal, e
+		}
 		updated++
 		oldTotal = oldTotal.Add(r.OldCost)
 		newTotal = newTotal.Add(r.NewCost)
@@ -419,10 +432,11 @@ func (s *Store) basisRevision(ctx context.Context, yearID int64) (time.Time, err
 	return ts, err
 }
 
-// basisRevisionTx is basisRevision read through an open transaction.
-func (s *Store) basisRevisionTx(ctx context.Context, tx *sql.Tx, yearID int64) (time.Time, error) {
+// lockBasisRevision is basisRevision for a transaction that goes on to use the
+// basis: price edits wait until it ends, so it reads the values of this revision.
+func lockBasisRevision(ctx context.Context, tx *sql.Tx, yearID int64) (time.Time, error) {
 	var ts time.Time
-	err := tx.QueryRowContext(ctx, basisRevisionSQL, yearID).Scan(&ts)
+	err := tx.QueryRowContext(ctx, basisRevisionSQL+` FOR SHARE OF b`, yearID).Scan(&ts)
 	return ts, err
 }
 

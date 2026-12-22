@@ -217,21 +217,22 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 	}
 
 	machineMap, err := copyRows(ctx, tx,
-		`SELECT id, name, working_width, cost_per_ab, active, category, sort_order, self_cost_per_h FROM machines WHERE base_id=$1`, srcBaseID,
+		`SELECT id FROM machines WHERE base_id=$1`, srcBaseID,
 		func(scan func(...any) error) (int64, func(int64) (int64, error), error) {
 			var oldID int64
-			var name, category string
-			var ab, cost, selfCost decimal.Decimal
-			var active bool
-			var sortOrder int
-			if err := scan(&oldID, &name, &ab, &cost, &active, &category, &sortOrder, &selfCost); err != nil {
+			if err := scan(&oldID); err != nil {
 				return 0, nil, err
 			}
 			insert := func(nb int64) (int64, error) {
 				var nid int64
 				err := tx.QueryRowContext(ctx,
-					`INSERT INTO machines (base_id,name,working_width,cost_per_ab,active,category,sort_order,self_cost_per_h)
-					 VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, nb, name, ab, cost, active, category, sortOrder, selfCost).Scan(&nid)
+					`INSERT INTO machines (base_id, name, working_width, cost_per_ab, active, category, sort_order,
+					        self_cost_per_h, acquisition_cost, residual_value, useful_years, annual_hours,
+					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost)
+					 SELECT $1, name, working_width, cost_per_ab, active, category, sort_order,
+					        self_cost_per_h, acquisition_cost, residual_value, useful_years, annual_hours,
+					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost
+					   FROM machines WHERE id=$2 RETURNING id`, nb, oldID).Scan(&nid)
 				return nid, err
 			}
 			return oldID, insert, nil

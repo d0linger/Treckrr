@@ -72,8 +72,8 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
 	}
@@ -92,8 +92,10 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the optional Skonto up front (before recording anything): a
 	// percentage in [0, 10]. Out of range rejects the whole submission.
-	skonto := parseGermanDecimal(r.FormValue("skonto"))
-	if skonto.IsNegative() || skonto.GreaterThan(decimal.NewFromInt(10)) {
+	// Unreadable text is refused too: read as 0 it would drop the Skonto silently.
+	skonto, okSkonto := parseGermanDecimalOK(r.FormValue("skonto"))
+	okSkonto = okSkonto || trimmed(r, "skonto") == ""
+	if !okSkonto || skonto.IsNegative() || skonto.GreaterThan(decimal.NewFromInt(10)) {
 		s.setFlash(w, r, "error", "Skonto muss zwischen 0 und 10 % liegen.")
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
@@ -113,6 +115,8 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 		SkontoPct: skonto, IdempotencyKey: key, InvoiceID: invoiceID,
 	})
 	switch {
+	case errors.Is(err, store.ErrPaymentDate):
+		s.setFlash(w, r, "error", msgPaymentDate)
 	case errors.Is(err, store.ErrIdempotencyConflict):
 		s.setFlash(w, r, "error", msgFormKeyConflict)
 	case errors.Is(err, store.ErrInvoiceAmbiguous):
@@ -140,6 +144,10 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 
 // User-facing messages shared by the money forms.
 const (
+	// noteBalanceSettled is stored when a remaining balance is settled without a
+	// note. Shared statements recognize it as automatic (publicPaymentNote).
+	noteBalanceSettled    = "Restbetrag beglichen"
+	msgPaymentDate        = "Bitte ein gültiges Zahlungsdatum eingeben."
 	msgMoneyCents         = "Bitte einen Betrag mit höchstens zwei Nachkommastellen eingeben."
 	msgFormKeyConflict    = "Dieses Formular wurde bereits mit anderen Angaben gespeichert — bitte die Seite neu laden und erneut erfassen."
 	msgLedgerTransferEdit = "Ein Übertrag kann nicht einseitig geändert werden — bitte den Übertrag als Ganzes stornieren oder rückgängig machen und neu übernehmen."
@@ -217,7 +225,7 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 		var err error
 		when, err = time.Parse("2006-01-02", raw)
 		if err != nil {
-			s.setFlash(w, r, "error", "Bitte ein gültiges Zahlungsdatum eingeben.")
+			s.setFlash(w, r, "error", msgPaymentDate)
 			redirect(w, r, back)
 			return
 		}
@@ -228,13 +236,15 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if note == "" {
-		note = "Restbetrag beglichen"
+		note = noteBalanceSettled
 	}
 	// The amount is derived from the balance, so it must be read and written in
 	// one locked transaction — see store.SettleRemaining. Reading it here and
 	// passing it down let two concurrent clicks book the same rest twice.
 	booked, err := s.store.SettleRemainingWithMethod(r.Context(), yearID, neighborID, when, note, paymentMethod(r))
 	switch {
+	case errors.Is(err, store.ErrPaymentDate):
+		s.setFlash(w, r, "error", msgPaymentDate)
 	case err != nil:
 		s.setFlash(w, r, "error", "Zahlung konnte nicht verbucht werden.")
 	case booked.IsZero():
@@ -419,8 +429,8 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, back)
 		return
 	}
@@ -432,6 +442,11 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.store.UpdatePayment(r.Context(), id, amount, parsePaidOn(r.FormValue("paid_on")), note, paymentMethod(r))
 	if errors.Is(err, store.ErrImportedPaymentImmutable) {
 		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
+		redirect(w, r, back)
+		return
+	}
+	if errors.Is(err, store.ErrPaymentDate) {
+		s.setFlash(w, r, "error", msgPaymentDate)
 		redirect(w, r, back)
 		return
 	}
@@ -520,8 +535,8 @@ func (s *Server) handleInstallmentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, back)
 		return
 	}

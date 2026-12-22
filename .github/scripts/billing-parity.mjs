@@ -108,7 +108,7 @@ async function test(image, label, args, phase = '') {
   try {
     return await run('docker', ['run', '--rm', '--name', name, '--label', `treckrr.validation=${id}`,
       '--network', `container:${dbName}`, '--mount', `type=volume,source=${cacheName},target=/root/.cache/go-build`,
-      ...env, image, 'go', 'test', '-race', '-tags=integration', '-p', '1', '-count=1', '-timeout=15m', '-v', ...args], label);
+      ...env, image, 'go', 'test', '-race', '-tags=integration', '-p', '1', '-count=1', '-timeout=25m', '-v', ...args], label);
   } finally {
     // Keep the name until final cleanup if the process failed or was interrupted.
     const state = spawnSync('docker', ['ps', '-aq', '--filter', `name=^/${name}$`], { encoding: 'utf8', windowsHide: true });

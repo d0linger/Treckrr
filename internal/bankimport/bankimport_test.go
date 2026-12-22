@@ -22,7 +22,7 @@ func TestParseCSV_NameAfterIBAN(t *testing.T) {
 	legacy := txns[0]
 	legacy.Name = ""
 	legacy.setHash()
-	if txns[0].Hash != legacy.Hash {
+	if txns[0].legacyHash != legacy.Hash {
 		t.Error("fix changed the historical import hash")
 	}
 }
@@ -74,8 +74,8 @@ func TestCamtEntryBookingStatus(t *testing.T) {
 		}
 		for _, booked := range []string{"<Sts>BOOK</Sts>", "<Sts><Cd>BOOK</Cd></Sts>"} {
 			got, skipped, err := ParseStatement([]byte(open + entry(status) + entry(booked) + end))
-			if err != nil || len(got) != 1 || skipped != 1 || got[0].Hash != legacy[0].Hash {
-				t.Fatalf("pending then booked: %+v, skipped %d, %v", got, skipped, err)
+			if err != nil || len(got) != 1 || skipped.Unbooked != 1 || got[0].Hash != legacy[0].Hash {
+				t.Fatalf("pending then booked: %+v, skipped %d, %v", got, skipped.Unbooked, err)
 			}
 		}
 	}

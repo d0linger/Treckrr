@@ -333,6 +333,9 @@ func (s *Store) SettleRemaining(ctx context.Context, yearID, neighborID int64, w
 // SettleRemainingWithMethod records a full settlement with the operator's
 // payment method; the amount is still computed under the account lock.
 func (s *Store) SettleRemainingWithMethod(ctx context.Context, yearID, neighborID int64, when time.Time, note, method string) (decimal.Decimal, error) {
+	if when.IsZero() {
+		return decimal.Zero, ErrPaymentDate
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return decimal.Zero, err

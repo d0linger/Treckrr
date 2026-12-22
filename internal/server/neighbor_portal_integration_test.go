@@ -175,6 +175,9 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 		"unit": {"Pauschale"}, "quantity": {"1"}, "unit_price": {"120"},
 		"task_label": {"OFFENE LEISTUNG"}, "note": {"PRIVATE NOTIZ"},
 	})
+	e.post(fmt.Sprintf("/neighbors/%d/payments", nid), url.Values{
+		"year_id": {itoa64(yid)}, "amount": {"5"}, "paid_on": {"2026-05-13"}, "note": {"PRIVATE ZAHLUNGSNOTIZ"},
+	})
 	foreign := e.secondNeighbor("Portal-Fremd")
 	e.book(foreign, "2026-03-02")
 	e.postIssue(foreign, url.Values{"year_id": {itoa64(yid)}})
@@ -219,7 +222,7 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 			t.Errorf("portal home lacks %q", want)
 		}
 	}
-	for _, forbidden := range []string{"PRIVATE NOTIZ", "Abmelden", "/neighbors/", "/entries/", "Portal-Fremd", "Arbeit anfragen",
+	for _, forbidden := range []string{"PRIVATE NOTIZ", "PRIVATE ZAHLUNGSNOTIZ", "Abmelden", "/neighbors/", "/entries/", "Portal-Fremd", "Arbeit anfragen",
 		"Maschinennutzung melden", "Kontaktdaten ändern", "csrf_token", foreignInvoices[0].Number + "<"} {
 		if strings.Contains(home, forbidden) {
 			t.Errorf("read-only portal home shows %q", forbidden)
@@ -239,7 +242,10 @@ func TestNeighborPortalReadIntegration(t *testing.T) {
 			t.Errorf("portal statement lacks %q", want)
 		}
 	}
-	if strings.Contains(statement, "PRIVATE NOTIZ") || strings.Contains(statement, "/s/konto/") {
+	if !strings.Contains(statement, `<span class="beleg__t">Zahlung</span>`) {
+		t.Error("portal statement does not show the payment without its note")
+	}
+	if strings.Contains(statement, "PRIVATE ZAHLUNGSNOTIZ") || strings.Contains(statement, "PRIVATE NOTIZ") || strings.Contains(statement, "/s/konto/") {
 		t.Error("portal statement leaks a note or links to the single-purpose route")
 	}
 	// A year that exists, but without this neighbor, is as absent as an unknown one.

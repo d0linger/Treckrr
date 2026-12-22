@@ -49,7 +49,7 @@ func unifiedBookingSelection(r *http.Request) (kind, direction, msg string) {
 	if trimmed(r, "booking_kind") == "quantity" && trimmed(r, "unit") == "h" {
 		return "", "", "Maschinenstunden bitte als Traktor / Gespann / Gefährt erfassen."
 	}
-	return kind, direction, ""
+	return kind, direction, groupedPriceMessage(r)
 }
 
 // positiveBookingDecimal rejects malformed, excessively precise or overflowing

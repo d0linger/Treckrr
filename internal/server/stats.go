@@ -368,7 +368,8 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	// window is applied here instead of adding a second query path; the machine
 	// and unit aggregations below take the same bounds in SQL.
 	from, to := parseDay(r.URL.Query().Get("from")), parseDay(r.URL.Query().Get("to"))
-	if !from.IsZero() || !to.IsZero() {
+	periodActive := !from.IsZero() || !to.IsZero()
+	if periodActive {
 		// Compare calendar DAYS, not instants: e.Date scans from the DATE column
 		// as midnight UTC while parseDay yields LOCAL midnight (the audit filter
 		// needs the local instant) — an instant comparison would drop every
@@ -438,19 +439,26 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Payment split (paid vs open), computed in a single query.
-	paidCost, openCost, creditCost, err := s.store.YearPaymentTotals(r.Context(), year.ID)
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	// Per-neighbor Verrechnung: fetch unconditionally and derive the total, the
-	// bar chart and HasLedger from it — so a year whose postings net to zero
-	// across neighbors (e.g. +50/-50) still shows the chart instead of vanishing.
-	results, err := s.store.YearNeighborResults(r.Context(), year.ID)
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
+	// Payments and counterclaims settle the whole year's account; they cannot be
+	// attributed to a period. Beside figures of a selected period they would add
+	// up to a net result that is true for neither, so a period omits them.
+	var paidCost, openCost, creditCost decimal.Decimal
+	var results []store.YearNeighborResult
+	if !periodActive {
+		// Payment split (paid vs open), computed in a single query.
+		paidCost, openCost, creditCost, err = s.store.YearPaymentTotals(r.Context(), year.ID)
+		if err != nil {
+			s.serverError(w, r.URL.Path, err)
+			return
+		}
+		// Derive the ledger total, the bar chart and HasLedger from the rows — so a
+		// year whose postings net to zero across neighbors (e.g. +50/-50) still
+		// shows the chart instead of vanishing.
+		results, err = s.store.YearNeighborResults(r.Context(), year.ID)
+		if err != nil {
+			s.serverError(w, r.URL.Path, err)
+			return
+		}
 	}
 	var ledgerSum, ledgerMax decimal.Decimal
 	ledgerBars := make([]ledgerBar, 0, len(results))
@@ -485,7 +493,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	// year-over-year comparison are whole YEARS, while the KPI beside them is
 	// the selected window. Under a filter they are omitted rather than shown
 	// with a quietly different meaning.
-	periodActive := !from.IsZero() || !to.IsZero()
 	if totals, err := s.store.YearlyTotals(r.Context()); err == nil && len(totals) >= 3 && !periodActive {
 		rev := make([]decimal.Decimal, len(totals))
 		hrs := make([]decimal.Decimal, len(totals))

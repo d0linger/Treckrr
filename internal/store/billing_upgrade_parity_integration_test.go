@@ -307,7 +307,7 @@ func billingUpgradeRows(t *testing.T, ctx context.Context, pool *sql.DB) map[str
 		UNION ALL SELECT 'neighbors',to_jsonb(r) FROM neighbors r
 		UNION ALL SELECT 'billing_year_neighbors',to_jsonb(r) FROM billing_year_neighbors r
 		UNION ALL SELECT 'entries',to_jsonb(r)-'price_term_label'-'price_term_pct'-'price_term_per_h'
-			-'field_id'-'field_label'-'meter_start'-'meter_end' FROM entries r
+			-'field_id'-'field_label'-'meter_start'-'meter_end'-'voided_at' FROM entries r
 		UNION ALL SELECT 'entry_machines',to_jsonb(r) FROM entry_machines r
 		UNION ALL SELECT 'neighbor_ledger',to_jsonb(r) FROM neighbor_ledger r
 		UNION ALL SELECT 'audit_log',to_jsonb(r)-'chain'-'chain_seq'-'prev_hash'-'row_hash' FROM audit_log r
@@ -343,7 +343,7 @@ func billingUpgradeNeutralDefaults(t *testing.T, ctx context.Context, pool *sql.
 	if err := pool.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM price_bases WHERE billing_increment_h <> 0 OR minimum_h <> 0)
 		OR EXISTS(SELECT 1 FROM entries WHERE price_term_label <> '' OR price_term_pct <> 0
-			OR price_term_per_h <> 0 OR field_id IS NOT NULL OR field_label <> ''
+			OR price_term_per_h <> 0 OR field_id IS NOT NULL OR field_label <> '' OR voided_at IS NOT NULL
 			OR meter_start IS NOT NULL OR meter_end IS NOT NULL)
 		OR EXISTS(SELECT 1 FROM neighbor_price_terms)
 		OR EXISTS(SELECT 1 FROM neighbor_fields)

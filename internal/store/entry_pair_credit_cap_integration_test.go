@@ -197,7 +197,7 @@ func TestCreateEntryPairIntegration(t *testing.T) {
 	}
 
 	// Pair delete removes both atomically.
-	if err := st.DeleteEntryPair(ctx, mainID, compID); err != nil {
+	if _, err := st.DeleteEntryGroup(ctx, mainID, []int64{compID}); err != nil {
 		t.Fatalf("pair delete: %v", err)
 	}
 	if err := pool.QueryRowContext(ctx,

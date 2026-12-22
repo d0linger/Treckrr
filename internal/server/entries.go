@@ -84,33 +84,7 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 		Entries:      entries,
 		BookingCount: len(entries) + len(ledger),
 	}
-	// Pair links: LinkedFrom gives each machine booking its companion's id (the
-	// reverse of the stored direction), PairLabel names the OTHER half for each
-	// side — task and hours, so with several pairs on one day the operator sees
-	// WHICH booking a link means, not just that one exists. Computed from the
-	// rows already loaded — companions always live in the same neighbor+year.
-	linkedFrom := map[int64]int64{}
-	pairLabel := map[int64]string{}
-	byID := map[int64]models.Entry{}
-	for _, e := range entries {
-		byID[e.ID] = e
-	}
-	for _, e := range entries {
-		if e.LinkedEntryID == nil {
-			continue
-		}
-		machine, ok := byID[*e.LinkedEntryID]
-		if !ok {
-			continue // partner deleted or filtered — chip falls back to the plain text
-		}
-		linkedFrom[machine.ID] = e.ID
-		// German decimal comma, matching every other number on the page.
-		de := func(d decimal.Decimal) string { return strings.ReplaceAll(d.String(), ".", ",") }
-		pairLabel[e.ID] = fmt.Sprintf("%s · %s h", machine.TaskLabel, de(machine.Hours))
-		pairLabel[machine.ID] = fmt.Sprintf("%s · %s h", e.TaskLabel, de(e.Quantity))
-	}
-	view.LinkedFrom = linkedFrom
-	view.PairLabel = pairLabel
+	view.Links = entryGroupLinks(entries)
 	view.TotalCost = account.Cost
 	view.TotalHours = account.Hours
 	view.Ledger = ledger
@@ -474,7 +448,12 @@ func (s *Server) handleNeighborOverviewPDF(w http.ResponseWriter, r *http.Reques
 // neighborName returns a neighbor's name for audit details, or "#id" if it
 // cannot be resolved.
 func (s *Server) neighborName(r *http.Request, id int64) string {
-	if n, err := s.store.GetNeighbor(r.Context(), id); err == nil {
+	return s.neighborLabel(r.Context(), id)
+}
+
+// neighborLabel is neighborName for callers below the HTTP layer.
+func (s *Server) neighborLabel(ctx context.Context, id int64) string {
+	if n, err := s.store.GetNeighbor(ctx, id); err == nil {
 		return n.Name
 	}
 	return "#" + strconv.FormatInt(id, 10)
@@ -758,28 +737,12 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The § 132 BAO trail is written in the creating transaction: a crash after
-	// commit can no longer leave a stored booking without it, because the retry
-	// deduplicates and would never audit.
-	nb := s.neighborName(r, neighborID)
-	audit := &store.EntryAudit{}
-	if entry.Unit != "" && entry.Unit != "h" {
-		audit.Detail = fmt.Sprintf("%s · %s, %s %s × %s = %s €",
-			nb, entry.TaskLabel,
-			entry.Quantity.String(), entry.Unit, entry.UnitPrice.StringFixed(2), entry.Cost.StringFixed(2))
-	} else {
-		audit.Detail = fmt.Sprintf("%s · %s, %s h × %s = %s €",
-			nb, entry.TaskLabel,
-			entry.Hours.StringFixed(2), entry.HourlyRate.StringFixed(2), entry.Cost.StringFixed(2))
-	}
 	command := store.BookingCommand{
 		Entry:      entry,
 		MachineIDs: machineIDs,
-		Audit:      audit,
+		Audit:      entryCreateAudit(s.neighborName(r, neighborID), entry, companion),
 	}
 	if companion != nil {
-		audit.CompanionDetail = fmt.Sprintf("%s · Mannstunden (verknüpft), %s h × %s = %s €",
-			nb, companion.Quantity.String(), companion.UnitPrice.StringFixed(2), companion.Cost.StringFixed(2))
 		command.Helpers = []*models.Entry{companion}
 	}
 	result, err := s.store.CreateBooking(r.Context(), command)
@@ -1011,6 +974,9 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
+		if msg == "" {
+			msg = orphanedRigMessage(existing, entry, machineIDs)
+		}
 	}
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)
@@ -1115,48 +1081,31 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 		return
 	}
-	nb := s.neighborName(r, entry.NeighborID)
-	// Linked pair: mirror the action onto the partner only on the confirm
-	// dialog's explicit choice. Void is reversible, so two separate updates are
-	// acceptable — a failure between them stays visible and re-clickable.
-	partnerID := int64(0)
+	// Linked group: extend the action to the other members only on the confirm
+	// dialog's explicit choice. All of them change in one transaction.
+	var linked []models.Entry
 	if r.FormValue("cascade") == "1" {
-		if pid, err := s.store.LinkedPartnerID(r.Context(), id); err != nil {
-			s.serverError(w, r.URL.Path, err)
-			return
-		} else {
-			partnerID = pid
-		}
-	}
-	if err := s.store.SetEntryVoided(r.Context(), id, void, reason); err != nil {
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+		linked, err = s.store.SetEntryGroupVoided(r.Context(), id, void, reason, confirmedLinks(r))
 	} else {
-		suffix := ""
-		if partnerID != 0 {
-			if err := s.store.SetEntryVoided(r.Context(), partnerID, void, reason); err != nil {
-				s.setFlash(w, r, "error", "Verknüpfte Buchung konnte nicht angepasst werden.")
-				redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
-				return
-			}
-			suffix = " (verknüpftes Paar)"
-		}
-		if void {
-			s.audit(r, "void", "entry", id, fmt.Sprintf("%s · %s € %s%s", nb, entry.Cost.StringFixed(2), reason, suffix))
-			if partnerID != 0 {
-				s.audit(r, "void", "entry", partnerID, fmt.Sprintf("%s · %s%s", nb, reason, suffix))
-				s.setFlash(w, r, "success", "Buchung und verknüpfte Buchung storniert.")
-			} else {
-				s.setFlash(w, r, "success", "Buchung storniert.")
-			}
-		} else {
-			s.audit(r, "unvoid", "entry", id, fmt.Sprintf("%s · %s €%s", nb, entry.Cost.StringFixed(2), suffix))
-			if partnerID != 0 {
-				s.audit(r, "unvoid", "entry", partnerID, nb+suffix)
-				s.setFlash(w, r, "success", "Stornierung beider Buchungen aufgehoben.")
-			} else {
-				s.setFlash(w, r, "success", "Stornierung aufgehoben.")
-			}
-		}
+		err = s.store.SetEntryVoided(r.Context(), id, void, reason)
+	}
+	switch {
+	case errors.Is(err, store.ErrInvoiceLocked):
+		s.setFlash(w, r, "error", msgLinkedInvoiceLocked)
+	case errors.Is(err, store.ErrEntryGroupChanged):
+		s.setFlash(w, r, "error", msgLinkedChanged)
+	case errors.Is(err, store.ErrVoidUnchanged) && void:
+		s.setFlash(w, r, "success", "Die Buchung ist bereits storniert.")
+	case errors.Is(err, store.ErrVoidUnchanged):
+		s.setFlash(w, r, "success", "Die Buchung ist bereits aktiv.")
+	case err != nil:
+		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+	case void:
+		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung storniert.",
+			"Buchung und verknüpfte Buchung storniert.", "Buchung und %d verknüpfte Buchungen storniert."))
+	default:
+		s.setFlash(w, r, "success", linkedMessage(len(linked), "Stornierung aufgehoben.",
+			"Stornierung beider Buchungen aufgehoben.", "Stornierung der Buchung und von %d verknüpften Buchungen aufgehoben."))
 	}
 	redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 }
@@ -1170,8 +1119,8 @@ func ledgerFormValues(r *http.Request) (amount decimal.Decimal, description stri
 	if !amount.IsPositive() {
 		return amount, "", date, "Bitte einen Betrag größer 0 angeben."
 	}
-	if models.HasSubCent(amount) {
-		return amount, "", date, msgMoneyCents
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		return amount, "", date, msg
 	}
 	if r.FormValue("direction") == "credit" {
 		amount = amount.Neg() // I owe the neighbor → reduces the balance
@@ -2171,7 +2120,7 @@ func (s *Server) buildGespannEntry(r *http.Request, gespannID int64) (*models.En
 }
 
 // handleEntryDelete removes a booking only while its year remains open.
-// A linked companion is deleted with it only when the form explicitly requests
+// Its linked bookings are deleted with it only when the form explicitly requests
 // cascade deletion; successful deletions are audited before returning to the account.
 func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
@@ -2187,41 +2136,24 @@ func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.entryYearOpen(w, r, entry, "Das Abrechnungsjahr ist abgeschlossen – Buchungen können nicht mehr gelöscht werden.") {
 		return
 	}
-	// Linked pair (person booked with the Gespann): the confirm dialog offered a
-	// "delete both" checkbox; cascade only on that explicit choice.
-	partnerID := int64(0)
+	// Linked group (people booked with the Gespann): the confirm dialog names the
+	// other members and offers to delete them too; cascade only on that choice.
+	var linked []models.Entry
 	if r.FormValue("cascade") == "1" {
-		if pid, err := s.store.LinkedPartnerID(r.Context(), id); err != nil {
-			s.serverError(w, r.URL.Path, err)
-			return
-		} else {
-			partnerID = pid
-		}
-	}
-	nb := s.neighborName(r, entry.NeighborID)
-	if partnerID != 0 {
-		partner, perr := s.store.GetEntry(r.Context(), partnerID)
-		if err := s.store.DeleteEntryPair(r.Context(), id, partnerID); err != nil {
-			s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
-		} else {
-			s.audit(r, "delete", "entry", id, fmt.Sprintf("%s · %s, %s h, %s € (verknüpftes Paar)",
-				nb, entry.TractorLabel, entry.Hours.StringFixed(2), entry.Cost.StringFixed(2)))
-			if perr == nil {
-				s.audit(r, "delete", "entry", partnerID, fmt.Sprintf("%s · %s, %s € (verknüpftes Paar)",
-					nb, partner.TaskLabel, partner.Cost.StringFixed(2)))
-			}
-			s.setFlash(w, r, "success", "Buchung und verknüpfte Buchung gelöscht.")
-		}
-		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
-		return
-	}
-	if err := s.store.DeleteEntry(r.Context(), id); err != nil {
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		linked, err = s.store.DeleteEntryGroup(r.Context(), id, confirmedLinks(r))
 	} else {
-		s.audit(r, "delete", "entry", id, fmt.Sprintf("%s · %s, %s h, %s €",
-			nb, entry.TractorLabel,
-			entry.Hours.StringFixed(2), entry.Cost.StringFixed(2)))
-		s.setFlash(w, r, "success", "Buchung gelöscht.")
+		err = s.store.DeleteEntry(r.Context(), id)
+	}
+	switch {
+	case errors.Is(err, store.ErrInvoiceLocked):
+		s.setFlash(w, r, "error", msgLinkedInvoiceLocked)
+	case errors.Is(err, store.ErrEntryGroupChanged):
+		s.setFlash(w, r, "error", msgLinkedChanged)
+	case err != nil:
+		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+	default:
+		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung gelöscht.",
+			"Buchung und verknüpfte Buchung gelöscht.", "Buchung und %d verknüpfte Buchungen gelöscht."))
 	}
 	redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 }

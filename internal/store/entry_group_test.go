@@ -77,7 +77,12 @@ func TestEntryGroupCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.RequestFingerprint == "" || first.RequestFingerprint != second.RequestFingerprint ||
+	// Stored for every booked occurrence of a recurring booking. A field added to
+	// Entry must not change it, or a retry after an upgrade is refused as a conflict.
+	if want := "8765730351d93671055eb0c6c028911e56daebcd887406af002eea18ca22c67f"; first.RequestFingerprint != want {
+		t.Fatalf("fingerprint of a known booking = %s, want %s", first.RequestFingerprint, want)
+	}
+	if first.RequestFingerprint != second.RequestFingerprint ||
 		firstPeople[0].IdempotencyKey != secondPeople[0].IdempotencyKey {
 		t.Fatal("equivalent input generated different replay identities")
 	}

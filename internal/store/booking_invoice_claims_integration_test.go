@@ -45,6 +45,14 @@ func TestInvoiceClaimsFreezeOnlyTheirSources(t *testing.T) {
 		{"update group", func() error { return st.UpdateEntryGroup(ctx, &edited, nil, nil) }},
 		{"void", func() error { return st.SetEntryVoided(ctx, frozenID, true, "forbidden") }},
 		{"delete", func() error { return st.DeleteEntry(ctx, frozenID) }},
+		{"void with links", func() error {
+			_, err := st.SetEntryGroupVoided(ctx, frozenID, true, "forbidden", nil)
+			return err
+		}},
+		{"delete with links", func() error {
+			_, err := st.DeleteEntryGroup(ctx, frozenID, nil)
+			return err
+		}},
 		{"sync hours", func() error {
 			_, err := st.SyncPairHours(ctx, frozenID, dec("2"))
 			return err
@@ -96,12 +104,6 @@ func TestInvoiceClaimsFreezeOnlyTheirSources(t *testing.T) {
 		if err := st.SetEntryVoided(ctx, pendingID, voided, "correction"); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := st.DeleteEntryPair(ctx, pendingID, frozenID); !errors.Is(err, store.ErrInvoiceLocked) {
-		t.Fatalf("mixed frozen pair deletion = %v", err)
-	}
-	if _, err := st.GetEntry(ctx, pendingID); err != nil {
-		t.Fatalf("failed pair deletion did not roll back: %v", err)
 	}
 	count, err := st.VoidBookings(ctx, []store.BookingRef{{Source: "entry", ID: frozenID}, {Source: "entry", ID: pendingID}}, true, "bulk")
 	if err != nil || count != 1 {

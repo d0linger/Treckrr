@@ -391,7 +391,10 @@ type Entry struct {
 	Note       string
 	Voided     bool
 	VoidReason string
-	Created    time.Time
+	// VoidedAt is zero while active, or when voided before this was stored. New
+	// bookings leave it out of their request fingerprint (entryGroupCopies).
+	VoidedAt time.Time `json:",omitzero"`
+	Created  time.Time
 	// IdempotencyKey is set only for offline-captured bookings replayed from the
 	// client queue; a unique index makes a duplicate replay a no-op.
 	IdempotencyKey string

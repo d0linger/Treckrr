@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -661,6 +663,11 @@ func (s *Store) CreateEntryPairAudited(ctx context.Context, e *models.Entry, mac
 	if companion == nil || companion.NeighborID != e.NeighborID || companion.BillingYearID != e.BillingYearID {
 		return 0, 0, ErrNotFound
 	}
+	// A keyed booking needs a keyed helper: without one, a repeated request
+	// recognizes the main row but books the helper a second time.
+	if companion.IdempotencyKey == "" {
+		companion.IdempotencyKey = models.CompanionKey(e.IdempotencyKey)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -693,6 +700,20 @@ func (s *Store) CreateEntryPairAudited(ctx context.Context, e *models.Entry, mac
 	}
 	if mainExists && companionExists && storedCompanionLink != nil && *storedCompanionLink == storedMainID {
 		return 0, 0, tx.Commit()
+	}
+	if mainExists && !companionExists {
+		// Helpers stored before they had a key of their own are recognized by
+		// the request fingerprint they share with the booking.
+		var unkeyed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entries
+			WHERE linked_entry_id=$1 AND idempotency_key IS NULL
+			  AND request_fingerprint IS NOT DISTINCT FROM $2::text)`,
+			storedMainID, nullStr(companion.RequestFingerprint)).Scan(&unkeyed); err != nil {
+			return 0, 0, err
+		}
+		if unkeyed {
+			return 0, 0, tx.Commit()
+		}
 	}
 	if err := lockMutableBookingAccount(ctx, tx, e.BillingYearID, e.NeighborID); err != nil {
 		return 0, 0, err
@@ -759,7 +780,7 @@ func (s *Store) LinkedPartnerID(ctx context.Context, id int64) (int64, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(
 		  (SELECT linked_entry_id FROM entries WHERE id = $1),
-		  (SELECT id FROM entries WHERE linked_entry_id = $1 LIMIT 1))`, id).Scan(&partner)
+		  (SELECT id FROM entries WHERE linked_entry_id = $1 ORDER BY id LIMIT 1))`, id).Scan(&partner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -770,48 +791,6 @@ func (s *Store) LinkedPartnerID(ctx context.Context, id int64) (int64, error) {
 		return 0, nil
 	}
 	return partner.Int64, nil
-}
-
-// DeleteEntryPair removes a linked pair in one transaction: deleting only half
-// would misreport the work as unmanned or as hours without a machine, and the
-// operator confirmed both.
-func (s *Store) DeleteEntryPair(ctx context.Context, id, partnerID int64) error {
-	yearID, neighborID, err := s.entryAccount(ctx, id)
-	if err != nil {
-		return err
-	}
-	partnerYearID, partnerNeighborID, err := s.entryAccount(ctx, partnerID)
-	if err != nil {
-		return err
-	}
-	if partnerYearID != yearID || partnerNeighborID != neighborID {
-		return ErrNotFound
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := lockMutableBookingAccount(ctx, tx, yearID, neighborID); err != nil {
-		return err
-	}
-	// Lock/delete in ascending ID order, matching recurring template creation
-	// regardless of which half's delete button was used. The link is ON DELETE
-	// SET NULL, so removing the machine first is safe.
-	if id > partnerID {
-		id, partnerID = partnerID, id
-	}
-	for _, eid := range []int64{id, partnerID} {
-		if err := lockEntryDeletion(ctx, tx, eid); err != nil {
-			return err
-		}
-	}
-	for _, eid := range []int64{id, partnerID} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, eid); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // ErrPairHoursPrecision rejects values that the machine-hours column cannot
@@ -955,14 +934,11 @@ func (s *Store) DeleteEntry(ctx context.Context, id int64) error {
 	if err := lockEntryDeletion(ctx, tx, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, id)
-	if err != nil {
+	if err := auditEntriesTx(ctx, tx, "delete", []int64{id}, ""); err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
+	if err := matchedRow(tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, id)); err != nil {
 		return err
-	} else if n == 0 {
-		return ErrNotFound
 	}
 	return tx.Commit()
 }
@@ -978,7 +954,12 @@ func (s *Store) entryAccount(ctx context.Context, id int64) (yearID, neighborID 
 
 // EntryMachineIDs returns the machine ids linked to an entry (for edit prefill).
 func (s *Store) EntryMachineIDs(ctx context.Context, entryID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return entryMachineIDsTx(ctx, s.db, entryID)
+}
+
+// entryMachineIDsTx is EntryMachineIDs on the caller's transaction.
+func entryMachineIDsTx(ctx context.Context, q statementQueryer, entryID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT machine_id FROM entry_machines WHERE entry_id=$1 AND machine_id IS NOT NULL`, entryID)
 	if err != nil {
 		return nil, err
@@ -1296,7 +1277,19 @@ func updateEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 	return replaceEntryMachineSnapshotsTx(ctx, tx, e.ID, machineIDs)
 }
 
+// ErrVoidUnchanged reports a void or restore that was already done. The first
+// one's reason and time stay.
+var ErrVoidUnchanged = errors.New("booking already has this void state")
+
+// setVoidedSQL voids the bookings with the ids $1 for the reason $3, or restores
+// them. The statement's time is one value for all of them and, taken under the
+// account lock, no other action's.
+const setVoidedSQL = `UPDATE entries SET voided=$2, void_reason=CASE WHEN $2 THEN $3 ELSE '' END,
+	       voided_at=CASE WHEN $2 THEN statement_timestamp() END
+	 WHERE id=ANY($1) AND voided<>$2`
+
 // SetEntryVoided cancels or restores an entry (kept for traceability).
+// A repeat is ErrVoidUnchanged.
 func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reason string) error {
 	yearID, neighborID, err := s.entryAccount(ctx, id)
 	if err != nil {
@@ -1313,23 +1306,69 @@ func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reaso
 	if err := lockUninvoicedEntry(ctx, tx, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE entries SET voided=$1, void_reason=$2 WHERE id=$3`, voided, reason, id)
+	if err := matchedRow(tx.ExecContext(ctx, setVoidedSQL, []int64{id}, voided, reason)); errors.Is(err, ErrNotFound) {
+		return ErrVoidUnchanged // the row itself is locked above
+	} else if err != nil {
+		return err
+	}
+	if err := auditVoidTx(ctx, tx, []int64{id}, voided, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func auditVoidTx(ctx context.Context, tx *sql.Tx, ids []int64, voided bool, reason string) error {
+	if !voided {
+		return auditEntriesTx(ctx, tx, "unvoid", ids, "")
+	}
+	return auditEntriesTx(ctx, tx, "void", ids, reason)
+}
+
+// auditEntriesTx records one action on each of the bookings, in the transaction
+// that performs it (see EntryAudit). Several IDs are one linked group.
+func auditEntriesTx(ctx context.Context, tx *sql.Tx, action string, ids []int64, reason string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT e.id, n.name, COALESCE(NULLIF(e.tractor_label,''), e.task_label), e.hours, e.cost
+		FROM entries e JOIN neighbors n ON n.id=e.neighbor_id WHERE e.id=ANY($1) ORDER BY e.id`, ids)
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrNotFound
+	defer rows.Close()
+	details := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var neighbor, label string
+		var hours, cost decimal.Decimal
+		if err := rows.Scan(&id, &neighbor, &label, &hours, &cost); err != nil {
+			return err
+		}
+		detail := neighbor + " · " + label
+		if !hours.IsZero() {
+			detail += ", " + hours.StringFixed(2) + " h"
+		}
+		detail += ", " + cost.StringFixed(2) + " €"
+		if reason != "" {
+			detail += " " + reason
+		}
+		if len(ids) > 1 {
+			detail += " (verknüpfte Gruppe)"
+		}
+		details[id] = detail
 	}
-	return tx.Commit()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(details)) {
+		if err := addAuditTx(ctx, tx, action, "entry", strconv.FormatInt(id, 10), details[id]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // entryCols is the entry column list, in scanEntry's destination order.
 const entryCols = `id, neighbor_id, billing_year_id, entry_date, task_label, gespann_id,
 	tractor_id, load_level_id, tractor_label, load_label, machine_labels,
-	hours, hourly_rate, fuel_adjustment_label, fuel_adjustment_per_h, cost, note, voided, void_reason, created_at,
+	hours, hourly_rate, fuel_adjustment_label, fuel_adjustment_per_h, cost, note, voided, void_reason, voided_at, created_at,
 	unit, quantity, unit_price, person_id, linked_entry_id, request_fingerprint, person_name,
 	price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end`
 
@@ -1361,11 +1400,12 @@ func scanEntry(sc scanner) (models.Entry, error) {
 		fingerprint sql.NullString
 		field       sql.NullInt64
 		date        time.Time
+		voidedAt    sql.NullTime
 	)
 	dest := []any{&e.ID, &e.NeighborID, &e.BillingYearID, &date, &e.TaskLabel, &gespann,
 		&tractor, &load, &e.TractorLabel, &e.LoadLabel, &e.MachineLabels,
 		&e.Hours, &e.HourlyRate, &e.FuelAdjustmentLabel, &e.FuelAdjustmentPerH,
-		&e.Cost, &e.Note, &e.Voided, &e.VoidReason, &e.Created,
+		&e.Cost, &e.Note, &e.Voided, &e.VoidReason, &voidedAt, &e.Created,
 		&e.Unit, &e.Quantity, &e.UnitPrice, &person, &linked, &fingerprint, &e.PersonName,
 		&e.PriceTermLabel, &e.PriceTermPct, &e.PriceTermPerH, &field, &e.FieldLabel, &e.MeterStart, &e.MeterEnd, &e.InvoiceLocked}
 	if err := sc.Scan(dest...); err != nil {
@@ -1381,7 +1421,7 @@ func scanEntry(sc scanner) (models.Entry, error) {
 		e.LinkedEntryID = &linked.Int64
 	}
 	e.RequestFingerprint = fingerprint.String
-	e.Date = date
+	e.Date, e.VoidedAt = date, voidedAt.Time
 	if gespann.Valid {
 		e.GespannID = &gespann.Int64
 	}
