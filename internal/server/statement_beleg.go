@@ -83,6 +83,17 @@ type statementPayment struct {
 	Reversal bool
 }
 
+// publicPaymentNote returns the note only when the application wrote it: from the
+// bank import, its counter-entry, or a settled balance. The first two cannot be
+// edited. Any other note was typed by the operator, who is not told that a
+// neighbor could read it, and stays behind the login.
+func publicPaymentNote(p models.Payment) string {
+	if p.ImportBatchID != nil || p.Reversal || p.Note == noteBalanceSettled {
+		return p.Note
+	}
+	return ""
+}
+
 // newStatementBeleg projects the authenticated Beleg onto the public fields.
 // Labels follow the Beleg and the invoice builder: task label, else the
 // booking note, else "Sonstige", so a line reads as it will on the invoice.
@@ -135,8 +146,8 @@ func newStatementBeleg(v belegView, year *models.BillingYear) statementBeleg {
 		if p.Reversal {
 			text = "Korrektur"
 		}
-		if p.Note != "" {
-			text += " · " + p.Note
+		if note := publicPaymentNote(p); note != "" {
+			text += " · " + note
 		}
 		out.Payments = append(out.Payments, statementPayment{PaidOn: p.PaidOn, Text: text, Amount: p.DisplayAmount(), Reversal: p.Reversal})
 	}

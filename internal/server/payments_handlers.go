@@ -142,6 +142,9 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 
 // User-facing messages shared by the money forms.
 const (
+	// noteBalanceSettled is stored when a remaining balance is settled without a
+	// note. Shared statements recognize it as automatic (publicPaymentNote).
+	noteBalanceSettled    = "Restbetrag beglichen"
 	msgPaymentDate        = "Bitte ein gültiges Zahlungsdatum eingeben."
 	msgMoneyCents         = "Bitte einen Betrag mit höchstens zwei Nachkommastellen eingeben."
 	msgFormKeyConflict    = "Dieses Formular wurde bereits mit anderen Angaben gespeichert — bitte die Seite neu laden und erneut erfassen."
@@ -231,7 +234,7 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if note == "" {
-		note = "Restbetrag beglichen"
+		note = noteBalanceSettled
 	}
 	// The amount is derived from the balance, so it must be read and written in
 	// one locked transaction — see store.SettleRemaining. Reading it here and
