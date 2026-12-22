@@ -20,7 +20,7 @@
 			<a class="btn btn--ghost btn--sm" href="{{.ExportXLSXURL}}">Export Excel</a>
 			<a class="btn btn--ghost btn--sm" href="/years/{{.Year.ID}}/bericht.pdf">Jahresbericht (PDF)</a>
 		</div>
-		<p class="muted small">Alle Zahlen und Diagramme unten gelten für den gewählten Zeitraum. In „Umsatz je Nachbar“ und „Umsatz je Tätigkeit“ öffnen verlinkte Zeilenbeschriftungen die zugehörigen Buchungen.{{if .PeriodActive}} Jahresvergleich und Trendlinien sind ausgeblendet — die zeigen ganze Jahre.{{end}}</p>
+		<p class="muted small">Alle Zahlen und Diagramme unten gelten für den gewählten Zeitraum. In „Umsatz je Nachbar“ und „Umsatz je Tätigkeit“ öffnen verlinkte Zeilenbeschriftungen die zugehörigen Buchungen.{{if .PeriodActive}} Verrechnung, Netto-Ergebnis, Zahlungsstand, Jahresvergleich und Trendlinien sind ausgeblendet — sie gelten für das ganze Jahr.{{end}}</p>
 	</form>
 
 	<div class="kpigrid">
@@ -34,7 +34,7 @@
 		<div class="kpi card kpi--{{if .NetResult.IsNegative}}owe{{else}}net{{end}}"><span class="kpi__label">Netto-Ergebnis</span><span class="kpi__value">{{money .NetResult}}</span>
 			{{with .NetSpark}}{{template "spark" .}}{{end}}</div>
 		{{end}}
-		{{if .Completed}}
+		{{if and .Completed (not .PeriodActive)}}
 		<div class="kpi card kpi--paid"><span class="kpi__label">Bezahlt</span><span class="kpi__value">{{money .PaidCost}}</span></div>
 		<div class="kpi card kpi--open"><span class="kpi__label">Offen</span><span class="kpi__value">{{money .OpenCost}}</span></div>
 		{{if .CreditCost.IsPositive}}<div class="kpi card"><span class="kpi__label">Guthaben</span><span class="kpi__value">{{money .CreditCost}}</span></div>{{end}}

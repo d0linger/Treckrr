@@ -468,15 +468,21 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 	// festgeschrieben between preview and commit. Locked rows get an error and are
 	// skipped by the !row.OK() guard below.
 	s.markLockedRows(r.Context(), yearID, rows)
-	// Line selection (Ausbaukarte 69): with checkboxes present, only the ticked
-	// lines are imported. No checkbox at all means an older page or a client
-	// without them — fall back to "every OK row", the previous behavior.
+	// Line selection (Ausbaukarte 69): only the ticked lines are imported. A
+	// browser sends nothing for unticked boxes, so the form says separately that
+	// it offers a selection. Without that marker and without any line the request
+	// comes from an older page: import every OK row, the previous behavior.
 	selected := map[int]bool{}
-	hasSelection := len(r.PostForm["line"]) > 0
+	hasSelection := r.PostForm.Has("selection_mode") || len(r.PostForm["line"]) > 0
 	for _, v := range r.PostForm["line"] {
 		if n, err := strconv.Atoi(v); err == nil {
 			selected[n] = true
 		}
+	}
+	if hasSelection && len(selected) == 0 {
+		s.setFlash(w, r, "error", "Keine Zeile ausgewählt — es wurde nichts importiert.")
+		redirect(w, r, back)
+		return
 	}
 
 	created, deselected := 0, 0

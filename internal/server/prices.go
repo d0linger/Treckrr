@@ -199,18 +199,8 @@ func (s *Server) handleMachineCostModel(w http.ResponseWriter, r *http.Request) 
 	}
 	values := make(map[string]decimal.Decimal, len(fields))
 	for _, field := range fields {
-		raw := strings.TrimSpace(r.FormValue(field.name))
-		if s.tooLong(w, r, field.label, raw, maxDecimalLen) {
-			redirect(w, r, back)
-			return
-		}
-		if raw == "" {
-			values[field.name] = decimal.Zero
-			continue
-		}
-		value, ok := parseGermanDecimalOK(raw)
-		if !ok || value.IsNegative() {
-			s.setFlash(w, r, "error", field.label+" muss eine nichtnegative Zahl sein.")
+		value, ok := s.catalogDecimal(w, r, field.name, field.label, false)
+		if !ok {
 			redirect(w, r, back)
 			return
 		}
@@ -282,18 +272,16 @@ func (s *Server) handleLoadLevelSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
-	if s.tooLong(
-		w, r, "Kosten je PS", r.FormValue("cost_per_ps"), maxDecimalLen,
-	) {
-		redirect(w, r, pricesURL(baseID))
-		return
-	}
 	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
 		return
 	}
 	id := formInt64(r, "id")
 	name := trimmed(r, "name")
-	cost := formDecimal(r, "cost_per_ps")
+	cost, ok := s.catalogDecimal(w, r, "cost_per_ps", "Kosten je PS", true)
+	if !ok {
+		redirect(w, r, pricesURL(baseID))
+		return
+	}
 	sort := formInt(r, "sort_order")
 	if name == "" {
 		s.setFlash(w, r, "error", "Name darf nicht leer sein.")
@@ -352,19 +340,17 @@ func (s *Server) handleTractorSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
-	if s.tooLong(
-		w, r, "PS", r.FormValue("ps"), maxDecimalLen,
-	) {
-		redirect(w, r, pricesURL(baseID))
-		return
-	}
 	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
 		return
 	}
 	id := formInt64(r, "id")
 	ident := trimmed(r, "ident")
 	name := trimmed(r, "name")
-	ps := formDecimal(r, "ps")
+	ps, ok := s.catalogDecimal(w, r, "ps", "PS", true)
+	if !ok {
+		redirect(w, r, pricesURL(baseID))
+		return
+	}
 	sortOrder := formInt(r, "sort_order")
 	if ident == "" || !ps.IsPositive() {
 		s.setFlash(w, r, "error", "Bezeichnung und PS (> 0) sind erforderlich.")
@@ -457,25 +443,30 @@ func (s *Server) handleMachineSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
-	for _, field := range []struct{ name, label string }{
-		{name: "working_width", label: "Arbeitsbreite"},
-		{name: "cost_per_ab", label: "Kosten"},
-		{name: "self_cost_per_h", label: "Selbstkosten"},
-	} {
-		if s.tooLong(
-			w, r, field.label, r.FormValue(field.name), maxDecimalLen,
-		) {
-			redirect(w, r, pricesURL(baseID))
-			return
-		}
-	}
 	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
 		return
 	}
 	id := formInt64(r, "id")
 	name := trimmed(r, "name")
-	width := formDecimal(r, "working_width")
-	cost := formDecimal(r, "cost_per_ab")
+	// Selbstkosten je Einsatzstunde (Ausbaukarte 83): optional, 0 = not
+	// configured — the Deckungsbeitrag is then simply not shown.
+	var width, cost, selfCost decimal.Decimal
+	for _, field := range []struct {
+		target      *decimal.Decimal
+		name, label string
+		required    bool
+	}{
+		{&width, "working_width", "Arbeitsbreite", true},
+		{&cost, "cost_per_ab", "Kosten", true},
+		{&selfCost, "self_cost_per_h", "Selbstkosten", false},
+	} {
+		value, ok := s.catalogDecimal(w, r, field.name, field.label, field.required)
+		if !ok {
+			redirect(w, r, pricesURL(baseID))
+			return
+		}
+		*field.target = value
+	}
 	category := trimmed(r, "category")
 	sortOrder := formInt(r, "sort_order")
 	if name == "" || !width.IsPositive() {
@@ -488,14 +479,6 @@ func (s *Server) handleMachineSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.tooLong(w, r, "Kategorie", category, maxNameLen) {
-		redirect(w, r, pricesURL(baseID))
-		return
-	}
-	// Selbstkosten je Einsatzstunde (Ausbaukarte 83): optional, never negative,
-	// 0 = not configured — the Deckungsbeitrag is then simply not shown.
-	selfCost := formDecimal(r, "self_cost_per_h")
-	if selfCost.IsNegative() {
-		s.setFlash(w, r, "error", "Die Selbstkosten dürfen nicht negativ sein.")
 		redirect(w, r, pricesURL(baseID))
 		return
 	}

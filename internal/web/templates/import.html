@@ -28,6 +28,7 @@
 	<form method="post" action="/entries/import" data-confirm="{{.OKCount}} importierbare Buchung(en) — die ausgewählten jetzt importieren?">
 		<input type="hidden" name="year_id" value="{{.Year.ID}}">
 		<input type="hidden" name="import_token" value="{{.ImportToken}}">
+		<input type="hidden" name="selection_mode" value="1">
 		<div class="tablewrap" role="region" aria-label="Vorschau des Buchungsimports" tabindex="0">
 			<table class="dtable">
 				<thead><tr><th><span class="sr-only">Auswahl</span></th><th>Zeile</th><th>Nachbar</th><th>Datum</th><th>Tätigkeit</th><th>Einheit</th><th class="num">Menge</th><th class="num">Satz</th><th class="num">Kosten</th><th>Status</th></tr></thead>

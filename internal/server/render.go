@@ -335,6 +335,26 @@ func formDecimal(r *http.Request, name string) decimal.Decimal {
 	return parseGermanDecimal(r.FormValue(name))
 }
 
+// catalogDecimal reads a non-negative price or size. Unlike formDecimal it
+// refuses unreadable input: storing 0 for a typing mistake would change every
+// price calculated from the field. Empty means 0 unless the form requires it.
+// On false the German message is set and the caller redirects.
+func (s *Server) catalogDecimal(w http.ResponseWriter, r *http.Request, name, label string, required bool) (decimal.Decimal, bool) {
+	raw := trimmed(r, name)
+	if s.tooLong(w, r, label, raw, maxDecimalLen) {
+		return decimal.Zero, false
+	}
+	if raw == "" && !required {
+		return decimal.Zero, true
+	}
+	value, ok := parseGermanDecimalOK(raw)
+	if !ok || value.IsNegative() {
+		s.setFlash(w, r, "error", label+" muss eine nichtnegative Zahl sein.")
+		return decimal.Zero, false
+	}
+	return value, true
+}
+
 // maxDecimalLen bounds the input decimal parsing will even attempt. Building the
 // mantissa runs through big.Int, whose base-10 parse is superlinear: measured at
 // 95 µs for 100 digits, 32 ms for 100k, and 2.7 SECONDS for a megabyte — which

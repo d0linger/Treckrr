@@ -33,6 +33,15 @@ func cellMoney(d decimal.Decimal) exportCell { return exportCell{deDecimal(d), x
 // cellNumber is a quantity, hours or a percentage.
 func cellNumber(d decimal.Decimal) exportCell { return exportCell{deDecimal(d), xlsx.Number(d)} }
 
+// cellExact is a factor of a stored amount. Rounding it to cents would make the
+// row disagree with its own total, and a re-import recalculates from it.
+func cellExact(d decimal.Decimal) exportCell {
+	if d.Equal(d.Round(2)) {
+		return exportCell{deDecimal(d), xlsx.Number(d)}
+	}
+	return exportCell{strings.Replace(d.String(), ".", ",", 1), xlsx.Number(d)}
+}
+
 // cellDate is a calendar day.
 func cellDate(t time.Time) exportCell { return exportCell{web.Date(t), xlsx.Date(t)} }
 
