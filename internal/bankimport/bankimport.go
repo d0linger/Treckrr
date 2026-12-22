@@ -41,6 +41,10 @@ type Txn struct {
 	// IBAN is deliberately NOT part of the de-dup hash: adding it would change
 	// the hash of every previously imported credit and re-book old statements.
 	Hash string // stable per-transaction id for import de-duplication
+	// LegacyHash is the id a CSV credit got while date, reference or payer name
+	// could come from the wrong column, which left out what tells two credits
+	// apart. It only recognizes earlier imports; new ones are stored under Hash.
+	LegacyHash string
 }
 
 func (t *Txn) setHash() {
@@ -58,12 +62,17 @@ func (t *Txn) setHash() {
 // and de-duplication still works; the first occurrence keeps its historical
 // hash, so statements imported before this fix stay recognized.
 func disambiguateDuplicateHashes(txns []Txn) {
+	disambiguate(txns, func(t *Txn) *string { return &t.Hash })
+}
+
+func disambiguate(txns []Txn, field func(*Txn) *string) {
 	seen := make(map[string]int, len(txns))
 	for i := range txns {
-		h := txns[i].Hash
+		hash := field(&txns[i])
+		h := *hash
 		if n := seen[h]; n > 0 {
 			sum := sha256.Sum256([]byte(h + "#dup" + strconv.Itoa(n)))
-			txns[i].Hash = hex.EncodeToString(sum[:])
+			*hash = hex.EncodeToString(sum[:])
 		}
 		seen[h]++
 	}
@@ -250,8 +259,7 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 	// The first header naming any of these keys used to supply date and
 	// reference, so "Buchungstext" won over a later "Datum" and an often empty
 	// "Referenz" over a later "Verwendungszweck". The better columns are used for
-	// booking and matching now, but the de-duplication hash keeps the old ones:
-	// it must recognize credits that were imported before.
+	// booking, matching and Hash; LegacyHash keeps the old ones.
 	legacyDateIndex := find(-1, "datum", "buchung")
 	di := slices.IndexFunc(rows[0], func(header string) bool {
 		h := strings.ToLower(strings.TrimSpace(header))
@@ -295,21 +303,19 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 		hashTxn.Date, _ = parseDate(col(rec, legacyDateIndex))
 		hashTxn.Reference = col(rec, legacyReferenceIndex)
 		if legacyNameIndex == ii {
-			// This header order historically omitted the payer name. Keep that
-			// de-duplication key, while returning the corrected name to the matcher.
+			// This header order historically omitted the payer name.
 			hashTxn.Name = ""
 		}
 		hashTxn.setHash()
-		t.Hash = hashTxn.Hash
+		t.LegacyHash = hashTxn.Hash
+		t.setHash()
 		out = append(out, t)
 	}
 	if len(out) == 0 {
-		if unreadable > 0 {
-			return nil, 0, fmt.Errorf("keine Zahlungseingänge (Gutschriften) gefunden; %d Zeile(n) haben einen unlesbaren Betrag", unreadable)
-		}
-		return nil, 0, fmt.Errorf("keine Zahlungseingänge (Gutschriften) gefunden")
+		return nil, 0, Excluded{Unreadable: unreadable}.explain("keine Zahlungseingänge (Gutschriften) gefunden")
 	}
 	disambiguateDuplicateHashes(out)
+	disambiguate(out, func(t *Txn) *string { return &t.LegacyHash })
 	return out, unreadable, nil
 }
 
@@ -421,10 +427,11 @@ func ParseCamt(data []byte) ([]Txn, error) {
 	return txns, err
 }
 
-func parseCamt(data []byte) ([]Txn, int, error) {
+func parseCamt(data []byte) ([]Txn, Excluded, error) {
 	var doc camtDoc
+	var excluded Excluded
 	if err := xml.Unmarshal(data, &doc); err != nil {
-		return nil, 0, fmt.Errorf("camt-Datei konnte nicht gelesen werden: %w", err)
+		return nil, excluded, fmt.Errorf("camt-Datei konnte nicht gelesen werden: %w", err)
 	}
 	// A batch entry splits into one booking per detail (splitBatch), so it
 	// counts once per detail; one entry must not carry the file past MaxRows.
@@ -433,27 +440,27 @@ func parseCamt(data []byte) ([]Txn, int, error) {
 	for _, e := range entries {
 		bookings += max(1, len(e.Details))
 		if bookings > MaxRows {
-			return nil, 0, errTooManyRows
+			return nil, excluded, errTooManyRows
 		}
 	}
 	var out []Txn
-	unbooked := 0
 	for _, e := range entries {
 		if !strings.EqualFold(strings.TrimSpace(e.CdtDbtInd), "CRDT") {
 			continue // only money received
 		}
 		if !e.Status.booked() {
-			unbooked++
+			excluded.Unbooked++
 			continue
 		}
 		// Book only explicit-EUR credits: the amount carries a Ccy attribute and the
 		// app books plain euro. Reject a foreign currency (would be mis-booked as EUR)
 		// and also a blank/absent Ccy (ambiguous — real camt.053 always states it).
-		if !strings.EqualFold(strings.TrimSpace(e.Amt.Ccy), "EUR") {
+		amt, ok := parseAmount(e.Amt.Value)
+		if !ok || !strings.EqualFold(strings.TrimSpace(e.Amt.Ccy), "EUR") {
+			excluded.Unreadable++
 			continue
 		}
-		amt, ok := parseAmount(e.Amt.Value)
-		if !ok || !amt.IsPositive() {
+		if !amt.IsPositive() {
 			continue
 		}
 		date := e.BookgDt.Dt
@@ -476,6 +483,8 @@ func parseCamt(data []byte) ([]Txn, int, error) {
 			// Every detail must account for the entry's entire credited amount.
 			if total.Equal(amt) {
 				out = append(out, split...)
+			} else {
+				excluded.Unreadable++
 			}
 			continue
 		}
@@ -504,10 +513,10 @@ func parseCamt(data []byte) ([]Txn, int, error) {
 		out = append(out, t)
 	}
 	if len(out) == 0 {
-		return nil, unbooked, fmt.Errorf("keine gebuchten EUR-Zahlungseingänge in der camt-Datei")
+		return nil, excluded, excluded.explain("keine gebuchten EUR-Zahlungseingänge in der camt-Datei")
 	}
 	disambiguateDuplicateHashes(out)
-	return out, unbooked, nil
+	return out, excluded, nil
 }
 
 // splitBatch turns one batch entry into per-detail credits. Returns nil unless
@@ -589,6 +598,14 @@ func parse86(s string) (ref, name, iban string) {
 // and amount, the following :86: block the remittance text. Credits only ("C" —
 // RC/RD reversals are corrections, not income).
 func ParseMT940(data []byte) ([]Txn, error) {
+	txns, _, err := parseMT940(data)
+	return txns, err
+}
+
+// parseMT940 also counts the :61: lines that cannot be read. A malformed line
+// may have been a credit, so it is reported whatever its direction was.
+func parseMT940(data []byte) ([]Txn, int, error) {
+	unreadable := 0
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	var out []Txn
 	var cur *Txn
@@ -615,21 +632,28 @@ func ParseMT940(data []byte) ([]Txn, error) {
 			_, value, _ := strings.Cut(ln[1:], ":")
 			match := mtBalance.FindStringSubmatch(value)
 			if match == nil || match[1] != "EUR" {
-				return nil, errors.New("MT940-Auszug abgelehnt: Jeder ausgewiesene Saldo muss in EUR angegeben sein")
+				return nil, 0, errors.New("MT940-Auszug abgelehnt: Jeder ausgewiesene Saldo muss in EUR angegeben sein")
 			}
 			flush()
 			in86 = false
 		case strings.HasPrefix(ln, ":61:"):
 			if bookings++; bookings > MaxRows {
-				return nil, errTooManyRows
+				return nil, 0, errTooManyRows
 			}
 			flush()
 			in86 = false
 			m := mt61.FindStringSubmatch(ln[4:])
-			if m == nil || m[3] != "C" {
+			if m == nil {
+				unreadable++
+				continue
+			}
+			if m[3] != "C" {
 				continue
 			}
 			amt, ok := parseAmount(m[4])
+			if !ok {
+				unreadable++
+			}
 			if !ok || !amt.IsPositive() {
 				continue
 			}
@@ -652,10 +676,10 @@ func ParseMT940(data []byte) ([]Txn, error) {
 	}
 	flush()
 	if len(out) == 0 {
-		return nil, fmt.Errorf("keine Zahlungseingänge in der MT940-Datei")
+		return nil, unreadable, Excluded{Unreadable: unreadable}.explain("keine Zahlungseingänge in der MT940-Datei")
 	}
 	disambiguateDuplicateHashes(out)
-	return out, nil
+	return out, unreadable, nil
 }
 
 // Parse picks the parser by sniffing the content: XML → camt.052/053/054,
@@ -668,7 +692,15 @@ func Parse(data []byte) ([]Txn, error) {
 // Excluded counts what a statement contains but the preview cannot offer.
 type Excluded struct {
 	Unbooked   int // CAMT credits the bank has not booked yet
-	Unreadable int // CSV rows with an amount that is not a euro amount
+	Unreadable int // entries without one unambiguous euro amount per credit
+}
+
+// explain is the error for a file without any usable credit.
+func (e Excluded) explain(message string) error {
+	if e.Unreadable > 0 {
+		return fmt.Errorf("%s; %d Eintrag/Einträge ohne eindeutigen Eurobetrag", message, e.Unreadable)
+	}
+	return errors.New(message)
 }
 
 // ParseStatement also reports the entries excluded from the preview and from
@@ -676,11 +708,10 @@ type Excluded struct {
 func ParseStatement(data []byte) (txns []Txn, excluded Excluded, err error) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(string(data), "\uFEFF"))
 	if strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<Document") {
-		txns, excluded.Unbooked, err = parseCamt(data)
-		return txns, excluded, err
+		return parseCamt(data)
 	}
 	if strings.HasPrefix(trimmed, ":20:") || strings.HasPrefix(trimmed, "{1:") || strings.Contains(trimmed, "\n:61:") {
-		txns, err = ParseMT940(data)
+		txns, excluded.Unreadable, err = parseMT940(data)
 	} else {
 		txns, excluded.Unreadable, err = parseCSV(data)
 	}

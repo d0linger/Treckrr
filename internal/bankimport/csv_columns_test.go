@@ -40,10 +40,74 @@ func TestCSVColumnChoiceKeepsHashes(t *testing.T) {
 			if got.Date.Format("2006-01-02") != tc.date || got.Reference != tc.reference {
 				t.Errorf("date %s, reference %q, want %s, %q", got.Date.Format("2006-01-02"), got.Reference, tc.date, tc.reference)
 			}
-			if got.Hash != tc.hash {
-				t.Errorf("hash = %s, want the one stored by earlier imports %s", got.Hash, tc.hash)
+			if got.LegacyHash != tc.hash {
+				t.Errorf("legacy hash = %s, want the one stored by earlier imports %s", got.LegacyHash, tc.hash)
 			}
 		})
+	}
+}
+
+// TestCSVHashTellsCreditsApart: credits that differ in a column the old hash
+// missed must not be taken for each other when they come in separate files.
+func TestCSVHashTellsCreditsApart(t *testing.T) {
+	parse := func(csv string) Txn {
+		t.Helper()
+		txns, err := ParseCSV([]byte(csv))
+		if err != nil || len(txns) != 1 {
+			t.Fatalf("parsed %d credits, %v", len(txns), err)
+		}
+		return txns[0]
+	}
+	const byDate = "Buchungstext;Datum;Betrag (EUR);Verwendungszweck\nGutschrift;%;100,00;RE-2026-0001\n"
+	const byReference = "Buchungsdatum;Buchungstext;Betrag (EUR);Referenz;Verwendungszweck\n02.01.2026;Gutschrift;100,00;;%\n"
+	const byName = "Datum;Betrag;Verwendungszweck;Auftraggeber-IBAN;Auftraggeber\n02.01.2026;100,00;Mähen;;%\n"
+	for _, tc := range [][3]string{
+		{byDate, "02.01.2026", "02.02.2026"}, {byReference, "RE-2026-0001", "RE-2026-0002"}, {byName, "Huber", "Maier"},
+	} {
+		first, second := parse(strings.Replace(tc[0], "%", tc[1], 1)), parse(strings.Replace(tc[0], "%", tc[2], 1))
+		if first.LegacyHash != second.LegacyHash {
+			t.Errorf("%s and %s: fixture no longer shows the old collision", tc[1], tc[2])
+		}
+		if first.Hash == second.Hash {
+			t.Errorf("%s and %s share one hash", tc[1], tc[2])
+		}
+	}
+	// The usual columns keep one hash, so nothing changes for those files.
+	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); usual.Hash != usual.LegacyHash {
+		t.Error("an unaffected column order got a new hash")
+	}
+}
+
+// TestExcludedCreditsAreCounted: a credit left out of the preview is reported
+// for camt and MT940 too.
+func TestExcludedCreditsAreCounted(t *testing.T) {
+	const camtOpen = `<?xml version="1.0"?><Document><BkToCstmrStmt><Stmt>`
+	const camtClose = `</Stmt></BkToCstmrStmt></Document>`
+	entry := func(currency, amount, details string) string {
+		return `<Ntry><Amt Ccy="` + currency + `">` + amount + `</Amt><CdtDbtInd>CRDT</CdtDbtInd>` + details + `</Ntry>`
+	}
+	good := entry("EUR", "10.00", "")
+	batch := `<NtryDtls><TxDtls><RmtInf><Ustrd>a</Ustrd></RmtInf></TxDtls><TxDtls><RmtInf><Ustrd>b</Ustrd></RmtInf></TxDtls></NtryDtls>`
+	const mt = ":20:X\n:60F:C260101EUR0,00\n:61:260102C10,00NTRF\n:86:RE-1\n"
+	for name, tc := range map[string]struct {
+		file string
+		want int
+	}{
+		"camt complete":          {camtOpen + good + camtClose, 0},
+		"camt foreign currency":  {camtOpen + good + entry("USD", "5.00", "") + camtClose, 1},
+		"camt unreadable amount": {camtOpen + good + entry("EUR", "zehn", "") + camtClose, 1},
+		"camt batch, no amounts": {camtOpen + good + entry("EUR", "20.00", batch) + camtClose, 1},
+		"mt940 complete":         {mt + ":61:260103D5,00NTRF\n", 0},
+		"mt940 malformed line":   {mt + ":61:26-01-03 C 5.00\n", 1},
+		"mt940 fraction of cent": {mt + ":61:260103C5,005NTRF\n", 1},
+	} {
+		txns, excluded, err := ParseStatement([]byte(tc.file))
+		if err != nil || len(txns) != 1 || excluded != (Excluded{Unreadable: tc.want}) {
+			t.Errorf("%s: credits %d, excluded %+v, %v, want one credit and %d excluded", name, len(txns), excluded, err, tc.want)
+		}
+	}
+	if _, err := ParseCamt([]byte(camtOpen + entry("USD", "5.00", "") + camtClose)); err == nil || !strings.Contains(err.Error(), "1 Eintrag") {
+		t.Errorf("a file with only a foreign credit reports %v", err)
 	}
 }
 
@@ -69,7 +133,7 @@ func TestCSVAmountFormats(t *testing.T) {
 	if err != nil || len(txns) != 1 || excluded != (Excluded{Unreadable: 1}) {
 		t.Errorf("credits %d, excluded %+v, %v, want one credit and one unreadable row", len(txns), excluded, err)
 	}
-	if _, err := ParseCSV([]byte(header + "02.01.2026;zehn;b\n")); err == nil || !strings.Contains(err.Error(), "1 Zeile(n) haben einen unlesbaren Betrag") {
+	if _, err := ParseCSV([]byte(header + "02.01.2026;zehn;b\n")); err == nil || !strings.Contains(err.Error(), "1 Eintrag/Einträge ohne eindeutigen Eurobetrag") {
 		t.Errorf("a file with only unreadable amounts reports %v", err)
 	}
 }

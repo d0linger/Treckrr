@@ -70,9 +70,12 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
 	// same again on commit. Matching itself happens here in Go.
-	hashes := make([]string, 0, len(txns))
+	hashes := make([]string, 0, 2*len(txns))
 	for _, t := range txns {
 		hashes = append(hashes, t.Hash)
+		if t.LegacyHash != "" {
+			hashes = append(hashes, t.LegacyHash)
+		}
 	}
 	seen, err := s.store.SeenPaymentHashes(r.Context(), hashes)
 	if err != nil {
@@ -112,7 +115,7 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	rows := make([]paymentImportRow, 0, len(txns))
 	importable := 0
 	for _, t := range txns {
-		row := paymentImportRow{Txn: t, AlreadyImported: seen[t.Hash]}
+		row := paymentImportRow{Txn: t, AlreadyImported: seen[t.Hash] || seen[t.LegacyHash]}
 		var match *store.InvoiceRefTarget
 		for i := range patterns {
 			if patterns[i].re.MatchString(t.Reference) {
