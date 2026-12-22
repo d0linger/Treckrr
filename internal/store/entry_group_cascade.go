@@ -118,7 +118,11 @@ func (s *Store) SetEntryGroupVoided(ctx context.Context, id int64, voided bool, 
 	if !sameMembers(linked, confirmed) {
 		return nil, ErrEntryGroupChanged
 	}
-	if _, err := tx.ExecContext(ctx, setVoidedSQL, append(entryIDs(linked), id), voided, reason); err != nil {
+	ids := append(entryIDs(linked), id)
+	if _, err := tx.ExecContext(ctx, setVoidedSQL, ids, voided, reason); err != nil {
+		return nil, err
+	}
+	if err := auditVoidTx(ctx, tx, ids, voided, reason); err != nil {
 		return nil, err
 	}
 	return linked, tx.Commit()
@@ -143,6 +147,9 @@ func (s *Store) DeleteEntryGroup(ctx context.Context, id int64, confirmed []int6
 	linked := slices.DeleteFunc(slices.Clone(members), func(e models.Entry) bool { return e.ID == id })
 	if !sameMembers(linked, confirmed) {
 		return nil, ErrEntryGroupChanged
+	}
+	if err := auditEntriesTx(ctx, tx, "delete", entryIDs(members), ""); err != nil {
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id=ANY($1)`, entryIDs(members)); err != nil {
 		return nil, err

@@ -208,3 +208,30 @@ func TestEntryGroupCascadeRefusesInvoicedMember(t *testing.T) {
 		}
 	}
 }
+
+// TestEntryActionsAreAuditedAtomically: an action that cannot be recorded in the
+// audit log must not happen, for one booking or a whole group.
+func TestEntryActionsAreAuditedAtomically(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	main, people := integrationEntryGroup(yearID, neighborID, "audited")
+	mainID, helpers, err := st.CreateEntryGroup(t.Context(), main, nil, people)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := int64(-1)
+	ctx := store.WithAuditActor(t.Context(), store.AuditActor{UserID: &unknown, Username: "missing"})
+	before := groupStates(t, pool, append([]int64{mainID}, helpers...)...)
+	for name, run := range map[string]func() error{
+		"void":         func() error { return st.SetEntryVoided(ctx, helpers[0], true, "rain") },
+		"void group":   func() error { _, err := st.SetEntryGroupVoided(ctx, mainID, true, "rain", helpers); return err },
+		"delete":       func() error { return st.DeleteEntry(ctx, helpers[0]) },
+		"delete group": func() error { _, err := st.DeleteEntryGroup(ctx, mainID, helpers); return err },
+	} {
+		if err := run(); err == nil {
+			t.Errorf("%s succeeded without its audit entry", name)
+		}
+		if got := groupStates(t, pool, append([]int64{mainID}, helpers...)...); !slices.Equal(got, before) {
+			t.Fatalf("%s left the bookings as %q", name, got)
+		}
+	}
+}

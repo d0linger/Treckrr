@@ -1081,7 +1081,6 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 		return
 	}
-	nb := s.neighborName(r, entry.NeighborID)
 	// Linked group: extend the action to the other members only on the confirm
 	// dialog's explicit choice. All of them change in one transaction.
 	var linked []models.Entry
@@ -1101,26 +1100,12 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "success", "Die Buchung ist bereits aktiv.")
 	case err != nil:
 		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+	case void:
+		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung storniert.",
+			"Buchung und verknüpfte Buchung storniert.", "Buchung und %d verknüpfte Buchungen storniert."))
 	default:
-		suffix := ""
-		if len(linked) > 0 {
-			suffix = " (verknüpfte Gruppe)"
-		}
-		if void {
-			s.audit(r, "void", "entry", id, fmt.Sprintf("%s · %s € %s%s", nb, entry.Cost.StringFixed(2), reason, suffix))
-			for _, e := range linked {
-				s.audit(r, "void", "entry", e.ID, fmt.Sprintf("%s · %s € %s%s", nb, e.Cost.StringFixed(2), reason, suffix))
-			}
-			s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung storniert.",
-				"Buchung und verknüpfte Buchung storniert.", "Buchung und %d verknüpfte Buchungen storniert."))
-		} else {
-			s.audit(r, "unvoid", "entry", id, fmt.Sprintf("%s · %s €%s", nb, entry.Cost.StringFixed(2), suffix))
-			for _, e := range linked {
-				s.audit(r, "unvoid", "entry", e.ID, fmt.Sprintf("%s · %s €%s", nb, e.Cost.StringFixed(2), suffix))
-			}
-			s.setFlash(w, r, "success", linkedMessage(len(linked), "Stornierung aufgehoben.",
-				"Stornierung beider Buchungen aufgehoben.", "Stornierung der Buchung und von %d verknüpften Buchungen aufgehoben."))
-		}
+		s.setFlash(w, r, "success", linkedMessage(len(linked), "Stornierung aufgehoben.",
+			"Stornierung beider Buchungen aufgehoben.", "Stornierung der Buchung und von %d verknüpften Buchungen aufgehoben."))
 	}
 	redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 }
@@ -2153,7 +2138,6 @@ func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Linked group (people booked with the Gespann): the confirm dialog names the
 	// other members and offers to delete them too; cascade only on that choice.
-	nb := s.neighborName(r, entry.NeighborID)
 	var linked []models.Entry
 	if r.FormValue("cascade") == "1" {
 		linked, err = s.store.DeleteEntryGroup(r.Context(), id, confirmedLinks(r))
@@ -2168,17 +2152,6 @@ func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
 	default:
-		suffix := ""
-		if len(linked) > 0 {
-			suffix = " (verknüpfte Gruppe)"
-		}
-		s.audit(r, "delete", "entry", id, fmt.Sprintf("%s · %s, %s h, %s €%s",
-			nb, entry.TractorLabel,
-			entry.Hours.StringFixed(2), entry.Cost.StringFixed(2), suffix))
-		for _, e := range linked {
-			s.audit(r, "delete", "entry", e.ID, fmt.Sprintf("%s · %s, %s €%s",
-				nb, e.TaskLabel, e.Cost.StringFixed(2), suffix))
-		}
 		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung gelöscht.",
 			"Buchung und verknüpfte Buchung gelöscht.", "Buchung und %d verknüpfte Buchungen gelöscht."))
 	}

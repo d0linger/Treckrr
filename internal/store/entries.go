@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -932,14 +934,11 @@ func (s *Store) DeleteEntry(ctx context.Context, id int64) error {
 	if err := lockEntryDeletion(ctx, tx, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, id)
-	if err != nil {
+	if err := auditEntriesTx(ctx, tx, "delete", []int64{id}, ""); err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
+	if err := matchedRow(tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, id)); err != nil {
 		return err
-	} else if n == 0 {
-		return ErrNotFound
 	}
 	return tx.Commit()
 }
@@ -1310,7 +1309,58 @@ func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reaso
 	} else if err != nil {
 		return err
 	}
+	if err := auditVoidTx(ctx, tx, []int64{id}, voided, reason); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func auditVoidTx(ctx context.Context, tx *sql.Tx, ids []int64, voided bool, reason string) error {
+	if !voided {
+		return auditEntriesTx(ctx, tx, "unvoid", ids, "")
+	}
+	return auditEntriesTx(ctx, tx, "void", ids, reason)
+}
+
+// auditEntriesTx records one action on each of the bookings, in the transaction
+// that performs it (see EntryAudit). Several IDs are one linked group.
+func auditEntriesTx(ctx context.Context, tx *sql.Tx, action string, ids []int64, reason string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT e.id, n.name, COALESCE(NULLIF(e.tractor_label,''), e.task_label), e.hours, e.cost
+		FROM entries e JOIN neighbors n ON n.id=e.neighbor_id WHERE e.id=ANY($1) ORDER BY e.id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	details := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var neighbor, label string
+		var hours, cost decimal.Decimal
+		if err := rows.Scan(&id, &neighbor, &label, &hours, &cost); err != nil {
+			return err
+		}
+		detail := neighbor + " · " + label
+		if !hours.IsZero() {
+			detail += ", " + hours.StringFixed(2) + " h"
+		}
+		detail += ", " + cost.StringFixed(2) + " €"
+		if reason != "" {
+			detail += " " + reason
+		}
+		if len(ids) > 1 {
+			detail += " (verknüpfte Gruppe)"
+		}
+		details[id] = detail
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(details)) {
+		if err := addAuditTx(ctx, tx, action, "entry", strconv.FormatInt(id, 10), details[id]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // entryCols is the entry column list, in scanEntry's destination order.
