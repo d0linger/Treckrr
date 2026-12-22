@@ -215,7 +215,7 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 
 	// Invoice meta, right.
 	right := pageW - marginR
-	textR(right, y, 18, true, "RECHNUNG")
+	textR(right, y, 18, true, invoiceHeading(iv.Kind))
 	textR(right, y+22, 10, false, "Nr. "+iv.Number)
 	textR(right, y+35, 10, false, "Datum: "+iv.IssuedOn.Format("02.01.2006"))
 	if !c.ServiceFrom.IsZero() {
@@ -253,10 +253,6 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 	y += 8
 
 	for _, l := range c.Lines {
-		if y > 760 { // new page
-			pdf.AddPage()
-			y = 56
-		}
 		label := l.Label
 		if label == "" {
 			label = "Leistung"
@@ -265,11 +261,24 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		if unit == "" || unit == "h" {
 			unit = "h"
 		}
-		text(colDate, y, 9.5, false, l.Date.Format("02.01.2006")+" · "+label)
-		textR(colQty+18, y, 9.5, false, trimZeros(l.Quantity)+" "+unit)
+		date, quantity := l.Date.Format("02.01.2006")+" · ", trimZeros(l.Quantity)+" "+unit
+		indent, labelLines, err := invoiceLabelLines(pdf, date, label, quantity, colQty+18-colDate)
+		if err != nil {
+			return err
+		}
+		more := 12 * float64(len(labelLines)-1)
+		if y+more > 760 { // new page
+			pdf.AddPage()
+			y = 56
+		}
+		text(colDate, y, 9.5, false, date+labelLines[0])
+		for i, line := range labelLines[1:] {
+			text(colDate+indent, y+12*float64(i+1), 9.5, false, line)
+		}
+		textR(colQty+18, y, 9.5, false, quantity)
 		textR(colPrice+18, y, 9.5, false, money(l.UnitPrice))
 		textR(colCost, y, 9.5, false, money(l.Cost))
-		y += 14
+		y += 14 + more
 	}
 
 	// Totals. Keep the whole totals + tax-note + payment block together above the
@@ -296,7 +305,10 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 
 	if strings.TrimSpace(c.TaxNote) != "" {
 		if status == nil {
-			y = block(marginL, y, 9, c.TaxNote) + 6
+			var err error
+			if y, err = invoiceTaxNote(pdf, c.TaxNote, y); err != nil {
+				return err
+			}
 		} else {
 			// Customer supplements need room even after unusually long tax notes.
 			for _, line := range wrap(c.TaxNote, 100) {
@@ -317,8 +329,27 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
 		return nil
 	}
-	// Payment info.
-	if strings.TrimSpace(c.Issuer.IBAN) != "" {
+	// A reversal or credit note asks for no payment: its amount is negative and
+	// the frozen terms belong to the invoice it refers to.
+	if iv.Kind == "storno" || iv.Kind == "gutschrift" {
+		gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
+		return nil
+	}
+	// Payment info, on a fresh page if a long tax note left no room above the footer.
+	hasIBAN := strings.TrimSpace(c.Issuer.IBAN) != ""
+	hasSkonto := c.SkontoPct.IsPositive() && !c.SkontoUntil.IsZero()
+	bottom := y
+	if hasIBAN {
+		bottom += 13 + 14 + 10
+	}
+	if hasSkonto {
+		bottom += 14
+	}
+	if bottom > footerTop {
+		pdf.AddPage()
+		y = 56
+	}
+	if hasIBAN {
 		text(marginL, y, 9.5, true, "Zahlung")
 		y += 13
 		line := "IBAN " + c.Issuer.IBAN
@@ -331,13 +362,89 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		y += 14
 	}
 	// Frozen payment terms also apply to cash invoices without an IBAN.
-	if c.SkontoPct.IsPositive() && !c.SkontoUntil.IsZero() {
+	if hasSkonto {
 		text(marginL, y, 9.5, false,
 			"Bei Zahlung bis "+c.SkontoUntil.Format("02.01.2006")+": "+trimZeros(c.SkontoPct)+" % Skonto")
 	}
 
 	gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
 	return nil
+}
+
+// footerTop is the lowest point body text may reach above gfooter's line.
+const footerTop = 804.0
+
+// invoiceHeading names the document as the invoice page does.
+func invoiceHeading(kind string) string {
+	switch kind {
+	case "storno":
+		return "STORNO"
+	case "gutschrift":
+		return "GUTSCHRIFT"
+	case "anzahlung":
+		return "ABSCHLAG"
+	}
+	return "RECHNUNG"
+}
+
+// invoiceLabelLines wraps a line label in the space the date and the quantity
+// leave free in a column of the given width. Labels that fit stay untouched.
+// indent is where continuation lines start, below the label.
+func invoiceLabelLines(pdf *gopdf.GoPdf, date, label, quantity string, width float64) (indent float64, lines []string, err error) {
+	if err := pdf.SetFont(fontRegular, "", 9.5); err != nil {
+		return 0, nil, err
+	}
+	var widths [3]float64
+	for i, s := range []string{date, label, quantity} {
+		if widths[i], err = pdf.MeasureTextWidth(s); err != nil {
+			return 0, nil, err
+		}
+	}
+	const gap = 6
+	free := width - widths[0] - widths[2] - gap
+	if widths[1] <= free {
+		return widths[0], []string{label}, nil
+	}
+	lines, err = settlementTextLines(pdf, label, 9.5, free)
+	if err == nil && len(lines) == 0 { // only blanks
+		lines = []string{""}
+	}
+	return widths[0], lines, err
+}
+
+// invoiceTaxNote prints the note with its own line breaks, wrapped to the page
+// width, and continues on a new page before it reaches the footer.
+func invoiceTaxNote(pdf *gopdf.GoPdf, note string, y float64) (float64, error) {
+	const size = 9.0
+	for _, paragraph := range strings.Split(note, "\n") {
+		paragraph = strings.TrimSpace(paragraph)
+		if paragraph == "" {
+			y += size * 0.6
+			continue
+		}
+		if err := pdf.SetFont(fontRegular, "", size); err != nil {
+			return y, err
+		}
+		width, err := pdf.MeasureTextWidth(paragraph)
+		if err != nil {
+			return y, err
+		}
+		lines := []string{paragraph}
+		if width > pageW-marginL-marginR {
+			if lines, err = settlementTextLines(pdf, paragraph, size, pageW-marginL-marginR); err != nil {
+				return y, err
+			}
+		}
+		for _, line := range lines {
+			if y+size > footerTop {
+				pdf.AddPage()
+				y = 56
+			}
+			gtext(pdf, marginL, y, size, false, line)
+			y += size * 1.25
+		}
+	}
+	return y + 6, nil
 }
 
 // invoicePaymentBlock keeps the dated live settlement visibly separate from
