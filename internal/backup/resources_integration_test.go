@@ -5,7 +5,10 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,4 +84,72 @@ func TestWorkStopsWhenClusterLeaseIsLostIntegration(t *testing.T) {
 		t.Fatalf("first process after release: %v", err)
 	}
 	releaseAgain()
+}
+
+// TestReleaseDoesNotWaitForHangingProbeIntegration: when the database stops
+// answering, the end of the work frees the next operation after a short wait,
+// not after the long timeout of the ping.
+func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
+	dburl, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil || dburl.Host == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping DB integration test")
+	}
+	proxy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	var silent atomic.Bool // the proxy swallows what the database answers
+	database := dburl.Host
+	go func() {
+		for {
+			client, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", database)
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			pipe := func(to, from net.Conn, answers bool) {
+				defer to.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := from.Read(buf)
+					if err != nil {
+						return
+					}
+					if answers && silent.Load() {
+						continue
+					}
+					if _, err := to.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}
+			go pipe(server, client, false)
+			go pipe(client, server, true)
+		}
+	}()
+	dburl.Host = proxy.Addr().String()
+	pool, err := db.Connect(t.Context(), dburl.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	workCtx, release, err := backup.New(backup.Options{}, pool).AcquireWork(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent.Store(true)
+	time.Sleep(5500 * time.Millisecond) // a ping starts every five seconds
+	started := time.Now()
+	release()
+	if took := time.Since(started); took < time.Second || took > 5*time.Second {
+		t.Errorf("release took %s, want about two seconds", took)
+	}
+	if cause := context.Cause(workCtx); errors.Is(cause, backup.ErrWorkLeaseLost) {
+		t.Errorf("finished work was reported as canceled: %v", cause)
+	}
 }
