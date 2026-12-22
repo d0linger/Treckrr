@@ -26,10 +26,13 @@ const backupWorkLeaseKey int64 = 472019260911
 
 // The advisory lock lives exactly as long as the session holding it. Admitted
 // work pings that session at this interval; a failed ping means the lock is
-// gone, so the work is canceled instead of running beside the next holder.
+// gone, so the work is canceled instead of running beside the next holder. The
+// timeout matches the application lease: pgx closes a connection whose ping
+// times out, so a short one would end the work whenever its own dump or a
+// checkpoint keeps the database busy for a few seconds.
 const (
 	workLeaseProbeInterval = 5 * time.Second
-	workLeaseProbeTimeout  = 5 * time.Second
+	workLeaseProbeTimeout  = 15 * time.Second
 )
 
 type workKey struct{}
