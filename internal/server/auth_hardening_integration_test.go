@@ -509,10 +509,10 @@ func TestUnreadableSecondFactorIntegration(t *testing.T) {
 // is reported to the user.
 func TestTwoFactorDisableWithoutTOTPIntegration(t *testing.T) {
 	e := newHardeningEnv(t)
-	const password = "Nothing-to-disable-123"
-	uid := e.user("no-totp", password)
+	const entered = "Nothing-to-disable-123"
+	uid := e.user("no-totp", entered)
 	sess, hdr := e.session(uid)
-	resp, _ := e.postForm("/account/2fa/disable", url.Values{"password": {password}}, hdr, sess)
+	resp, _ := e.postForm("/account/2fa/disable", url.Values{"password": {entered}}, hdr, sess)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/account/2fa" {
 		t.Fatalf("disable = %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
