@@ -75,7 +75,10 @@ func (s *Store) VoidBookings(ctx context.Context, refs []BookingRef, voided bool
 	if err := lockBulkBookingAccounts(ctx, tx, entryIDs, ledgerIDs); err != nil {
 		return 0, err
 	}
-	const entryQuery = `UPDATE entries b SET voided=$2,void_reason=CASE WHEN $2 THEN $3 ELSE '' END
+	// Linked bookings voided here without a reason belong together (VoidCascade).
+	const entryQuery = `UPDATE entries b SET voided=$2,void_reason=CASE WHEN NOT $2 THEN '' WHEN $3<>'' THEN $3
+		   WHEN EXISTS(SELECT 1 FROM entries o WHERE o.id=ANY($1) AND o.id<>b.id AND NOT o.voided
+		     AND COALESCE(o.linked_entry_id,o.id)=COALESCE(b.linked_entry_id,b.id)) THEN '` + voidedTogetherReason + `' ELSE '' END
 		 WHERE b.id=ANY($1) AND b.voided<>$2
 		 AND EXISTS(SELECT 1 FROM billing_year_neighbors m WHERE m.billing_year_id=b.billing_year_id AND m.neighbor_id=b.neighbor_id)
 		 AND EXISTS(SELECT 1 FROM billing_years y WHERE y.id=b.billing_year_id AND y.status<>'completed')

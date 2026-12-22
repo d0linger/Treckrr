@@ -182,6 +182,10 @@ func TestLinkedBookingsCascadeIntegration(t *testing.T) {
 	if active() != 0 || !strings.Contains(body, "Buchung und 2 verknüpfte Buchungen storniert.") {
 		t.Fatalf("%d bookings still active after voiding the group", active())
 	}
+	body = e.post(path+"/void", url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {"Sturm"}})
+	if !strings.Contains(body, "Die Buchung ist bereits storniert.") {
+		t.Error("a repeated void reports a change")
+	}
 	if body = e.get(page); !strings.Contains(body, "ebenfalls wiederherstellen") {
 		t.Error("restoring the group is not offered")
 	}

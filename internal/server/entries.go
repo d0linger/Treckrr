@@ -1081,6 +1081,15 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 		return
 	}
+	if entry.Voided == void {
+		msg := "Die Buchung ist bereits aktiv."
+		if void {
+			msg = "Die Buchung ist bereits storniert."
+		}
+		s.setFlash(w, r, "success", msg)
+		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
+		return
+	}
 	nb := s.neighborName(r, entry.NeighborID)
 	// Linked group: extend the action to the other members only on the confirm
 	// dialog's explicit choice. All of them change in one transaction.

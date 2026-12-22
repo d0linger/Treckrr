@@ -127,6 +127,41 @@ func TestEntryGroupCascade(t *testing.T) {
 	}
 }
 
+// TestBulkVoidKeepsGroupsTogether: linked bookings voided from the booking list
+// without a reason come back together, an unrelated one stays on its own.
+func TestBulkVoidKeepsGroupsTogether(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	ctx := t.Context()
+	var ids []int64
+	for _, name := range []string{"bulk", "other"} {
+		main, people := integrationEntryGroup(yearID, neighborID, name)
+		mainID, helpers, err := st.CreateEntryGroup(ctx, main, nil, people)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(append(ids, mainID), helpers...)
+	}
+	// The first helper is out already; of the second booking only one row is picked.
+	if err := st.SetEntryVoided(ctx, ids[1], true, ""); err != nil {
+		t.Fatal(err)
+	}
+	var refs []store.BookingRef
+	for _, id := range ids[:4] {
+		refs = append(refs, store.BookingRef{Source: "entry", ID: id})
+	}
+	if n, err := st.VoidBookings(ctx, refs, true, ""); err != nil || n != 3 {
+		t.Fatalf("voided %d, %v, want 3", n, err)
+	}
+	want := []string{"Gemeinsam storniert", "", "Gemeinsam storniert", "", "active", "active"}
+	if got := groupStates(t, pool, ids...); !slices.Equal(got, want) {
+		t.Fatalf("after bulk void = %q, want %q", got, want)
+	}
+	linked, err := st.SetEntryGroupVoided(ctx, ids[0], false, "")
+	if err != nil || !slices.Equal(entryIDs(linked), ids[2:3]) {
+		t.Fatalf("restore took %v, %v, want %v", entryIDs(linked), err, ids[2:3])
+	}
+}
+
 // TestEntryGroupCascadeRefusesInvoicedMember proves the change is all or
 // nothing when only part of a group is already invoiced.
 func TestEntryGroupCascadeRefusesInvoicedMember(t *testing.T) {
