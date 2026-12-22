@@ -272,16 +272,16 @@ func (s *Server) handleLoadLevelSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
-	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
-		return
-	}
-	id := formInt64(r, "id")
-	name := trimmed(r, "name")
 	cost, ok := s.catalogDecimal(w, r, "cost_per_ps", "Kosten je PS", true)
 	if !ok {
 		redirect(w, r, pricesURL(baseID))
 		return
 	}
+	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
+		return
+	}
+	id := formInt64(r, "id")
+	name := trimmed(r, "name")
 	sort := formInt(r, "sort_order")
 	if name == "" {
 		s.setFlash(w, r, "error", "Name darf nicht leer sein.")
@@ -340,17 +340,17 @@ func (s *Server) handleTractorSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
+	ps, ok := s.catalogDecimal(w, r, "ps", "PS", true)
+	if !ok {
+		redirect(w, r, pricesURL(baseID))
+		return
+	}
 	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
 		return
 	}
 	id := formInt64(r, "id")
 	ident := trimmed(r, "ident")
 	name := trimmed(r, "name")
-	ps, ok := s.catalogDecimal(w, r, "ps", "PS", true)
-	if !ok {
-		redirect(w, r, pricesURL(baseID))
-		return
-	}
 	sortOrder := formInt(r, "sort_order")
 	if ident == "" || !ps.IsPositive() {
 		s.setFlash(w, r, "error", "Bezeichnung und PS (> 0) sind erforderlich.")
@@ -443,6 +443,18 @@ func (s *Server) handleMachineSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	baseID := s.baseIDFromForm(r)
+	for _, field := range []struct{ name, label string }{
+		{name: "working_width", label: "Arbeitsbreite"},
+		{name: "cost_per_ab", label: "Kosten"},
+		{name: "self_cost_per_h", label: "Selbstkosten"},
+	} {
+		if s.tooLong(
+			w, r, field.label, r.FormValue(field.name), maxDecimalLen,
+		) {
+			redirect(w, r, pricesURL(baseID))
+			return
+		}
+	}
 	if s.lockedRedirect(w, r, baseID, pricesURL(baseID)) {
 		return
 	}
