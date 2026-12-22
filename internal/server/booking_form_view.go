@@ -245,6 +245,10 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		s.rejectUnifiedBooking(w, r, "Diese Buchung ist keine eigene Leistung.")
 		return
 	}
+	if msg := orphanedRigMessage(existing, draft.Entry, draft.MachineIDs); msg != "" {
+		s.rejectUnifiedBooking(w, r, msg)
+		return
+	}
 	draft.Entry.ID = existing.ID
 	helpers := bookingHelpers(draft.Entry, draft.BookedPeople)
 	if existing.LinkedEntryID != nil {

@@ -15,6 +15,9 @@ type BookingPerson struct {
 	Hours    decimal.Decimal `json:"hours"`
 	Rate     decimal.Decimal `json:"rate"`
 	Voided   bool            `json:"voided,omitempty"`
+	// Removed marks a stored person the edit form takes out of the booking for
+	// good, unlike one that stays canceled.
+	Removed bool `json:"-"`
 }
 
 // Cost rounds each active person's line independently of the machine charge.

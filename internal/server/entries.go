@@ -974,6 +974,9 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
+		if msg == "" {
+			msg = orphanedRigMessage(existing, entry, machineIDs)
+		}
 	}
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)

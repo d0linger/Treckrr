@@ -112,6 +112,17 @@ func (s *Server) resolveEquipment(ctx context.Context, selection equipmentSelect
 	return resolved, equipmentResolutionOK, nil
 }
 
+// orphanedRigMessage refuses an edit that would silently drop the tractor's
+// share. Deleting a tractor and its load level clears the booking's references
+// but keeps the labels; the reopened form then has only machines selected.
+func orphanedRigMessage(existing, edited *models.Entry, machineIDs []int64) string {
+	lost := (existing.TractorID == nil && existing.TractorLabel != "") || (existing.LoadLevelID == nil && existing.LoadLabel != "")
+	if !lost || edited.TractorID != nil || len(machineIDs) == 0 {
+		return ""
+	}
+	return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl fiele der Traktoranteil weg — bitte Traktor und Belastungsstufe neu wählen."
+}
+
 // entrySnapshot converts resolved catalog records into the immutable labels,
 // identities and rate stored on a booking. The returned machine IDs follow the
 // store's canonical order and are independent of the submitted slice.

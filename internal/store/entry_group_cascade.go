@@ -13,15 +13,16 @@ import (
 //
 // Voiding takes every member that is still active; members voided earlier keep
 // their own reason. Restoring takes only members voided for the same reason as
-// clicked, and never one that an edit removed from the booking: reviving those
-// would charge the neighbor for people who did not work.
+// clicked. Two empty reasons prove nothing (a group voided together always has
+// one), and a member that an edit removed never comes back this way: reviving
+// it would charge the neighbor for someone who did not work.
 func VoidCascade(clicked models.Entry, members []models.Entry, voided bool) []models.Entry {
 	var out []models.Entry
 	for _, e := range members {
 		if e.ID == clicked.ID || e.Voided == voided {
 			continue
 		}
-		if !voided && (e.VoidReason != clicked.VoidReason || e.VoidReason == removedFromGroupReason) {
+		if !voided && (e.VoidReason != clicked.VoidReason || e.VoidReason == "" || e.VoidReason == RemovedFromGroupReason) {
 			continue
 		}
 		out = append(out, e)
@@ -77,14 +78,21 @@ func (s *Store) beginEntryGroup(ctx context.Context, id int64) (tx *sql.Tx, clic
 
 // SetEntryGroupVoided voids or restores a booking together with its linked
 // members (see VoidCascade) in one transaction and returns the members that
-// changed along with it. One invoiced member refuses the whole change.
+// changed along with it. One invoiced member refuses the whole change. A repeat
+// of a change already made does nothing, so it cannot reach other members.
 func (s *Store) SetEntryGroupVoided(ctx context.Context, id int64, voided bool, reason string) ([]models.Entry, error) {
 	tx, clicked, members, err := s.beginEntryGroup(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if clicked.Voided == voided {
+		return nil, tx.Commit()
+	}
 	linked := VoidCascade(clicked, members, voided)
+	if voided && reason == "" && len(linked) > 0 {
+		reason = voidedTogetherReason
+	}
 	for _, e := range append([]models.Entry{clicked}, linked...) {
 		if e.InvoiceLocked {
 			return nil, ErrInvoiceLocked

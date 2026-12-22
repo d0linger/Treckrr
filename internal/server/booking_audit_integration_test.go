@@ -201,3 +201,79 @@ func TestLinkedBookingsCascadeIntegration(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoreKeepsHelpersOutIntegration goes through the edit form, which always
+// submits every person: a restored booking brings back exactly the people that
+// were voided with it.
+func TestRestoreKeepsHelpersOutIntegration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before string // void reason of helper 2 before the edit, "-" for none
+		state  string // what the edit form says about helper 2
+		reason string // reason for voiding the whole booking
+		back   bool   // whether helper 2 is active after the restore
+	}{
+		"removed in the form":              {"-", "remove", "", false},
+		"canceled in the form":             {"-", "void", "Regen", false},
+		"voided alone, then an edit":       {"krank", "void", "", false},
+		"voided alone without a reason":    {"", "void", "", false},
+		"voided alone, removed afterwards": {"Regen", "remove", "Regen", false},
+		"restored in the form":             {"krank", "active", "", true},
+		"voided together":                  {"-", "active", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newItEnv(t)
+			e.post("/entries", e.sharedBooking("2026-06-01", 2))
+			entries := e.bookings()
+			void := func(id int64, form url.Values) { e.post(fmt.Sprintf("/entries/%d/void", id), form) }
+			edit := func(states ...string) {
+				t.Helper()
+				form := e.sharedBooking("2026-06-01", 2)
+				form.Del("idempotency_key")
+				form["person_row_id"] = []string{itoa64(entries[1].ID), itoa64(entries[2].ID)}
+				form["person_state"] = states
+				if body := e.post(fmt.Sprintf("/entries/%d/update", entries[0].ID), form); !strings.Contains(body, "Buchung und Personen aktualisiert.") {
+					t.Fatal("the edit was refused")
+				}
+			}
+			if tc.before != "-" {
+				void(entries[2].ID, url.Values{"voided": {"true"}, "reason": {tc.before}})
+			}
+			edit("active", tc.state)
+			void(entries[0].ID, url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {tc.reason}})
+			edit("void", "void") // editing the voided booking keeps who belongs together
+			restore := url.Values{"voided": {"false"}, "cascade": {"1"}}
+			void(entries[0].ID, restore)
+			void(entries[0].ID, restore) // a double click reaches nobody else
+			for i, b := range e.bookings() {
+				if want := i < 2 || tc.back; b.Voided == want {
+					t.Errorf("%s: voided = %v, reason %q", b.TaskLabel, b.Voided, b.VoidReason)
+				}
+			}
+		})
+	}
+}
+
+// TestEditKeepsOrphanedRigPriceIntegration: with tractor and load level deleted,
+// saving the booking again must not price it as machines only.
+func TestEditKeepsOrphanedRigPriceIntegration(t *testing.T) {
+	e := newItEnv(t)
+	e.post("/entries", e.sharedBooking("2026-06-01", 0))
+	booked := e.bookings()[0]
+	if err := e.st.DeleteTractor(e.ctx, e.baseID64, e.tractorID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteLoadLevel(e.ctx, e.baseID64, e.loadID); err != nil {
+		t.Fatal(err)
+	}
+	form := e.sharedBooking("2026-06-01", 0)
+	form.Del("idempotency_key")
+	for _, version := range []string{"3", ""} {
+		form.Set("booking_form_version", version)
+		if body := e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form); !strings.Contains(body, "fiele der Traktoranteil weg") {
+			t.Errorf("form version %q: no message about the deleted tractor", version)
+		}
+		if got := e.bookings()[0]; !got.Cost.Equal(booked.Cost) || got.TractorLabel != booked.TractorLabel {
+			t.Fatalf("form version %q: cost %s, tractor %q, want %s, %q", version, got.Cost, got.TractorLabel, booked.Cost, booked.TractorLabel)
+		}
+	}
+}
