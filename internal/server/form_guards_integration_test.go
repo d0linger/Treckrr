@@ -438,6 +438,11 @@ func TestPaymentImportConflictingReferencesIntegration(t *testing.T) {
 	if _, paid := commit(itoa64(invoices[1].ID)); paid != [2]int{0, 1} {
 		t.Errorf("payments per neighbor = %v, want the assigned one", paid)
 	}
+	var method string
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT match_method FROM payment_import_rows
+		WHERE transaction_hash=$1 AND status='booked'`, txns[0].Hash).Scan(&method); err != nil || method != "manuell" {
+		t.Errorf("the operator's choice is recorded as %q, %v", method, err)
+	}
 }
 
 // hashField returns the hash of the first credit offered for assignment.

@@ -65,20 +65,17 @@ func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
 	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
 }
 
-// Choice is what the preview submits for the credit: the invoice, the account of
-// an IBAN match, or nothing when it stays unbooked.
+// Choice is what the preview submits for an automatic assignment. The invoice ID
+// alone means that the operator chose it.
 func (r paymentImportRow) Choice() string {
-	switch {
-	case !r.Matched:
+	if !r.Matched {
 		return ""
-	case r.InvoiceID != 0:
-		return itoa64(r.InvoiceID)
 	}
-	return fmt.Sprintf("konto-%d-%d", r.NeighborID, r.YearID)
+	return fmt.Sprintf("auto-%d-%d-%d", r.NeighborID, r.YearID, r.InvoiceID)
 }
 
-// confirm holds the credit to what the operator submitted in the preview:
-// the assignment shown there, another issued invoice, or none.
+// confirm holds the credit to what the preview submitted: the assignment shown
+// there, the invoice chosen by the operator, or none.
 func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.InvoiceRefTarget) {
 	field := "assign_" + r.Txn.Hash
 	choice := choices.Get(field)
