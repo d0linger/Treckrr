@@ -260,6 +260,11 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		s.unifiedBookingError(w, r, err)
 		return
 	}
+	if existing.LinkedEntryID != nil {
+		// UpdateEntryGroup audits itself; a single linked helper does not.
+		s.audit(r, "update", "entry", existing.ID,
+			s.neighborName(r, existing.NeighborID)+" · "+entryUpdateDetail(existing, draft.Entry))
+	}
 	s.setFlash(w, r, "success", "Buchung und Personen aktualisiert.")
 	redirect(w, r, neighborBookingsURL(existing.NeighborID, existing.BillingYearID))
 }

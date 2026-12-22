@@ -661,6 +661,11 @@ func (s *Store) CreateEntryPairAudited(ctx context.Context, e *models.Entry, mac
 	if companion == nil || companion.NeighborID != e.NeighborID || companion.BillingYearID != e.BillingYearID {
 		return 0, 0, ErrNotFound
 	}
+	// A keyed booking needs a keyed helper: without one, a repeated request
+	// recognizes the main row but books the helper a second time.
+	if companion.IdempotencyKey == "" {
+		companion.IdempotencyKey = models.CompanionKey(e.IdempotencyKey)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -693,6 +698,20 @@ func (s *Store) CreateEntryPairAudited(ctx context.Context, e *models.Entry, mac
 	}
 	if mainExists && companionExists && storedCompanionLink != nil && *storedCompanionLink == storedMainID {
 		return 0, 0, tx.Commit()
+	}
+	if mainExists && !companionExists {
+		// Helpers stored before they had a key of their own are recognized by
+		// the request fingerprint they share with the booking.
+		var unkeyed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM entries
+			WHERE linked_entry_id=$1 AND idempotency_key IS NULL
+			  AND request_fingerprint IS NOT DISTINCT FROM $2::text)`,
+			storedMainID, nullStr(companion.RequestFingerprint)).Scan(&unkeyed); err != nil {
+			return 0, 0, err
+		}
+		if unkeyed {
+			return 0, 0, tx.Commit()
+		}
 	}
 	if err := lockMutableBookingAccount(ctx, tx, e.BillingYearID, e.NeighborID); err != nil {
 		return 0, 0, err
@@ -759,7 +778,7 @@ func (s *Store) LinkedPartnerID(ctx context.Context, id int64) (int64, error) {
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(
 		  (SELECT linked_entry_id FROM entries WHERE id = $1),
-		  (SELECT id FROM entries WHERE linked_entry_id = $1 LIMIT 1))`, id).Scan(&partner)
+		  (SELECT id FROM entries WHERE linked_entry_id = $1 ORDER BY id LIMIT 1))`, id).Scan(&partner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -770,48 +789,6 @@ func (s *Store) LinkedPartnerID(ctx context.Context, id int64) (int64, error) {
 		return 0, nil
 	}
 	return partner.Int64, nil
-}
-
-// DeleteEntryPair removes a linked pair in one transaction: deleting only half
-// would misreport the work as unmanned or as hours without a machine, and the
-// operator confirmed both.
-func (s *Store) DeleteEntryPair(ctx context.Context, id, partnerID int64) error {
-	yearID, neighborID, err := s.entryAccount(ctx, id)
-	if err != nil {
-		return err
-	}
-	partnerYearID, partnerNeighborID, err := s.entryAccount(ctx, partnerID)
-	if err != nil {
-		return err
-	}
-	if partnerYearID != yearID || partnerNeighborID != neighborID {
-		return ErrNotFound
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := lockMutableBookingAccount(ctx, tx, yearID, neighborID); err != nil {
-		return err
-	}
-	// Lock/delete in ascending ID order, matching recurring template creation
-	// regardless of which half's delete button was used. The link is ON DELETE
-	// SET NULL, so removing the machine first is safe.
-	if id > partnerID {
-		id, partnerID = partnerID, id
-	}
-	for _, eid := range []int64{id, partnerID} {
-		if err := lockEntryDeletion(ctx, tx, eid); err != nil {
-			return err
-		}
-	}
-	for _, eid := range []int64{id, partnerID} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id=$1`, eid); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // ErrPairHoursPrecision rejects values that the machine-hours column cannot
@@ -978,7 +955,12 @@ func (s *Store) entryAccount(ctx context.Context, id int64) (yearID, neighborID 
 
 // EntryMachineIDs returns the machine ids linked to an entry (for edit prefill).
 func (s *Store) EntryMachineIDs(ctx context.Context, entryID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return entryMachineIDsTx(ctx, s.db, entryID)
+}
+
+// entryMachineIDsTx is EntryMachineIDs on the caller's transaction.
+func entryMachineIDsTx(ctx context.Context, q statementQueryer, entryID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT machine_id FROM entry_machines WHERE entry_id=$1 AND machine_id IS NOT NULL`, entryID)
 	if err != nil {
 		return nil, err

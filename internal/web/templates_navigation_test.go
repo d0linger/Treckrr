@@ -175,8 +175,7 @@ func TestNeighborAccountNavigation(t *testing.T) {
 		"Stale":             map[int64]bool{},
 		"PhotoCounts":       map[int64]int{},
 		"LedgerPhotoCounts": map[int64]int{},
-		"PairLabel":         map[int64]string{},
-		"LinkedFrom":        map[int64]int64{},
+		"Links":             map[int64]testEntryLinks{},
 	}
 
 	base["Section"] = "overview"

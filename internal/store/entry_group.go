@@ -19,6 +19,9 @@ import (
 // MaxEntryCompanions bounds one booking's additional people and transaction size.
 const MaxEntryCompanions = 20
 
+// removedFromGroupReason marks helpers that an edit took out of their booking.
+const removedFromGroupReason = "Aus Buchung entfernt"
+
 // ErrInvalidEntryGroup reports an invalid or internally inconsistent group.
 var ErrInvalidEntryGroup = errors.New("invalid entry group")
 
@@ -365,7 +368,7 @@ func (s *Store) UpdateEntryGroup(ctx context.Context, e *models.Entry, machineID
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE entries SET voided=true, void_reason=$2 WHERE id=$1`,
-			id, "Aus Buchung entfernt"); err != nil {
+			id, removedFromGroupReason); err != nil {
 			return err
 		}
 		if err := addAuditTx(ctx, tx, "entry_group_person_void", "entry", strconv.FormatInt(id, 10),

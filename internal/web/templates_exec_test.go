@@ -408,7 +408,7 @@ func TestIncomingBookingBreakdownRendersInBothOverviews(t *testing.T) {
 		"Saldo": ledger.Amount, "Remaining": ledger.Amount, "CreditAmount": ledger.Amount.Neg(),
 		"TotalCost": decimal.Zero, "TotalHours": decimal.Zero, "BookingCount": 1, "PaidSum": decimal.Zero,
 		"Stale": map[int64]bool{}, "PhotoCounts": map[int64]int{}, "LedgerPhotoCounts": map[int64]int{9: 1},
-		"PairLabel": map[int64]string{}, "LinkedFrom": map[int64]int64{},
+		"Links": map[int64]testEntryLinks{},
 	})
 	for _, want := range []string{
 		"Meine Leistungen", "Nachbarleistungen &amp; Verrechnung", "Alle Buchungen · beide Richtungen",
