@@ -85,12 +85,14 @@ func entryGroupRoot(e models.Entry) int64 {
 func linkedEntryLabel(e models.Entry) string {
 	// German decimal comma, matching every other number on the page.
 	de := func(d decimal.Decimal) string { return strings.ReplaceAll(d.String(), ".", ",") }
-	label := fmt.Sprintf("%s · %s %s", orDefault(e.TaskLabel, "Sonstige"), de(e.Quantity), e.Unit)
-	if e.Unit == "" || e.Unit == "h" {
-		label = fmt.Sprintf("%s · %s h", orDefault(e.TaskLabel, "Sonstige"), de(e.Hours))
-	} else if e.Unit == models.UnitMannstunde {
-		label = fmt.Sprintf("%s · %s h", orDefault(e.TaskLabel, "Sonstige"), de(e.Quantity))
+	amount := de(e.Quantity) + " " + e.Unit
+	switch e.Unit {
+	case "", "h":
+		amount = de(e.Hours) + " h"
+	case models.UnitMannstunde:
+		amount = de(e.Quantity) + " h"
 	}
+	label := orDefault(e.TaskLabel, "Sonstige") + " · " + amount
 	if e.Voided {
 		label += " (storniert)"
 	}
