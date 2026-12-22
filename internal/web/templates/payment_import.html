@@ -33,7 +33,10 @@
 	{{end}}
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
+	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
+	{{if .Unreadable}}<p class="muted small"><strong>{{.Unreadable}} Zeile(n) mit unlesbarem Betrag wurden ausgelassen.</strong> Bitte in der Bankdatei prüfen.</p>{{end}}
+	{{end}}
 		<p class="muted small">Die Zuordnung ist die bevorzugte Rechnung. Ein Überschuss wird auf weitere offene Rechnungen verteilt; der verbleibende Rest bleibt im Jahreskonto. Der Importbericht bleibt als ursprünglicher Nachweis unverändert.</p>
 	<form method="post" action="/payments/import" data-confirm="Ausgewählte Zahlungen wie zugeordnet verbuchen?">
 		<input type="hidden" name="upload_token" value="{{.UploadToken}}">

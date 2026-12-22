@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/shopspring/decimal"
 )
@@ -78,7 +80,9 @@ const maxAmountLen = 32
 // storage) on small numbers.
 var maxAmount = decimal.NewFromInt(1_000_000_000)
 
-// parseAmount accepts German ("1.234,56") or plain ("1234.56") decimals.
+// parseAmount accepts German ("1.234,56") or plain ("1234.56") decimals. Banks
+// also group with spaces (often non-breaking) or apostrophes and may write the
+// currency next to the number. Any other text makes the amount unreadable.
 //
 // Scientific notation is refused BEFORE the decimal parser sees it: shopspring
 // accepts exponents up to 2^31, parses them cheaply, and then setHash's
@@ -90,8 +94,13 @@ var maxAmount = decimal.NewFromInt(1_000_000_000)
 // Every amount valid under these rules parses to exactly the value it did
 // before, so the de-duplication hash of already imported statements is stable.
 func parseAmount(raw string) (decimal.Decimal, bool) {
-	s := strings.TrimSpace(raw)
-	s = strings.ReplaceAll(s, " ", "")
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '\'' || r == '’' {
+			return -1
+		}
+		return r
+	}, raw)
+	s = amountEuro.ReplaceAllString(s, "")
 	if s == "" || len(s) > maxAmountLen || strings.ContainsAny(s, "eE") {
 		return decimal.Zero, false
 	}
@@ -119,6 +128,10 @@ func parseAmount(raw string) (decimal.Decimal, bool) {
 	}
 	return d, true
 }
+
+// amountEuro is the only text allowed beside the digits. It is removed before
+// the exponent check, which would otherwise refuse the E of EUR.
+var amountEuro = regexp.MustCompile(`^(?i:EUR|€)|(?i:EUR|€)$`)
 
 // parseDate returns (t, true) for a recognized layout. On an absent or malformed
 // date it returns the zero time and false — never time.Now(), which would make
@@ -180,6 +193,12 @@ var csvLegacyField = regexp.MustCompile(`^(datum|buchung|buchungsdatum|buchungst
 // name (Datum/Buchung, Betrag/Umsatz, Verwendungszweck/Referenz, Auftraggeber/Name).
 // Only positive amounts (credits) are returned.
 func ParseCSV(data []byte) ([]Txn, error) {
+	txns, _, err := parseCSV(data)
+	return txns, err
+}
+
+// parseCSV also counts the rows whose amount cell holds something unreadable.
+func parseCSV(data []byte) ([]Txn, int, error) {
 	text := strings.TrimPrefix(string(data), "\uFEFF")
 	delim := ';'
 	if strings.Count(text, ",") > strings.Count(text, ";") {
@@ -195,15 +214,15 @@ func ParseCSV(data []byte) ([]Txn, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("CSV konnte nicht gelesen werden: %w", err)
+			return nil, 0, fmt.Errorf("CSV konnte nicht gelesen werden: %w", err)
 		}
 		if len(rows) > MaxRows { // header plus MaxRows bookings
-			return nil, errTooManyRows
+			return nil, 0, errTooManyRows
 		}
 		rows = append(rows, rec)
 	}
 	if len(rows) < 2 {
-		return nil, fmt.Errorf("CSV enthält keine Datenzeilen")
+		return nil, 0, fmt.Errorf("CSV enthält keine Datenzeilen")
 	}
 	find := func(skip int, keys ...string) int {
 		for i, h := range rows[0] {
@@ -219,31 +238,53 @@ func ParseCSV(data []byte) ([]Txn, error) {
 		}
 		return -1
 	}
-	di := find(-1, "datum", "buchung")
+	// The first header naming any of these keys used to supply date and
+	// reference, so "Buchungstext" won over a later "Datum" and an often empty
+	// "Referenz" over a later "Verwendungszweck". The better columns are used for
+	// booking and matching now, but the de-duplication hash keeps the old ones:
+	// it must recognize credits that were imported before.
+	legacyDateIndex := find(-1, "datum", "buchung")
+	di := slices.IndexFunc(rows[0], func(header string) bool {
+		h := strings.ToLower(strings.TrimSpace(header))
+		return h == "buchung" || strings.Contains(h, "datum") || strings.Contains(h, "buchungstag")
+	})
+	if di < 0 {
+		di = legacyDateIndex
+	}
 	ai, ci, err := csvMoneyColumns(rows[0])
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	ri := find(-1, "verwendungszweck", "zweck", "referenz", "reference")
+	legacyReferenceIndex := find(-1, "verwendungszweck", "zweck", "referenz", "reference")
+	pi := find(-1, "zweck")
+	ri := find(pi, "referenz", "reference")
 	ii := find(-1, "iban")
 	nameKeys := []string{"auftraggeber", "name", "empfänger", "zahler"}
 	legacyNameIndex := find(-1, nameKeys...)
 	ni := find(ii, nameKeys...)
-	if ai < 0 || ri < 0 {
-		return nil, fmt.Errorf("es braucht mindestens die Spalten Betrag und Verwendungszweck")
+	if ai < 0 || legacyReferenceIndex < 0 {
+		return nil, 0, fmt.Errorf("es braucht mindestens die Spalten Betrag und Verwendungszweck")
 	}
 	var out []Txn
+	unreadable := 0
 	for i, rec := range rows[1:] {
 		if ci >= 0 && !strings.EqualFold(col(rec, ci), "EUR") {
-			return nil, fmt.Errorf("CSV-Datenzeile %d: nur eine eindeutige Währung EUR wird unterstützt", i+1)
+			return nil, 0, fmt.Errorf("CSV-Datenzeile %d: nur eine eindeutige Währung EUR wird unterstützt", i+1)
 		}
-		amt, ok := parseAmount(col(rec, ai))
+		rawAmount := col(rec, ai)
+		amt, ok := parseAmount(rawAmount)
+		if !ok && rawAmount != "" {
+			unreadable++
+		}
 		if !ok || !amt.IsPositive() {
 			continue // skip non-credits / unparsable
 		}
 		date, _ := parseDate(col(rec, di))
-		t := Txn{Amount: amt, Reference: col(rec, ri), Name: col(rec, ni), IBAN: normIBAN(col(rec, ii)), Date: date}
+		t := Txn{Amount: amt, Reference: csvReference(col(rec, pi), col(rec, ri)),
+			Name: col(rec, ni), IBAN: normIBAN(col(rec, ii)), Date: date}
 		hashTxn := t
+		hashTxn.Date, _ = parseDate(col(rec, legacyDateIndex))
+		hashTxn.Reference = col(rec, legacyReferenceIndex)
 		if legacyNameIndex == ii {
 			// This header order historically omitted the payer name. Keep that
 			// de-duplication key, while returning the corrected name to the matcher.
@@ -254,10 +295,25 @@ func ParseCSV(data []byte) ([]Txn, error) {
 		out = append(out, t)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("keine Zahlungseingänge (Gutschriften) gefunden")
+		if unreadable > 0 {
+			return nil, 0, fmt.Errorf("keine Zahlungseingänge (Gutschriften) gefunden; %d Zeile(n) haben einen unlesbaren Betrag", unreadable)
+		}
+		return nil, 0, fmt.Errorf("keine Zahlungseingänge (Gutschriften) gefunden")
 	}
 	disambiguateDuplicateHashes(out)
-	return out, nil
+	return out, unreadable, nil
+}
+
+// csvReference keeps both texts when a bank fills both columns: either one may
+// carry the invoice number.
+func csvReference(purpose, reference string) string {
+	switch {
+	case purpose == "":
+		return reference
+	case reference == "" || reference == purpose:
+		return purpose
+	}
+	return purpose + " · " + reference
 }
 
 func col(rec []string, i int) string {
@@ -600,17 +656,24 @@ func Parse(data []byte) ([]Txn, error) {
 	return txns, err
 }
 
-// ParseStatement also reports the number of unbooked CAMT credit entries
-// excluded from the preview and from the payment deduplication journal.
-func ParseStatement(data []byte) (txns []Txn, unbooked int, err error) {
+// Excluded counts what a statement contains but the preview cannot offer.
+type Excluded struct {
+	Unbooked   int // CAMT credits the bank has not booked yet
+	Unreadable int // CSV rows with an amount that is not a euro amount
+}
+
+// ParseStatement also reports the entries excluded from the preview and from
+// the payment deduplication journal.
+func ParseStatement(data []byte) (txns []Txn, excluded Excluded, err error) {
 	trimmed := strings.TrimSpace(strings.TrimPrefix(string(data), "\uFEFF"))
 	if strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<Document") {
-		return parseCamt(data)
+		txns, excluded.Unbooked, err = parseCamt(data)
+		return txns, excluded, err
 	}
 	if strings.HasPrefix(trimmed, ":20:") || strings.HasPrefix(trimmed, "{1:") || strings.Contains(trimmed, "\n:61:") {
 		txns, err = ParseMT940(data)
 	} else {
-		txns, err = ParseCSV(data)
+		txns, excluded.Unreadable, err = parseCSV(data)
 	}
-	return txns, 0, err
+	return txns, excluded, err
 }

@@ -129,3 +129,20 @@ func TestStatsPeriodOmitsYearFiguresIntegration(t *testing.T) {
 		t.Error("March page lacks its own total or the note about omitted figures")
 	}
 }
+
+// TestPaymentImportPreviewCountsUnreadableIntegration: a row that is left out
+// for its amount is reported on the preview page.
+func TestPaymentImportPreviewCountsUnreadableIntegration(t *testing.T) {
+	e := newItEnv(t)
+	const header = "Buchungstext;Datum;Betrag (EUR);Referenz;Verwendungszweck\n"
+	page := e.postMultipart("/payments/import/preview", "statement.csv",
+		[]byte(header+"Gutschrift;02.01.2026;1\u00a0234,56 €;;RE-1\nGutschrift;02.01.2026;zehn;;RE-2\n"))
+	for _, want := range []string{"1 Zeile(n) mit unlesbarem Betrag", "02.01.2026", "1.234,56", "RE-1"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("preview misses %q", want)
+		}
+	}
+	if strings.Contains(page, "camt-Gutschrift(en)") {
+		t.Error("preview reports unbooked camt credits for a CSV file")
+	}
+}
