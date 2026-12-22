@@ -145,10 +145,9 @@ func TestBankImportMatchingIntegration(t *testing.T) {
 	}
 
 	// Commit with the manual assignment; all three credits must book.
-	done := e.post("/payments/import", url.Values{
-		"upload_token":            {extractValue(t, page, "upload_token")},
-		"assign_" + unmatchedHash: {itoa64(iv.ID)},
-	})
+	form := importForm(t, page)
+	form.Set("assign_"+unmatchedHash, itoa64(iv.ID))
+	done := e.post("/payments/import", form)
 	if !strings.Contains(done, "Ergebnisbericht herunterladen") {
 		t.Error("completed import did not open its durable result page")
 	}
@@ -203,10 +202,7 @@ func TestBankImportMatchingIntegration(t *testing.T) {
 	}
 
 	// Re-committing the same statement must book nothing (hash de-dup).
-	e.post("/payments/import", url.Values{
-		"upload_token":            {extractValue(t, page, "upload_token")},
-		"assign_" + unmatchedHash: {itoa64(iv.ID)},
-	})
+	e.post("/payments/import", form)
 	if pays, _ = e.st.ListPayments(e.ctx, yid, nid); len(pays) != 3 {
 		t.Errorf("re-commit booked again: %d payments", len(pays))
 	}

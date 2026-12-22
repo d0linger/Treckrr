@@ -52,7 +52,7 @@
 						<td>{{.Txn.Reference}}{{if .Txn.Name}} <span class="muted small">({{.Txn.Name}})</span>{{end}}</td>
 						<td>
 							{{if .AlreadyImported}}<span class="tag">bereits importiert</span>
-							{{else if .Matched}}<span class="tag tag--paid">{{.NeighborName}} · {{.InvoiceNumber}}</span>{{if ne .MatchedBy "Referenz"}} <span class="tag">per {{.MatchedBy}}</span>{{end}}
+							{{else if .Matched}}<input type="hidden" name="assign_{{.Txn.Hash}}" value="{{.Choice}}"><span class="tag tag--paid">{{.NeighborName}} · {{.InvoiceNumber}}</span>{{if ne .MatchedBy "Referenz"}} <span class="tag">per {{.MatchedBy}}</span>{{end}}
 							{{else if or $.Assignable .Suggested}}
 							{{if .MaybeImported}}<span class="tag tag--open">evtl. bereits importiert</span>{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">

@@ -111,12 +111,17 @@ func TestPaymentImportByTokenIntegration(t *testing.T) {
 	if strings.Contains(page, `name="raw"`) {
 		t.Fatal("the preview still echoes the raw statement into the page")
 	}
-	token := extractValue(t, page, "upload_token")
+	form := importForm(t, page)
 	if !strings.Contains(page, "1 von 2 Eingängen") {
 		t.Errorf("the anonymized neighbor's credit was matched (want 1 of 2 matched)")
 	}
 
-	done := e.post("/payments/import", url.Values{"upload_token": {token}})
+	// A form without the assignment the preview showed books nothing.
+	unconfirmed := e.post("/payments/import", url.Values{"upload_token": form["upload_token"]})
+	if !strings.Contains(unconfirmed, "0 Zahlung(en) importiert") || !strings.Contains(unconfirmed, msgAssignmentChanged) {
+		t.Error("an unconfirmed assignment is not reported")
+	}
+	done := e.post("/payments/import", form)
 	if !strings.Contains(done, "1 Zahlung(en) importiert") {
 		t.Errorf("commit flash does not report the booked credit")
 	}
@@ -128,7 +133,7 @@ func TestPaymentImportByTokenIntegration(t *testing.T) {
 		t.Fatalf("a credit was booked on the anonymized account")
 	}
 	// Re-submitting the same token is a no-op (hash de-dup).
-	e.post("/payments/import", url.Values{"upload_token": {token}})
+	e.post("/payments/import", form)
 	if again, _ := e.st.ListPayments(e.ctx, yid, nid); len(again) != 1 {
 		t.Fatalf("re-commit booked again: %d payments", len(again))
 	}

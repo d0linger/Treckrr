@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,19 @@ func extractValue(t *testing.T, page, name string) string {
 		t.Fatalf("unterminated %s value", name)
 	}
 	return rest[:j]
+}
+
+var assignmentRe = regexp.MustCompile(`<input type="hidden" name="(assign_[^"]+)" value="([^"]+)">`)
+
+// importForm is the payment import form as the browser submits the preview,
+// with nothing chosen for the credits left to the operator.
+func importForm(t *testing.T, page string) url.Values {
+	t.Helper()
+	form := url.Values{"upload_token": {extractValue(t, page, "upload_token")}}
+	for _, m := range assignmentRe.FindAllStringSubmatch(page, -1) {
+		form.Set(m[1], m[2])
+	}
+	return form
 }
 
 // A quick sanity walk over the pages P12 added, so a template error in them

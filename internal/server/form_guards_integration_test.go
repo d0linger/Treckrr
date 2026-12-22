@@ -4,6 +4,7 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/d0linger/treckrr/internal/bankimport"
+	"github.com/d0linger/treckrr/internal/models"
 )
 
 // TestCatalogRefusesUnreadablePricesIntegration: a typing mistake in a price
@@ -320,8 +322,9 @@ func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
 	}
 	commit := func(raw []byte, assign url.Values) int {
 		t.Helper()
-		assign.Set("upload_token", extractValue(t, preview(raw), "upload_token"))
-		e.post("/payments/import", assign)
+		form := importForm(t, preview(raw))
+		maps.Copy(form, assign)
+		e.post("/payments/import", form)
 		payments, err := e.st.ListPayments(e.ctx, e.yearID64, e.neighborID)
 		if err != nil {
 			t.Fatal(err)
@@ -380,7 +383,7 @@ func TestPaymentImportConflictingReferencesIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.post(fmt.Sprintf("/neighbors/%d/update", other), url.Values{"name": {"IT-Nachbar 2 " + e.uname}, "address": {"Feldweg 2, 4710 Testdorf"}})
-	var references []string
+	var invoices []models.Invoice
 	for i, neighborID := range []int64{e.neighborID, other} {
 		form := e.sharedBooking(fmt.Sprintf("2026-01-0%d", i+1), 0)
 		form.Set("neighbor_id", itoa64(neighborID))
@@ -390,13 +393,9 @@ func TestPaymentImportConflictingReferencesIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		references = append(references, invoice.PaymentReference)
+		invoices = append(invoices, invoice)
 	}
-	invoice, err := e.st.GetInvoice(e.ctx, e.yearID64, other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte("Datum;Betrag;Verwendungszweck;Zahlungsreferenz\n02.01.2026;10,00;" + e.uname + " " + references[0] + ";" + references[1] + "\n")
+	raw := []byte("Datum;Betrag;Verwendungszweck;Zahlungsreferenz\n02.01.2026;10,00;" + e.uname + " " + invoices[0].PaymentReference + ";" + invoices[1].PaymentReference + "\n")
 	txns, err := bankimport.ParseCSV(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -404,29 +403,40 @@ func TestPaymentImportConflictingReferencesIntegration(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
 	})
-	paid := func(assign url.Values) [2]int {
+	page := e.postMultipart("/payments/import/preview", "statement.csv", raw)
+	if n := strings.Count(page, "(laut Verwendungszweck)"); n != 2 {
+		t.Fatalf("the preview suggests %d invoices, want both", n)
+	}
+	field := "assign_" + txns[0].Hash
+	commit := func(choice string) (string, [2]int) {
 		t.Helper()
-		page := e.postMultipart("/payments/import/preview", "statement.csv", raw)
-		if n := strings.Count(page, "(laut Verwendungszweck)"); n != 2 {
-			t.Fatalf("the preview suggests %d invoices, want both", n)
-		}
-		assign.Set("upload_token", extractValue(t, page, "upload_token"))
-		e.post("/payments/import", assign)
-		var n [2]int
+		form := importForm(t, page)
+		form.Set(field, choice)
+		result := e.post("/payments/import", form)
+		var paid [2]int
 		for i, neighborID := range []int64{e.neighborID, other} {
 			payments, err := e.st.ListPayments(e.ctx, e.yearID64, neighborID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			n[i] = len(payments)
+			paid[i] = len(payments)
 		}
-		return n
+		return result, paid
 	}
-	if n := paid(url.Values{}); n != [2]int{} {
-		t.Errorf("an ambiguous credit was booked without being assigned: %v", n)
+	if _, paid := commit(""); paid != [2]int{} {
+		t.Errorf("an ambiguous credit was booked without being assigned: %v", paid)
 	}
-	if n := paid(url.Values{"assign_" + txns[0].Hash: {itoa64(invoice.ID)}}); n != [2]int{0, 1} {
-		t.Errorf("payments per neighbor = %v, want the assigned one", n)
+	// Once one of the invoices is canceled, the text names only the other. What
+	// the operator decided in the open preview still counts.
+	e.post(fmt.Sprintf("/neighbors/%d/invoice/storno", e.neighborID), url.Values{"year_id": {itoa64(e.yearID64)}, "reason": {"Testfall"}})
+	if _, paid := commit(""); paid != [2]int{} {
+		t.Errorf("a credit left unbooked was assigned to the remaining invoice: %v", paid)
+	}
+	if result, paid := commit(itoa64(invoices[0].ID)); paid != [2]int{} || !strings.Contains(result, msgAssignmentChanged) {
+		t.Errorf("a credit for the canceled invoice was booked or not reported: %v", paid)
+	}
+	if _, paid := commit(itoa64(invoices[1].ID)); paid != [2]int{0, 1} {
+		t.Errorf("payments per neighbor = %v, want the assigned one", paid)
 	}
 }
 

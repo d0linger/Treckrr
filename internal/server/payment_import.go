@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -51,9 +52,46 @@ type paymentImportRow struct {
 	// Suggested are the invoices named by a credit that is left to the operator,
 	// offered even when the list of recent invoices leaves them out.
 	Suggested []store.InvoiceRefTarget
+	// Changed marks a credit whose assignment in the preview no longer holds. It
+	// is not booked, whatever the statement would match now.
+	Changed bool
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
+
+func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
+	r.Matched, r.MatchedBy = true, by
+	r.NeighborID, r.NeighborName, r.YearID = t.NeighborID, t.NeighborName, t.YearID
+	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
+}
+
+// Choice is what the preview submits for the credit: the invoice, the account of
+// an IBAN match, or nothing when it stays unbooked.
+func (r paymentImportRow) Choice() string {
+	switch {
+	case !r.Matched:
+		return ""
+	case r.InvoiceID != 0:
+		return itoa64(r.InvoiceID)
+	}
+	return fmt.Sprintf("konto-%d-%d", r.NeighborID, r.YearID)
+}
+
+// confirm holds the credit to what the operator submitted in the preview:
+// the assignment shown there, another issued invoice, or none.
+func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.InvoiceRefTarget) {
+	field := "assign_" + r.Txn.Hash
+	choice := choices.Get(field)
+	if choice == r.Choice() {
+		return
+	}
+	id, _ := strconv.ParseInt(choice, 10, 64)
+	if t, ok := issued[id]; ok {
+		r.assign(t, "manuell")
+		return
+	}
+	*r = paymentImportRow{Txn: r.Txn, MaybeImported: r.MaybeImported, Changed: choice != "" || !choices.Has(field)}
+}
 
 // Suggests reports whether the invoice is one of the suggested ones.
 func (r paymentImportRow) Suggests(id int64) bool {
@@ -105,26 +143,13 @@ func namedInvoices(patterns []refPattern, text string) []store.InvoiceRefTarget 
 	return named
 }
 
-// matchTxns resolves each transaction, in this order: the invoice reference in
-// the remittance text, then the payer IBAN against the neighbor master data
-// (choosing an unambiguous billing-year account for FIFO), then a manual
-// assignment from the preview (keyed by transaction hash, validated against the
-// assignable-invoice list so a crafted id cannot book against arbitrary rows).
-// Already-imported credits are flagged and never re-booked. A possibly imported
-// one, or one naming invoices of several accounts, is only booked when the
-// operator assigns it.
-func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[string]int64) ([]paymentImportRow, int, error) {
-	var assignable map[int64]store.AssignableInvoice
-	if len(assign) > 0 {
-		list, err := s.store.ListAssignableInvoices(r.Context())
-		if err != nil {
-			return nil, 0, err
-		}
-		assignable = make(map[int64]store.AssignableInvoice, len(list))
-		for _, a := range list {
-			assignable[a.ID] = a
-		}
-	}
+// matchTxns resolves each transaction by the invoice reference in the remittance
+// text, then by the payer IBAN against the neighbor master data (choosing an
+// unambiguous billing-year account for FIFO). Already-imported credits are
+// flagged and never re-booked. A possibly imported one, or one naming invoices of
+// several accounts, is left to the operator. choices is the form submitted from
+// the preview (nil when rendering it): the commit books only what it confirms.
+func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.Values) ([]paymentImportRow, int, error) {
 	// Three set queries for the WHOLE statement — the per-transaction path (an
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
@@ -145,6 +170,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	// account match only when that neighbor has one invoiced year.
 	patterns := refPatterns(targets)
 	accounts := ibanInvoiceAccounts(targets) // neighbor ID → one unambiguous year
+	issued := make(map[int64]store.InvoiceRefTarget, len(targets))
+	for _, t := range targets {
+		issued[t.ID] = t
+	}
 
 	rows := make([]paymentImportRow, 0, len(txns))
 	importable := 0
@@ -152,44 +181,21 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
 			MaybeImported: states[n] == bankimport.Unclear}
-		assigned := assign[t.Hash]
-		named := namedInvoices(patterns, t.Reference)
-		var match *store.InvoiceRefTarget
-		switch {
+		switch named := namedInvoices(patterns, t.Reference); {
 		case row.MaybeImported || len(named) > 1:
 			row.Suggested = named
-			if i := slices.IndexFunc(named, func(n store.InvoiceRefTarget) bool { return n.ID == assigned }); i >= 0 {
-				match, row.MatchedBy = &named[i], "manuell"
-			}
 		case len(named) == 1:
-			match, row.MatchedBy = &named[0], "Referenz"
+			row.assign(named[0], "Referenz")
 		case t.IBAN != "":
 			// A payer IBAN requests FIFO in one year, never a preference for an
 			// arbitrary invoice. Multiple years require explicit manual selection.
 			norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))
 			if account, ok := accounts[ibans[norm]]; ok {
-				match, row.MatchedBy = &account, "IBAN"
+				row.assign(account, "IBAN")
 			}
 		}
-		if match != nil {
-			row.Matched = true
-			row.NeighborID = match.NeighborID
-			row.YearID = match.YearID
-			if row.MatchedBy != "IBAN" {
-				row.InvoiceID = match.ID
-				row.InvoiceNumber = match.Number
-			}
-			row.NeighborName = match.NeighborName
-		} else if assigned != 0 {
-			if a, ok := assignable[assigned]; ok {
-				row.Matched = true
-				row.MatchedBy = "manuell"
-				row.NeighborID = a.NeighborID
-				row.YearID = a.YearID
-				row.InvoiceID = a.ID
-				row.InvoiceNumber = a.Number
-				row.NeighborName = a.NeighborName
-			}
+		if choices != nil && !row.AlreadyImported {
+			row.confirm(choices, issued)
 		}
 		if row.Importable() {
 			importable++
@@ -336,6 +342,9 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 	s.render(w, r, "payment_import", data)
 }
 
+// msgAssignmentChanged is the reason for not booking a paymentImportRow.Changed.
+const msgAssignmentChanged = "Zuordnung hat sich seit der Vorschau geändert"
+
 // paymentImportSkip is a credit the commit could not book, with the reason.
 type paymentImportSkip struct {
 	Label  string // invoice number, or amount when there is none
@@ -410,17 +419,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	// Manual assignments from the preview: assign_<hash> → invoice id.
-	assign := make(map[string]int64)
-	for key, vals := range r.PostForm {
-		if !strings.HasPrefix(key, "assign_") || len(vals) == 0 {
-			continue
-		}
-		if id, err := strconv.ParseInt(vals[0], 10, 64); err == nil && id > 0 {
-			assign[strings.TrimPrefix(key, "assign_")] = id
-		}
-	}
-	rows, _, err := s.matchTxns(r, txns, assign)
+	rows, _, err := s.matchTxns(r, txns, r.PostForm)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
@@ -431,6 +430,8 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		switch {
 		case row.AlreadyImported:
 			status, reason = store.PaymentImportDuplicate, "Bereits in einem früheren Import verbucht"
+		case row.Changed:
+			status, reason = store.PaymentImportUnmatched, msgAssignmentChanged
 		case !row.Matched && row.MaybeImported:
 			status, reason = store.PaymentImportUnmatched, "Möglicherweise bereits importiert"
 		case !row.Matched:
@@ -480,6 +481,9 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 	booked := 0
 	var skipped []paymentImportSkip
 	for i, row := range rows {
+		if row.Changed {
+			skipped = append(skipped, paymentImportSkip{Label: deDecimal(row.Txn.Amount) + " €", Reason: msgAssignmentChanged})
+		}
 		if !row.Importable() {
 			continue
 		}
