@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/shopspring/decimal"
 )
@@ -165,19 +166,7 @@ var maxAmount = decimal.NewFromInt(1_000_000_000)
 // Every amount valid under these rules parses to exactly the value it did
 // before, so the de-duplication hash of already imported statements is stable.
 func parseAmount(raw string) (decimal.Decimal, bool) {
-	s := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || r == '\'' || r == '’' {
-			return -1
-		}
-		return r
-	}, raw)
-	s = amountEuro.ReplaceAllString(s, "")
-	// "1.000 EUR" may mean one euro or a thousand. Bare numbers keep their
-	// established reading because stored hashes depend on it; spellings that were
-	// never accepted before are refused, which reports the row to the operator.
-	if s != strings.ReplaceAll(strings.TrimSpace(raw), " ", "") && amountAmbiguous.MatchString(s) {
-		return decimal.Zero, false
-	}
+	s := compactAmount(raw)
 	if s == "" || len(s) > maxAmountLen || strings.ContainsAny(s, "eE") {
 		return decimal.Zero, false
 	}
@@ -204,6 +193,27 @@ func parseAmount(raw string) (decimal.Decimal, bool) {
 		return decimal.Zero, false
 	}
 	return d, true
+}
+
+// parseCSVAmount refuses "1.000", which may mean one euro or a thousand: unlike
+// camt and MT940, a CSV does not say which separator it uses. The row is then
+// reported to the operator.
+func parseCSVAmount(raw string) (decimal.Decimal, bool) {
+	if amountAmbiguous.MatchString(compactAmount(raw)) {
+		return decimal.Zero, false
+	}
+	return parseAmount(raw)
+}
+
+// compactAmount removes spaces, apostrophes and the euro sign or code.
+func compactAmount(raw string) string {
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '\'' || r == '’' {
+			return -1
+		}
+		return r
+	}, raw)
+	return amountEuro.ReplaceAllString(s, "")
 }
 
 // amountEuro is the only text allowed beside the digits. It is removed before
@@ -281,7 +291,9 @@ func ParseCSV(data []byte) ([]Txn, error) {
 func parseCSV(data []byte) ([]Txn, int, error) {
 	text := strings.TrimPrefix(string(data), "\uFEFF")
 	delim := ';'
-	if strings.Count(text, ",") > strings.Count(text, ";") {
+	// Only the header decides: amounts and texts below it may hold more commas.
+	header, _, _ := strings.Cut(strings.TrimLeft(text, "\r\n"), "\n")
+	if strings.Count(header, ",") > strings.Count(header, ";") {
 		delim = ','
 	}
 	cr := csv.NewReader(strings.NewReader(text))
@@ -351,7 +363,7 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 			return nil, 0, fmt.Errorf("CSV-Datenzeile %d: nur eine eindeutige Währung EUR wird unterstützt", i+1)
 		}
 		rawAmount := col(rec, ai)
-		amt, ok := parseAmount(rawAmount)
+		amt, ok := parseCSVAmount(rawAmount)
 		if !ok && rawAmount != "" {
 			unreadable++
 		}
@@ -359,7 +371,7 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 			continue // skip non-credits / unparsable
 		}
 		date, _ := parseDate(col(rec, di))
-		t := Txn{Amount: amt, Reference: csvReference(col(rec, pi), col(rec, ri)),
+		t := Txn{Amount: amt, Reference: joinReferences(col(rec, pi), col(rec, ri)),
 			Name: col(rec, ni), IBAN: normIBAN(col(rec, ii)), Date: date}
 		hashTxn := t
 		hashTxn.Date, _ = parseDate(col(rec, legacyDateIndex))
@@ -380,9 +392,9 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 	return out, unreadable, nil
 }
 
-// csvReference keeps both texts when a bank fills both columns: either one may
+// joinReferences keeps both texts when a bank fills both fields: either one may
 // carry the invoice number.
-func csvReference(purpose, reference string) string {
+func joinReferences(purpose, reference string) string {
 	switch {
 	case purpose == "":
 		return reference
@@ -456,12 +468,19 @@ type camtDt struct {
 }
 type camtTxDtls struct {
 	Ustrd    []string `xml:"RmtInf>Ustrd"`
+	Strd     []string `xml:"RmtInf>Strd>CdtrRefInf>Ref"` // Zahlungsreferenz
 	DbtrNm   string   `xml:"RltdPties>Dbtr>Nm"`
 	DbtrIBAN string   `xml:"RltdPties>DbtrAcct>Id>IBAN"`
 	// Per-transaction amount, present on batch entries. camt.054 tends to put it
 	// directly in Amt, statements in AmtDtls>TxAmt.
 	Amt   camtAmt `xml:"Amt"`
 	TxAmt camtAmt `xml:"AmtDtls>TxAmt>Amt"`
+}
+
+// reference returns the detail's texts: the payer enters the invoice number as
+// Verwendungszweck or as Zahlungsreferenz.
+func (d camtTxDtls) reference() string {
+	return joinReferences(strings.TrimSpace(strings.Join(d.Ustrd, " ")), strings.TrimSpace(strings.Join(d.Strd, " ")))
 }
 
 // amount returns the detail's own EUR amount, or false when it has none.
@@ -549,18 +568,11 @@ func parseCamt(data []byte) ([]Txn, Excluded, error) {
 			}
 			continue
 		}
-		var refs []string
-		name, iban := "", ""
-		for _, d := range e.Details {
-			refs = append(refs, d.Ustrd...)
-			if name == "" {
-				name = strings.TrimSpace(d.DbtrNm)
-			}
-			if iban == "" {
-				iban = normIBAN(d.DbtrIBAN)
-			}
+		var d camtTxDtls
+		if len(e.Details) == 1 {
+			d = e.Details[0]
 		}
-		t := Txn{Amount: amt, Reference: strings.TrimSpace(strings.Join(refs, " ")), Name: name, IBAN: iban, Date: bookg}
+		t := d.credit(amt, bookg)
 		// Prefer the bank's own unique entry reference for de-duplication: the
 		// date/amount/reference/name tuple collides for two legitimately identical
 		// credits (same payer, same amount, same day) and would silently drop the
@@ -568,8 +580,6 @@ func parseCamt(data []byte) ([]Txn, Excluded, error) {
 		if ref := strings.TrimSpace(e.AcctSvcrRef); ref != "" {
 			sum := sha256.Sum256([]byte("camt:acctsvcrref:" + ref))
 			t.Hash = hex.EncodeToString(sum[:])
-		} else {
-			t.setHash()
 		}
 		out = append(out, t)
 	}
@@ -578,6 +588,17 @@ func parseCamt(data []byte) ([]Txn, Excluded, error) {
 	}
 	disambiguateDuplicateHashes(out)
 	return out, excluded, nil
+}
+
+// credit builds the booking of one detail. Its id comes from the Verwendungszweck
+// alone, as it did before the Zahlungsreferenz was read, so that credits imported
+// earlier are still recognized.
+func (d camtTxDtls) credit(amount decimal.Decimal, date time.Time) Txn {
+	t := Txn{Amount: amount, Reference: strings.TrimSpace(strings.Join(d.Ustrd, " ")),
+		Name: strings.TrimSpace(d.DbtrNm), IBAN: normIBAN(d.DbtrIBAN), Date: date}
+	t.setHash()
+	t.Reference = d.reference()
+	return t
 }
 
 // splitBatch turns one batch entry into per-detail credits. Returns nil unless
@@ -590,21 +611,13 @@ func splitBatch(e camtEntry, bookg time.Time) []Txn {
 		if !ok {
 			return nil
 		}
-		t := Txn{
-			Amount:    amt,
-			Reference: strings.TrimSpace(strings.Join(d.Ustrd, " ")),
-			Name:      strings.TrimSpace(d.DbtrNm),
-			IBAN:      normIBAN(d.DbtrIBAN),
-			Date:      bookg,
-		}
+		t := d.credit(amt, bookg)
 		// De-dup: the bank's entry reference plus the detail's position. The
 		// single-detail form keeps its historical hash (no suffix), so statements
 		// imported before batch support stay recognized.
 		if ref := strings.TrimSpace(e.AcctSvcrRef); ref != "" {
 			sum := sha256.Sum256([]byte("camt:acctsvcrref:" + ref + "#" + fmt.Sprint(i)))
 			t.Hash = hex.EncodeToString(sum[:])
-		} else {
-			t.setHash()
 		}
 		txns = append(txns, t)
 	}
@@ -618,6 +631,30 @@ func splitBatch(e camtEntry, bookg time.Time) []Txn {
 // then the comma-decimal amount.
 var mt61 = regexp.MustCompile(`^(\d{6})(\d{4})?(R?[CD])[A-Z]?(\d+,\d*)`)
 var mtBalance = regexp.MustCompile(`^[CD][0-9]{6}([A-Z]{3})[0-9]+,[0-9]*$`)
+
+// mt86Structured is the start of a structured :86: text: an optional business
+// code and the first field. Any other text may contain a question mark of its own.
+var mt86Structured = regexp.MustCompile(`^\d{0,3}\?\d{2}`)
+
+// mt86Width is the length at which a bank must break an :86: line.
+const mt86Width = 65
+
+// read86 joins the lines of an :86: block and reads its parts. A full line was
+// broken wherever it was full, possibly inside an invoice number.
+func read86(lines []string) (ref, name, iban string) {
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 && utf8.RuneCountInString(lines[i-1]) < mt86Width {
+			b.WriteByte(' ')
+		}
+		b.WriteString(line)
+	}
+	text := strings.TrimSpace(b.String())
+	if !mt86Structured.MatchString(text) {
+		return text, "", ""
+	}
+	return parse86(text)
+}
 
 // parse86 splits a structured SEPA :86: text (?20-?29 plus ?60-?63 remittance,
 // ?32/?33 payer name, ?31 payer IBAN) into its parts. Unstructured text passes
@@ -670,16 +707,22 @@ func parseMT940(data []byte) ([]Txn, int, error) {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 	var out []Txn
 	var cur *Txn
-	var raw86 string
+	var lines86 []string
 	flush := func() {
 		if cur == nil {
 			return
 		}
-		ref, name, iban := parse86(raw86)
-		cur.Reference, cur.Name, cur.IBAN = ref, name, iban
+		// The id keeps the way these lines were read before read86, so that
+		// credits imported earlier are still recognized.
+		raw := make([]string, len(lines86))
+		for i, line := range lines86 {
+			raw[i] = strings.TrimSpace(line)
+		}
+		cur.Reference, cur.Name, _ = parse86(strings.Join(raw, "\n"))
 		cur.setHash()
+		cur.Reference, cur.Name, cur.IBAN = read86(lines86)
 		out = append(out, *cur)
-		cur, raw86 = nil, ""
+		cur, lines86 = nil, nil
 	}
 	in86 := false
 	bookings := 0
@@ -722,12 +765,12 @@ func parseMT940(data []byte) ([]Txn, int, error) {
 			cur = &Txn{Date: date, Amount: amt}
 		case strings.HasPrefix(ln, ":86:"):
 			if cur != nil {
-				raw86 = strings.TrimSpace(ln[4:])
+				lines86 = []string{ln[4:]}
 				in86 = true
 			}
 		case in86 && cur != nil && !strings.HasPrefix(ln, ":") && !strings.HasPrefix(ln, "-") && strings.TrimSpace(ln) != "":
 			// :86: continuation lines (no tag) belong to the running text.
-			raw86 += "\n" + strings.TrimSpace(ln)
+			lines86 = append(lines86, ln)
 		default:
 			in86 = false
 			if strings.HasPrefix(ln, ":") {
