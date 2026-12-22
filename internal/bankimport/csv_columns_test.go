@@ -1,6 +1,7 @@
 package bankimport
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,8 @@ func TestCSVColumnChoiceKeepsHashes(t *testing.T) {
 			if got.Date.Format("2006-01-02") != tc.date || got.Reference != tc.reference {
 				t.Errorf("date %s, reference %q, want %s, %q", got.Date.Format("2006-01-02"), got.Reference, tc.date, tc.reference)
 			}
-			if got.LegacyHash != tc.hash {
-				t.Errorf("legacy hash = %s, want the one stored by earlier imports %s", got.LegacyHash, tc.hash)
+			if ids := Hashes(txns); !slices.Contains(ids, tc.hash) {
+				t.Errorf("ids = %v, want the one stored by earlier imports %s", ids, tc.hash)
 			}
 		})
 	}
@@ -66,7 +67,7 @@ func TestCSVHashTellsCreditsApart(t *testing.T) {
 		{byDate, "02.01.2026", "02.02.2026"}, {byReference, "RE-2026-0001", "RE-2026-0002"}, {byName, "Huber", "Maier"},
 	} {
 		first, second := parse(strings.Replace(tc[0], "%", tc[1], 1)), parse(strings.Replace(tc[0], "%", tc[2], 1))
-		if first.LegacyHash != second.LegacyHash {
+		if first.legacyHash != second.legacyHash || first.legacyHash == "" {
 			t.Errorf("%s and %s: fixture no longer shows the old collision", tc[1], tc[2])
 		}
 		if first.Hash == second.Hash {
@@ -74,14 +75,15 @@ func TestCSVHashTellsCreditsApart(t *testing.T) {
 		}
 	}
 	// The usual columns keep one hash, so nothing changes for those files.
-	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); usual.Hash != usual.LegacyHash {
-		t.Error("an unaffected column order got a new hash")
+	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); usual.legacyHash != "" {
+		t.Error("an unaffected column order got a second hash")
 	}
 }
 
-// TestLegacyImportsAreRecognized covers credits stored under the old hash, which
-// is the same for every installment in this column order.
-func TestLegacyImportsAreRecognized(t *testing.T) {
+// TestLegacyImportStates covers credits stored under the old hash, which is the
+// same for every installment in this column order. Which one was imported is not
+// known, so none may be hidden and none booked without asking.
+func TestLegacyImportStates(t *testing.T) {
 	statement := func(days ...string) []Txn {
 		t.Helper()
 		csv := "Buchungstext;Datum;Betrag (EUR);Verwendungszweck\n"
@@ -96,32 +98,47 @@ func TestLegacyImportsAreRecognized(t *testing.T) {
 	}
 	const jan, feb, mar = "02.01.2026", "02.02.2026", "02.03.2026"
 	for name, tc := range map[string]struct {
-		imported []string // days of the file imported under the old hash
-		on       string
-		file     []string
-		want     []bool // which credits of the new file are recognized
+		booked []string // hashes stored by the import on that day
+		on     string
+		file   []string
+		want   []ImportState
 	}{
-		"same file":                 {[]string{jan, feb}, "2026-02-05", []string{jan, feb}, []bool{true, true}},
-		"next month alone":          {[]string{jan}, "2026-01-05", []string{feb}, []bool{false}},
-		"next month, newest first":  {[]string{jan}, "2026-01-05", []string{feb, jan}, []bool{false, true}},
-		"overlap":                   {[]string{jan, feb}, "2026-02-05", []string{feb, mar}, []bool{true, false}},
-		"late import, newest first": {[]string{jan}, "2026-03-20", []string{mar, feb, jan}, []bool{false, false, true}},
-		"imported on the same day":  {[]string{jan}, "2026-01-01", []string{jan}, []bool{true}},
-		"no readable date":          {[]string{"offen"}, "2026-01-05", []string{"offen"}, []bool{true}},
+		"same file":                {[]string{jan, feb}, "2026-02-05", []string{jan, feb}, []ImportState{Unclear, Unclear}},
+		"next month alone":         {[]string{jan}, "2026-01-05", []string{feb}, []ImportState{New}},
+		"next month, newest first": {[]string{jan}, "2026-01-05", []string{feb, jan}, []ImportState{New, Unclear}},
+		"overlap":                  {[]string{jan, feb}, "2026-02-05", []string{feb, mar}, []ImportState{Unclear, New}},
+		"earlier month added":      {[]string{feb}, "2026-02-05", []string{feb, jan}, []ImportState{Unclear, Unclear}},
+		"earlier month alone":      {[]string{feb}, "2026-02-05", []string{jan}, []ImportState{Unclear}},
+		"listed before its date":   {[]string{jan}, "2026-01-01", []string{jan}, []ImportState{Unclear}},
+		"no readable date":         {[]string{"offen"}, "2026-01-05", []string{"offen"}, []ImportState{Unclear}},
+		"nothing imported":         {nil, "2026-01-05", []string{jan, feb}, []ImportState{New, New}},
 	} {
 		on, err := time.Parse("2006-01-02", tc.on)
 		if err != nil {
 			t.Fatal(err)
 		}
-		seen := map[string]time.Time{}
-		for _, credit := range statement(tc.imported...) {
-			seen[credit.LegacyHash] = on
-		}
-		for i, credit := range statement(tc.file...) {
-			if got := credit.Imported(seen); got != tc.want[i] {
-				t.Errorf("%s: credit of %s recognized = %v, want %v", name, tc.file[i], got, tc.want[i])
+		importedAt := map[string]time.Time{}
+		if tc.booked != nil {
+			for _, credit := range statement(tc.booked...) {
+				importedAt[credit.legacyHash] = on
 			}
 		}
+		if got := ImportStates(statement(tc.file...), importedAt); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: states = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	// Only the second of two credits was booked back then: its number still
+	// leads to the group.
+	file := statement(jan, feb)
+	importedAt := map[string]time.Time{file[1].legacyHash: file[1].Date}
+	if got := ImportStates(file, importedAt); !slices.Equal(got, []ImportState{Unclear, Unclear}) {
+		t.Errorf("second credit booked: states = %v, want both unclear", got)
+	}
+	// A credit booked under the new hash is certain, and says nothing about others.
+	importedAt = map[string]time.Time{file[0].Hash: file[1].Date}
+	if got := ImportStates(file, importedAt); !slices.Equal(got, []ImportState{Imported, New}) {
+		t.Errorf("new hash: states = %v, want imported and new", got)
 	}
 }
 

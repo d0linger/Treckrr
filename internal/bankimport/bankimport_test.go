@@ -22,7 +22,7 @@ func TestParseCSV_NameAfterIBAN(t *testing.T) {
 	legacy := txns[0]
 	legacy.Name = ""
 	legacy.setHash()
-	if txns[0].LegacyHash != legacy.Hash {
+	if txns[0].legacyHash != legacy.Hash {
 		t.Error("fix changed the historical import hash")
 	}
 }

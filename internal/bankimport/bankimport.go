@@ -41,25 +41,60 @@ type Txn struct {
 	// IBAN is deliberately NOT part of the de-dup hash: adding it would change
 	// the hash of every previously imported credit and re-book old statements.
 	Hash string // stable per-transaction id for import de-duplication
-	// LegacyHash is the id a CSV credit got while date, reference or payer name
-	// could come from the wrong column, which left out what tells two credits
-	// apart. It only recognizes earlier imports; new ones are stored under Hash.
-	LegacyHash string
+	// legacyHash is the id a CSV credit got while date, reference or payer name
+	// could come from the wrong column; "" when that made no difference. It left
+	// out what tells some credits apart, and credits that share legacyKey were
+	// only numbered by their place in the file. It finds earlier imports, new
+	// ones are stored under Hash.
+	legacyHash, legacyKey string
 }
+
+// Hashes lists the ids under which the credits may have been imported before.
+func Hashes(txns []Txn) []string {
+	out := make([]string, 0, len(txns))
+	for _, t := range txns {
+		out = append(out, t.Hash)
+		if t.legacyHash != "" {
+			out = append(out, t.legacyHash)
+		}
+	}
+	return out
+}
+
+// ImportState tells whether a credit was imported before.
+type ImportState int
+
+// The states of a credit in a new statement.
+const (
+	New      ImportState = iota
+	Unclear              // it or one just like it was imported; the old id cannot tell
+	Imported             // this very credit was imported
+)
 
 // legacyImportSlack covers time zones and statements that already list a credit
 // a few days before its booking date.
 const legacyImportSlack = 7 * 24 * time.Hour
 
-// Imported reports whether the credit is among the imported hashes, given with
-// the time of their import. A legacy hash may stand for an earlier installment,
-// so it does not count for a credit dated after that import.
-func (t Txn) Imported(at map[string]time.Time) bool {
-	if _, ok := at[t.Hash]; ok {
-		return true
+// ImportStates compares the credits with the ids already imported, given with
+// the time of their import. An old id only proves that one of the credits
+// sharing it was imported, and never one dated after that import.
+func ImportStates(txns []Txn, importedAt map[string]time.Time) []ImportState {
+	last := map[string]time.Time{}
+	for _, t := range txns {
+		if at, ok := importedAt[t.legacyHash]; ok && at.After(last[t.legacyKey]) {
+			last[t.legacyKey] = at
+		}
 	}
-	when, ok := at[t.LegacyHash]
-	return ok && !t.Date.After(when.Add(legacyImportSlack))
+	states := make([]ImportState, len(txns))
+	for i, t := range txns {
+		at, legacy := last[t.legacyKey]
+		if _, ok := importedAt[t.Hash]; ok {
+			states[i] = Imported
+		} else if legacy && !t.Date.After(at.Add(legacyImportSlack)) {
+			states[i] = Unclear
+		}
+	}
+	return states
 }
 
 func (t *Txn) setHash() {
@@ -77,37 +112,19 @@ func (t *Txn) setHash() {
 // and de-duplication still works; the first occurrence keeps its historical
 // hash, so statements imported before this fix stay recognized.
 func disambiguateDuplicateHashes(txns []Txn) {
-	hashes := make([]*string, len(txns))
-	for i := range txns {
-		hashes[i] = &txns[i].Hash
-	}
-	disambiguate(hashes)
-}
-
-// disambiguateLegacyHashes numbers equal legacy hashes from the oldest credit
-// on, whatever the order in the file: those are the ones imported before.
-func disambiguateLegacyHashes(txns []Txn) {
-	byDate := make([]*Txn, len(txns))
-	for i := range txns {
-		byDate[i] = &txns[i]
-	}
-	slices.SortStableFunc(byDate, func(a, b *Txn) int { return a.Date.Compare(b.Date) })
-	hashes := make([]*string, len(txns))
-	for i, t := range byDate {
-		hashes[i] = &t.LegacyHash
-	}
-	disambiguate(hashes)
-}
-
-func disambiguate(hashes []*string) {
-	seen := make(map[string]int, len(hashes))
-	for _, hash := range hashes {
-		h := *hash
-		if n := seen[h]; n > 0 {
-			sum := sha256.Sum256([]byte(h + "#dup" + strconv.Itoa(n)))
-			*hash = hex.EncodeToString(sum[:])
-		}
+	number := func(seen map[string]int, h string) string {
+		n := seen[h]
 		seen[h]++
+		if n == 0 || h == "" {
+			return h
+		}
+		sum := sha256.Sum256([]byte(h + "#dup" + strconv.Itoa(n)))
+		return hex.EncodeToString(sum[:])
+	}
+	seen, legacySeen := make(map[string]int, len(txns)), map[string]int{}
+	for i := range txns {
+		txns[i].Hash = number(seen, txns[i].Hash)
+		txns[i].legacyHash = number(legacySeen, txns[i].legacyKey)
 	}
 }
 
@@ -292,7 +309,7 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 	// The first header naming any of these keys used to supply date and
 	// reference, so "Buchungstext" won over a later "Datum" and an often empty
 	// "Referenz" over a later "Verwendungszweck". The better columns are used for
-	// booking, matching and Hash; LegacyHash keeps the old ones.
+	// booking, matching and Hash; legacyHash keeps the old ones.
 	legacyDateIndex := find(-1, "datum", "buchung")
 	di := slices.IndexFunc(rows[0], func(header string) bool {
 		h := strings.ToLower(strings.TrimSpace(header))
@@ -340,15 +357,16 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 			hashTxn.Name = ""
 		}
 		hashTxn.setHash()
-		t.LegacyHash = hashTxn.Hash
 		t.setHash()
+		if hashTxn.Hash != t.Hash {
+			t.legacyKey = hashTxn.Hash
+		}
 		out = append(out, t)
 	}
 	if len(out) == 0 {
 		return nil, 0, Excluded{Unreadable: unreadable}.explain("keine Zahlungseingänge (Gutschriften) gefunden")
 	}
 	disambiguateDuplicateHashes(out)
-	disambiguateLegacyHashes(out)
 	return out, unreadable, nil
 }
 

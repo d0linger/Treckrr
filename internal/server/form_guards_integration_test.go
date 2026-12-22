@@ -288,43 +288,82 @@ func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
 	}
 }
 
-// TestPaymentImportKeepsInstallmentsApartIntegration imports two monthly
-// statements whose credits differ only in the date column the old hash missed.
+// TestPaymentImportKeepsInstallmentsApartIntegration imports monthly statements
+// whose credits differ only in the date column the old hash missed. An import
+// from that time cannot tell them apart, so the operator decides.
 func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
 	e := newItEnv(t)
-	statement := func(day string) []byte {
-		return []byte("Buchungstext;Datum;Betrag (EUR);Verwendungszweck\nGutschrift;" + day + ";10,00;RATE " + e.uname + "\n")
-	}
-	january, err := bankimport.ParseCSV(statement("02.01.2026"))
+	e.post("/entries", e.sharedBooking("2026-01-01", 0))
+	e.postIssue(e.neighborID, url.Values{"year_id": {itoa64(e.yearID64)}})
+	invoice, err := e.st.GetInvoice(e.ctx, e.yearID64, e.neighborID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview := func(day string) string {
-		return e.postMultipart("/payments/import/preview", "statement.csv", statement(day))
-	}
-	seen := func(hash, on string) {
+	statement := func(day string) ([]byte, []string) {
 		t.Helper()
-		t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=$1`, hash) })
-		if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO payment_imports (hash, imported_at) VALUES ($1, $2)`, hash, on); err != nil {
+		raw := []byte("Buchungstext;Datum;Betrag (EUR);Verwendungszweck\nGutschrift;" + day + ";10,00;" + invoice.PaymentReference + " " + e.uname + "\n")
+		txns, err := bankimport.ParseCSV(raw)
+		if err != nil {
 			t.Fatal(err)
 		}
+		hashes := bankimport.Hashes(txns)
+		if len(hashes) != 2 {
+			t.Fatalf("fixture has %d ids, want a new and an old one", len(hashes))
+		}
+		t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, hashes) })
+		return raw, hashes
 	}
-	const imported = "bereits importiert"
-	seen(january[0].Hash, "2026-01-05")
-	if !strings.Contains(preview("02.01.2026"), imported) {
+	preview := func(raw []byte) string {
+		return e.postMultipart("/payments/import/preview", "statement.csv", raw)
+	}
+	commit := func(raw []byte, assign url.Values) int {
+		t.Helper()
+		assign.Set("upload_token", extractValue(t, preview(raw), "upload_token"))
+		e.post("/payments/import", assign)
+		payments, err := e.st.ListPayments(e.ctx, e.yearID64, e.neighborID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(payments)
+	}
+	const imported, unclear = ">bereits importiert<", ">evtl. bereits importiert<"
+
+	january, januaryIDs := statement("02.01.2026")
+	february, _ := statement("02.02.2026")
+	march, _ := statement("02.03.2026")
+	if n := commit(january, url.Values{}); n != 1 {
+		t.Fatalf("January's credit booked %d payments, want 1", n)
+	}
+	if !strings.Contains(preview(january), imported) {
 		t.Error("the same statement is offered again")
 	}
-	if strings.Contains(preview("02.02.2026"), imported) {
+	if page := preview(february); strings.Contains(page, imported) || strings.Contains(page, unclear) {
 		t.Error("the February installment is taken for January's")
 	}
-	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=$1`, january[0].Hash); err != nil {
+
+	// Now as if a version with the old ids had imported one of them in February.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE payment_imports SET hash=$2, imported_at='2026-02-05' WHERE hash=$1`, januaryIDs[0], januaryIDs[1]); err != nil {
 		t.Fatal(err)
 	}
-	seen(january[0].LegacyHash, "2026-01-05")
-	if !strings.Contains(preview("02.01.2026"), imported) {
-		t.Error("a credit stored under the old hash is offered again")
+	for name, raw := range map[string][]byte{"January": january, "February": february} {
+		if page := preview(raw); !strings.Contains(page, unclear) || strings.Contains(page, imported) || !strings.Contains(page, `name="assign_`) {
+			t.Errorf("%s's credit is not left to the operator", name)
+		}
 	}
-	if strings.Contains(preview("02.02.2026"), imported) {
-		t.Error("an old import hides the February installment")
+	if n := commit(february, url.Values{}); n != 1 {
+		t.Errorf("an unclear credit was booked without being assigned: %d payments", n)
 	}
+	if n := commit(february, url.Values{"assign_" + hashField(preview(february)): {itoa64(invoice.ID)}}); n != 2 {
+		t.Errorf("the assigned February credit is missing: %d payments, want 2", n)
+	}
+	if n := commit(march, url.Values{}); n != 3 {
+		t.Errorf("March, dated after the old import, was not booked: %d payments, want 3", n)
+	}
+}
+
+// hashField returns the hash of the first credit offered for assignment.
+func hashField(page string) string {
+	_, rest, _ := strings.Cut(page, `name="assign_`)
+	hash, _, _ := strings.Cut(rest, `"`)
+	return hash
 }

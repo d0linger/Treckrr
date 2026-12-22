@@ -44,6 +44,9 @@ type paymentImportRow struct {
 	InvoiceID       int64
 	InvoiceNumber   string
 	AlreadyImported bool
+	// MaybeImported marks a credit that an earlier import may have booked. Only
+	// the operator can tell, so it is never matched automatically.
+	MaybeImported bool
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
@@ -53,7 +56,8 @@ func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImpo
 // (choosing an unambiguous billing-year account for FIFO), then a manual
 // assignment from the preview (keyed by transaction hash, validated against the
 // assignable-invoice list so a crafted id cannot book against arbitrary rows).
-// Already-imported credits are flagged and never re-booked.
+// Already-imported credits are flagged and never re-booked; a possibly imported
+// one is only booked when the operator assigns it.
 func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[string]int64) ([]paymentImportRow, int, error) {
 	var assignable map[int64]store.AssignableInvoice
 	if len(assign) > 0 {
@@ -70,14 +74,7 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
 	// same again on commit. Matching itself happens here in Go.
-	hashes := make([]string, 0, 2*len(txns))
-	for _, t := range txns {
-		hashes = append(hashes, t.Hash)
-		if t.LegacyHash != "" {
-			hashes = append(hashes, t.LegacyHash)
-		}
-	}
-	seen, err := s.store.SeenPaymentHashes(r.Context(), hashes)
+	seen, err := s.store.SeenPaymentHashes(r.Context(), bankimport.Hashes(txns))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -114,8 +111,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 
 	rows := make([]paymentImportRow, 0, len(txns))
 	importable := 0
-	for _, t := range txns {
-		row := paymentImportRow{Txn: t, AlreadyImported: t.Imported(seen)}
+	states := bankimport.ImportStates(txns, seen)
+	for n, t := range txns {
+		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
+			MaybeImported: states[n] == bankimport.Unclear}
 		var match *store.InvoiceRefTarget
 		for i := range patterns {
 			if patterns[i].re.MatchString(t.Reference) {
@@ -134,7 +133,7 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 				}
 			}
 		}
-		if match != nil {
+		if match != nil && !row.MaybeImported {
 			row.Matched = true
 			if row.MatchedBy == "" {
 				row.MatchedBy = "Referenz"
@@ -274,12 +273,10 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// Offer manual assignment for whatever stayed unmatched.
-	unmatched := false
+	unmatched, maybeImported := false, false
 	for _, row := range rows {
-		if !row.Matched && !row.AlreadyImported {
-			unmatched = true
-			break
-		}
+		unmatched = unmatched || !row.Matched && !row.AlreadyImported
+		maybeImported = maybeImported || row.MaybeImported
 	}
 	data := s.newPage(w, r, "Zahlungs-Import Vorschau", "payimport")
 	if unmatched {
@@ -299,6 +296,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 	data["Importable"] = importable
 	data["Total"] = len(rows)
 	data["Excluded"] = excluded
+	data["MaybeImported"] = maybeImported
 	data["UploadToken"] = token
 	s.render(w, r, "payment_import", data)
 }
@@ -398,6 +396,8 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		switch {
 		case row.AlreadyImported:
 			status, reason = store.PaymentImportDuplicate, "Bereits in einem früheren Import verbucht"
+		case !row.Matched && row.MaybeImported:
+			status, reason = store.PaymentImportUnmatched, "Möglicherweise bereits importiert"
 		case !row.Matched:
 			status, reason = store.PaymentImportUnmatched, "Keine Rechnung zugeordnet"
 		}
