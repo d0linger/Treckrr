@@ -145,8 +145,13 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		// the basis. Repricing one as if it were a rig yields rate 0 and cost 0 —
 		// applying that would wipe every Pauschale/ha/Ballen booking to zero. The
 		// old tractor guard excluded them by accident; this excludes them on purpose.
+		//
+		// Deleting a tractor or load level clears the booking's reference but keeps
+		// its label. Such a booking had a rig that no longer resolves; pricing it as
+		// machines-only would silently drop the tractor's share.
 		hourly := e.Unit == "" || e.Unit == "h"
-		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil && len(emMap[e.ID]) > 0
+		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil &&
+			e.TractorLabel == "" && e.LoadLabel == "" && len(emMap[e.ID]) > 0
 		var t *models.Tractor
 		var l *models.LoadLevel
 		if hourly && e.TractorID != nil && e.LoadLevelID != nil {
@@ -392,6 +397,14 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 		}
 		if n == 0 {
 			return 0, oldTotal, newTotal, ErrRecalcConflict
+		}
+		// The machine shares belong to the price just written; statistics read them.
+		machineIDs, e := entryMachineIDsTx(ctx, tx, r.EntryID)
+		if e != nil {
+			return 0, oldTotal, newTotal, e
+		}
+		if e := replaceEntryMachineSnapshotsTx(ctx, tx, r.EntryID, machineIDs); e != nil {
+			return 0, oldTotal, newTotal, e
 		}
 		updated++
 		oldTotal = oldTotal.Add(r.OldCost)

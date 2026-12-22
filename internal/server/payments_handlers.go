@@ -113,6 +113,8 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 		SkontoPct: skonto, IdempotencyKey: key, InvoiceID: invoiceID,
 	})
 	switch {
+	case errors.Is(err, store.ErrPaymentDate):
+		s.setFlash(w, r, "error", msgPaymentDate)
 	case errors.Is(err, store.ErrIdempotencyConflict):
 		s.setFlash(w, r, "error", msgFormKeyConflict)
 	case errors.Is(err, store.ErrInvoiceAmbiguous):
@@ -140,6 +142,7 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 
 // User-facing messages shared by the money forms.
 const (
+	msgPaymentDate        = "Bitte ein gültiges Zahlungsdatum eingeben."
 	msgMoneyCents         = "Bitte einen Betrag mit höchstens zwei Nachkommastellen eingeben."
 	msgFormKeyConflict    = "Dieses Formular wurde bereits mit anderen Angaben gespeichert — bitte die Seite neu laden und erneut erfassen."
 	msgLedgerTransferEdit = "Ein Übertrag kann nicht einseitig geändert werden — bitte den Übertrag als Ganzes stornieren oder rückgängig machen und neu übernehmen."
@@ -217,7 +220,7 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 		var err error
 		when, err = time.Parse("2006-01-02", raw)
 		if err != nil {
-			s.setFlash(w, r, "error", "Bitte ein gültiges Zahlungsdatum eingeben.")
+			s.setFlash(w, r, "error", msgPaymentDate)
 			redirect(w, r, back)
 			return
 		}
@@ -235,6 +238,8 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 	// passing it down let two concurrent clicks book the same rest twice.
 	booked, err := s.store.SettleRemainingWithMethod(r.Context(), yearID, neighborID, when, note, paymentMethod(r))
 	switch {
+	case errors.Is(err, store.ErrPaymentDate):
+		s.setFlash(w, r, "error", msgPaymentDate)
 	case err != nil:
 		s.setFlash(w, r, "error", "Zahlung konnte nicht verbucht werden.")
 	case booked.IsZero():
@@ -432,6 +437,11 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.store.UpdatePayment(r.Context(), id, amount, parsePaidOn(r.FormValue("paid_on")), note, paymentMethod(r))
 	if errors.Is(err, store.ErrImportedPaymentImmutable) {
 		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
+		redirect(w, r, back)
+		return
+	}
+	if errors.Is(err, store.ErrPaymentDate) {
+		s.setFlash(w, r, "error", msgPaymentDate)
 		redirect(w, r, back)
 		return
 	}

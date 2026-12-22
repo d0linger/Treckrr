@@ -145,6 +145,9 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
+	if paidOn.IsZero() {
+		return false, ErrPaymentDate
+	}
 	if invoiceID < 0 {
 		return false, ErrNotFound
 	}
