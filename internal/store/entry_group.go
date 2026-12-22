@@ -22,8 +22,8 @@ const MaxEntryCompanions = 20
 // RemovedFromGroupReason marks helpers that an edit took out of their booking.
 const RemovedFromGroupReason = "Aus Buchung entfernt"
 
-// removeFromGroupSQL voids a helper that an edit took out. Its own clock time,
-// not the transaction's, keeps it out of every group restore (VoidCascade).
+// removeFromGroupSQL voids a helper that an edit took out. Its own time keeps it
+// out of every group restore (VoidCascade).
 const removeFromGroupSQL = `UPDATE entries SET voided=true, void_reason='` + RemovedFromGroupReason + `', voided_at=clock_timestamp()
 	 WHERE id=$1`
 

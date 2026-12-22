@@ -1281,9 +1281,11 @@ func updateEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 // one's reason and time stay.
 var ErrVoidUnchanged = errors.New("booking already has this void state")
 
-// setVoidedSQL voids the bookings with the ids $1 for the reason $3, or restores them.
+// setVoidedSQL voids the bookings with the ids $1 for the reason $3, or restores
+// them. The statement's time is one value for all of them and, taken under the
+// account lock, no other action's.
 const setVoidedSQL = `UPDATE entries SET voided=$2, void_reason=CASE WHEN $2 THEN $3 ELSE '' END,
-	       voided_at=CASE WHEN $2 THEN now() END
+	       voided_at=CASE WHEN $2 THEN statement_timestamp() END
 	 WHERE id=ANY($1) AND voided<>$2`
 
 // SetEntryVoided cancels or restores an entry (kept for traceability).
