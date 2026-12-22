@@ -52,13 +52,14 @@ func TestCSVColumnChoiceKeepsHashes(t *testing.T) {
 func TestCSVAmountFormats(t *testing.T) {
 	for in, want := range map[string]string{
 		"1\u00a0234,56": "1234.56", "1\u202f234,56": "1234.56", "1'234.56": "1234.56", "1’234,56": "1234.56",
-		"100,00 EUR": "100", "EUR 100,00": "100", "€ 5,50": "5.5", "5,50 €": "5.5", "-5,00 eur": "-5",
+		"100,00 EUR": "100", "EUR 100,00": "100", "€ 5,50": "5.5", "5,50 €": "5.5", "-5,00 eur": "-5", "1.000,00 EUR": "1000",
 	} {
 		if got, ok := parseAmount(in); !ok || got.String() != want {
 			t.Errorf("parseAmount(%q) = %s, %v, want %s", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{"1E5", "1E5 EUR", "10 USD", "EUR", "10 EUR 5", "zehn"} {
+	for _, in := range []string{"1E5", "1E5 EUR", "10 USD", "EUR", "10 EUR 5", "zehn",
+		"1.000 EUR", "€ 2.500", "1,000 EUR", "-1.000 €"} {
 		if got, ok := parseAmount(in); ok {
 			t.Errorf("parseAmount(%q) = %s, want rejection", in, got)
 		}

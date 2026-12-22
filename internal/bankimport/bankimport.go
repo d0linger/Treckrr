@@ -101,6 +101,12 @@ func parseAmount(raw string) (decimal.Decimal, bool) {
 		return r
 	}, raw)
 	s = amountEuro.ReplaceAllString(s, "")
+	// "1.000 EUR" may mean one euro or a thousand. Bare numbers keep their
+	// established reading because stored hashes depend on it; spellings that were
+	// never accepted before are refused, which reports the row to the operator.
+	if s != strings.ReplaceAll(strings.TrimSpace(raw), " ", "") && amountAmbiguous.MatchString(s) {
+		return decimal.Zero, false
+	}
 	if s == "" || len(s) > maxAmountLen || strings.ContainsAny(s, "eE") {
 		return decimal.Zero, false
 	}
@@ -132,6 +138,9 @@ func parseAmount(raw string) (decimal.Decimal, bool) {
 // amountEuro is the only text allowed beside the digits. It is removed before
 // the exponent check, which would otherwise refuse the E of EUR.
 var amountEuro = regexp.MustCompile(`^(?i:EUR|€)|(?i:EUR|€)$`)
+
+// amountAmbiguous is a lone separator followed by exactly three digits.
+var amountAmbiguous = regexp.MustCompile(`^[+-]?\d+[.,]\d{3}$`)
 
 // parseDate returns (t, true) for a recognized layout. On an absent or malformed
 // date it returns the zero time and false — never time.Now(), which would make
