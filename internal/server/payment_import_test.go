@@ -67,7 +67,7 @@ func TestNamedInvoices(t *testing.T) {
 		{ID: 6, YearID: 2, NeighborID: 1, PaymentReference: "17"},
 		{ID: 7, YearID: 1, NeighborID: 4, PaymentReference: "  "},
 	})
-	for text, want := range map[string][]int64{ // several accounts unless noted
+	for text, want := range map[string][]int64{ // two or more are several accounts unless noted
 		"":                         nil,
 		"Danke 12026-1":            nil,
 		"Rechnung 2026-3":          {3},

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/d0linger/treckrr/internal/models"
@@ -227,8 +228,8 @@ func TestEntryActionsAreAuditedAtomically(t *testing.T) {
 		"delete":       func() error { return st.DeleteEntry(ctx, helpers[0]) },
 		"delete group": func() error { _, err := st.DeleteEntryGroup(ctx, mainID, helpers); return err },
 	} {
-		if err := run(); err == nil {
-			t.Errorf("%s succeeded without its audit entry", name)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "audit_log") {
+			t.Errorf("%s without a valid audit entry = %v, want its refusal", name, err)
 		}
 		if got := groupStates(t, pool, append([]int64{mainID}, helpers...)...); !slices.Equal(got, before) {
 			t.Fatalf("%s left the bookings as %q", name, got)
