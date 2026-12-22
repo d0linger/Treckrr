@@ -197,9 +197,9 @@ func parseAmount(raw string) (decimal.Decimal, bool) {
 
 // parseCSVAmount refuses "1.000", which may mean one euro or a thousand: unlike
 // camt and MT940, a CSV does not say which separator it uses. The row is then
-// reported to the operator.
+// reported to the operator. A debit is not booked in either reading.
 func parseCSVAmount(raw string) (decimal.Decimal, bool) {
-	if amountAmbiguous.MatchString(compactAmount(raw)) {
+	if s := compactAmount(raw); amountAmbiguous.MatchString(s) && !strings.HasPrefix(s, "-") {
 		return decimal.Zero, false
 	}
 	return parseAmount(raw)
@@ -287,12 +287,16 @@ func ParseCSV(data []byte) ([]Txn, error) {
 	return txns, err
 }
 
+var csvQuoted = regexp.MustCompile(`"[^"]*"`)
+
 // parseCSV also counts the rows whose amount cell holds something unreadable.
 func parseCSV(data []byte) ([]Txn, int, error) {
 	text := strings.TrimPrefix(string(data), "\uFEFF")
 	delim := ';'
-	// Only the header decides: amounts and texts below it may hold more commas.
+	// Only the header decides: amounts and texts below it may hold more commas,
+	// and so may a quoted column name.
 	header, _, _ := strings.Cut(strings.TrimLeft(text, "\r\n"), "\n")
+	header = csvQuoted.ReplaceAllString(header, "")
 	if strings.Count(header, ",") > strings.Count(header, ";") {
 		delim = ','
 	}
