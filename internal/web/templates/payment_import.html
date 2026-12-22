@@ -33,7 +33,7 @@
 	{{end}}
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
-	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import enthielt einen gleichen Eingang, dessen Datum nicht gespeichert wurde. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
+	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import lässt sich ihnen nicht eindeutig zuordnen. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
 	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
 	{{if .Unreadable}}<p class="muted small"><strong>{{.Unreadable}} Eintrag/Einträge ohne eindeutigen Eurobetrag wurden ausgelassen.</strong> Bitte in der Bankdatei prüfen und Zahlungen bei Bedarf von Hand verbuchen.</p>{{end}}

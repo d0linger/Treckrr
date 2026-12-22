@@ -42,10 +42,9 @@ type Txn struct {
 	// the hash of every previously imported credit and re-book old statements.
 	Hash string // stable per-transaction id for import de-duplication
 	// legacyHash is the id a CSV credit got while date, reference or payer name
-	// could come from the wrong column; "" when that made no difference. It left
-	// out what tells some credits apart, and credits that share legacyKey were
-	// only numbered by their place in the file. It finds earlier imports, new
-	// ones are stored under Hash.
+	// could come from the wrong column. Credits that differ only in those share
+	// legacyKey and were numbered by their place in the file. It finds earlier
+	// imports, new ones are stored under Hash; mostly both are the same.
 	legacyHash, legacyKey string
 }
 
@@ -54,7 +53,7 @@ func Hashes(txns []Txn) []string {
 	out := make([]string, 0, len(txns))
 	for _, t := range txns {
 		out = append(out, t.Hash)
-		if t.legacyHash != "" {
+		if t.legacyHash != "" && t.legacyHash != t.Hash {
 			out = append(out, t.legacyHash)
 		}
 	}
@@ -76,21 +75,34 @@ const (
 const legacyImportSlack = 7 * 24 * time.Hour
 
 // ImportStates compares the credits with the ids already imported, given with
-// the time of their import. An old id only proves that one of the credits
-// sharing it was imported, and never one dated after that import.
+// the time of their import. Where old and new ids differ, an old id only proves
+// that one of the credits sharing its key was imported, and never one dated
+// after that import.
 func ImportStates(txns []Txn, importedAt map[string]time.Time) []ImportState {
-	last := map[string]time.Time{}
+	ambiguous := map[string]bool{} // by legacyKey
 	for _, t := range txns {
-		if at, ok := importedAt[t.legacyHash]; ok && at.After(last[t.legacyKey]) {
-			last[t.legacyKey] = at
+		if t.legacyHash != t.Hash {
+			ambiguous[t.legacyKey] = true
+		}
+	}
+	oldIDs, lastImport := map[string]bool{}, map[string]time.Time{}
+	for _, t := range txns {
+		if !ambiguous[t.legacyKey] {
+			continue
+		}
+		oldIDs[t.legacyHash] = true
+		if at, ok := importedAt[t.legacyHash]; ok && at.After(lastImport[t.legacyKey]) {
+			lastImport[t.legacyKey] = at
 		}
 	}
 	states := make([]ImportState, len(txns))
 	for i, t := range txns {
-		at, legacy := last[t.legacyKey]
-		if _, ok := importedAt[t.Hash]; ok {
+		_, seen := importedAt[t.Hash]
+		at, old := lastImport[t.legacyKey]
+		switch {
+		case seen && !oldIDs[t.Hash]:
 			states[i] = Imported
-		} else if legacy && !t.Date.After(at.Add(legacyImportSlack)) {
+		case seen, old && !t.Date.After(at.Add(legacyImportSlack)):
 			states[i] = Unclear
 		}
 	}
@@ -357,10 +369,8 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 			hashTxn.Name = ""
 		}
 		hashTxn.setHash()
+		t.legacyKey = hashTxn.Hash
 		t.setHash()
-		if hashTxn.Hash != t.Hash {
-			t.legacyKey = hashTxn.Hash
-		}
 		out = append(out, t)
 	}
 	if len(out) == 0 {

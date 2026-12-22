@@ -75,7 +75,7 @@ func TestCSVHashTellsCreditsApart(t *testing.T) {
 		}
 	}
 	// The usual columns keep one hash, so nothing changes for those files.
-	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); usual.legacyHash != "" {
+	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); len(Hashes([]Txn{usual})) != 1 {
 		t.Error("an unaffected column order got a second hash")
 	}
 }
@@ -110,7 +110,7 @@ func TestLegacyImportStates(t *testing.T) {
 		"earlier month added":      {[]string{feb}, "2026-02-05", []string{feb, jan}, []ImportState{Unclear, Unclear}},
 		"earlier month alone":      {[]string{feb}, "2026-02-05", []string{jan}, []ImportState{Unclear}},
 		"listed before its date":   {[]string{jan}, "2026-01-01", []string{jan}, []ImportState{Unclear}},
-		"no readable date":         {[]string{"offen"}, "2026-01-05", []string{"offen"}, []ImportState{Unclear}},
+		"no readable date":         {[]string{"offen"}, "2026-01-05", []string{"offen"}, []ImportState{Imported}},
 		"nothing imported":         {nil, "2026-01-05", []string{jan, feb}, []ImportState{New, New}},
 	} {
 		on, err := time.Parse("2006-01-02", tc.on)
@@ -139,6 +139,44 @@ func TestLegacyImportStates(t *testing.T) {
 	importedAt = map[string]time.Time{file[0].Hash: file[1].Date}
 	if got := ImportStates(file, importedAt); !slices.Equal(got, []ImportState{Imported, New}) {
 		t.Errorf("new hash: states = %v, want imported and new", got)
+	}
+}
+
+// TestLegacyImportStatesOfMixedRows: a credit whose old and new ids agree can
+// share the old id with one whose ids differ, here for an empty reference.
+func TestLegacyImportStatesOfMixedRows(t *testing.T) {
+	const header = "Datum;Betrag;Referenz;Verwendungszweck\n"
+	const bare, named = "02.01.2026;100,00;;\n", "02.01.2026;100,00;;RE-2026-0001\n"
+	parse := func(rows string) []Txn {
+		t.Helper()
+		txns, err := ParseCSV([]byte(header + rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return txns
+	}
+	on := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	both := []ImportState{Unclear, Unclear}
+	for name, tc := range map[string]struct {
+		imported, file string
+		row            int // the credit of the old file that was booked
+		want           []ImportState
+	}{
+		"second of the same file":  {bare + named, bare + named, 1, both},
+		"first of the same file":   {bare + named, bare + named, 0, both},
+		"other one alone":          {named, bare + named, 0, both},
+		"other one alone, swapped": {named, named + bare, 0, both},
+		"two equal credits":        {bare + bare, bare + bare, 0, []ImportState{Imported, New}},
+	} {
+		importedAt := map[string]time.Time{parse(tc.imported)[tc.row].legacyHash: on}
+		if got := ImportStates(parse(tc.file), importedAt); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: states = %v, want %v", name, got, tc.want)
+		}
+	}
+	// Once booked under its own id, the named credit is certain.
+	file := parse(bare + named)
+	if got := ImportStates(file, map[string]time.Time{file[1].Hash: on}); !slices.Equal(got, []ImportState{New, Imported}) {
+		t.Errorf("new id: states = %v, want new and imported", got)
 	}
 }
 
