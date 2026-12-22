@@ -467,7 +467,8 @@ func TestTwoFactorSetupSeedAndEnrollmentCodeIntegration(t *testing.T) {
 }
 
 // TestUnreadableSecondFactorIntegration: a seed that cannot be decrypted is a
-// server error, not a wrong code, and leaves no failed login in the audit log.
+// server error, not a wrong code, and leaves no failed login in the audit log. A
+// recovery code still works, or the user would be locked out.
 func TestUnreadableSecondFactorIntegration(t *testing.T) {
 	e := newHardeningEnv(t)
 	const entered = "Unreadable-password-123"
@@ -487,9 +488,13 @@ func TestUnreadableSecondFactorIntegration(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("login = %d, want 500", resp.StatusCode)
 	}
+	resp, _ = e.postForm("/login/2fa", url.Values{"totp": {recovery}, csrfFieldName: formTokens(body)}, nil, pending, seed)
+	if resp.StatusCode != http.StatusSeeOther || cookieNamed(resp, sessionCookie) == nil {
+		t.Errorf("login with a recovery code = %d, want a session", resp.StatusCode)
+	}
 	sess, hdr := e.session(uid)
 	for _, path := range []string{"/account/2fa/disable", "/account/2fa/recovery"} {
-		if resp, _ = e.postForm(path, url.Values{"password": {entered}, "code": {recovery}}, hdr, sess); resp.StatusCode != http.StatusInternalServerError {
+		if resp, _ = e.postForm(path, url.Values{"password": {entered}, "code": {"123456"}}, hdr, sess); resp.StatusCode != http.StatusInternalServerError {
 			t.Errorf("%s = %d, want 500", path, resp.StatusCode)
 		}
 	}

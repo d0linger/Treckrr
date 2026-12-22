@@ -51,8 +51,8 @@ func TestSettingsAuditNamesEveryChangeIntegration(t *testing.T) {
 	path := fmt.Sprintf("/neighbors/%d/update", e.neighborID)
 	e.post(path, neighbor)
 	for name, tc := range map[string]struct{ value, want string }{
-		"email": {"n@example.invalid", "E-Mail: — → n@example.invalid"}, "payment_term_days": {"0", "Zahlungsziel: Betriebsstandard → 0"},
-		"einvoice_street": {"Weg 2", "E-Rechnungs-Straße: — → Weg 2"}, "einvoice_order_id": {"A-1", "Auftragsreferenz: — → A-1"},
+		"email": {"n@example.invalid", "E-Mail: — → hinterlegt"}, "payment_term_days": {"0", "Zahlungsziel: Betriebsstandard → 0"},
+		"einvoice_street": {"Weg 2", "E-Rechnungs-Straße: — → hinterlegt"}, "einvoice_order_id": {"A-1", "Auftragsreferenz: — → A-1"},
 	} {
 		changed := url.Values{"name": neighbor["name"], name: {tc.value}}
 		e.post(path, changed)
@@ -60,6 +60,20 @@ func TestSettingsAuditNamesEveryChangeIntegration(t *testing.T) {
 			t.Errorf("neighbor %s: detail = %q, want %q", name, got, tc.want)
 		}
 		e.post(path, neighbor)
+	}
+}
+
+// TestHiddenChange: the log says what happened to a contact detail, not its value.
+func TestHiddenChange(t *testing.T) {
+	for _, tc := range []struct{ before, after, want string }{
+		{"a@example.invalid", "a@example.invalid", ""},
+		{"", "a@example.invalid", "E-Mail: — → hinterlegt"},
+		{"a@example.invalid", "", "E-Mail: hinterlegt → —"},
+		{"a@example.invalid", "b@example.invalid", "E-Mail: hinterlegt → geändert"},
+	} {
+		if got := diffFields(hiddenChange("E-Mail", tc.before, tc.after)); got != tc.want {
+			t.Errorf("%q to %q = %q, want %q", tc.before, tc.after, got, tc.want)
+		}
 	}
 }
 

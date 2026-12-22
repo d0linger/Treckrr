@@ -34,10 +34,12 @@ func TestPhotoDeleteTwiceIntegration(t *testing.T) {
 }
 
 // TestMeterReadingInsideAnotherIntegration: a reading inside an earlier one is
-// one overlap, and the next booking that continues the meter is no gap.
+// one overlap, and the next booking that continues the meter is no gap. A new
+// meter that starts at 0 is reported once, not with every later booking.
 func TestMeterReadingInsideAnotherIntegration(t *testing.T) {
 	e := newItEnv(t)
-	for day, reading := range [][2]string{{"100", "110"}, {"102", "103"}, {"110", "111"}, {"105", "106"}} {
+	for day, reading := range [][2]string{{"100", "110"}, {"102", "103"}, {"110", "111"}, {"105", "106"},
+		{"0", "1"}, {"1", "2"}, {"2", "3"}} {
 		form := e.sharedBooking(fmt.Sprintf("2026-07-%02d", day+1), 0)
 		form.Set("meter_start", reading[0])
 		form.Set("meter_end", reading[1])
@@ -51,8 +53,8 @@ func TestMeterReadingInsideAnotherIntegration(t *testing.T) {
 	for _, issue := range report.Issues {
 		found[issue.Code]++
 	}
-	if found["meter_overlap"] != 2 || found["meter_gaps"] != 0 {
-		t.Errorf("findings = %v, want two overlaps and no gap", found)
+	if found["meter_overlap"] != 3 || found["meter_gaps"] != 0 {
+		t.Errorf("findings = %v, want three overlaps and no gap", found)
 	}
 }
 

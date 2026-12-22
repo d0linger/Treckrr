@@ -112,7 +112,7 @@ func (s *Server) loadDataQuality(r *http.Request, year *models.BillingYear, deta
 		}
 		// Flat-rate farmers need none: their note about the average rate replaces it.
 		if strings.TrimSpace(company.TaxID) == "" {
-			addCompany("medium", "Eigene UID fehlt", "Rechnungen mit Umsatzsteuer über 400 € benötigen die UID des Ausstellers.")
+			addCompany("medium", "Eigene UID fehlt", "Rechnungen mit Umsatzsteuer über mehr als 400 € brutto benötigen die UID des Ausstellers.")
 		}
 	case "pauschal":
 		if strings.TrimSpace(company.TaxNote) == "" {

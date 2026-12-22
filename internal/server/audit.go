@@ -211,6 +211,22 @@ func intChange(label string, before, after int) fieldChange {
 	return fieldChange{label, strconv.Itoa(before), strconv.Itoa(after)}
 }
 
+// hiddenChange names a changed field without its values: the audit log cannot be
+// edited, so contact data written there would outlive an erasure.
+func hiddenChange(label, before, after string) fieldChange {
+	state := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		return "hinterlegt"
+	}
+	change := fieldChange{label, state(before), state(after)}
+	if before != after && change.Old == change.New {
+		change.New = "geändert"
+	}
+	return change
+}
+
 func orDash(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return "—"

@@ -280,9 +280,8 @@ type enrollment struct {
 	step   uint64
 }
 
-// verifySecondFactor checks a TOTP code (consuming its time-step, so it cannot
-// be replayed) or, failing that, consumes a matching recovery code. It is the
-// step-up for actions that could otherwise sidestep an enabled second factor.
+// verifySecondFactor consumes a matching recovery code, or checks a TOTP code and
+// consumes its time-step, so that it cannot be replayed. It is the step-up for actions that could otherwise sidestep an enabled second factor.
 //
 // An error means that the input could not be checked (database, or a seed that
 // ENCRYPTION_SECRET no longer opens). It must not be reported as a wrong code.
@@ -290,25 +289,27 @@ func (s *Server) verifySecondFactor(ctx context.Context, userID int64, input str
 	if input == "" || len(input) > maxNameLen {
 		return factorNone, nil
 	}
+	// Before the seed is read: these codes are the way in when it is unreadable.
+	if auth.LooksLikeRecoveryCode(input) {
+		used, err := s.store.ConsumeRecoveryCode(ctx, userID, auth.HashRecoveryCode(input))
+		if err != nil || !used {
+			return factorNone, err
+		}
+		return factorRecovery, nil
+	}
 	secret, err := s.store.GetTotpSecret(ctx, userID)
 	if err != nil {
 		return factorNone, err
 	}
-	if step, ok := totp.ValidateStep(secret, input); ok {
-		accepted, err := s.store.AcceptTotpStep(ctx, userID, step)
-		if err != nil || !accepted {
-			return factorNone, err
-		}
-		return factorTOTP, nil
-	}
-	if !auth.LooksLikeRecoveryCode(input) {
+	step, ok := totp.ValidateStep(secret, input)
+	if !ok {
 		return factorNone, nil
 	}
-	used, err := s.store.ConsumeRecoveryCode(ctx, userID, auth.HashRecoveryCode(input))
-	if err != nil || !used {
+	accepted, err := s.store.AcceptTotpStep(ctx, userID, step)
+	if err != nil || !accepted {
 		return factorNone, err
 	}
-	return factorRecovery, nil
+	return factorTOTP, nil
 }
 
 // secondFactor names what verifySecondFactor accepted.

@@ -20,10 +20,14 @@ func (e *RigPartError) Error() string {
 	return "still part of rig " + strings.Join(e.Rigs, ", ")
 }
 
-// refuseRigPart returns a RigPartError when query names a rig for the item. The
-// caller holds the basis lock, which new rigs wait for.
-func refuseRigPart(ctx context.Context, tx *sql.Tx, query string, id, baseID int64) error {
-	rows, err := tx.QueryContext(ctx, query, id, baseID)
+// refuseRigPart returns a RigPartError when rigsQuery names a rig for the item.
+// lockQuery locks the item first: saving a rig takes a key-share lock on its
+// parts, so a concurrent one is either seen here or fails.
+func refuseRigPart(ctx context.Context, tx *sql.Tx, lockQuery, rigsQuery string, id, baseID int64) error {
+	if _, err := tx.ExecContext(ctx, lockQuery, id, baseID); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, rigsQuery, id, baseID)
 	if err != nil {
 		return err
 	}
@@ -99,7 +103,8 @@ func (s *Store) UpdateLoadLevel(ctx context.Context, baseID, id int64, name stri
 // DeleteLoadLevel removes a load level of an unlocked base.
 func (s *Store) DeleteLoadLevel(ctx context.Context, baseID, id int64) error {
 	return s.inUnlockedBase(ctx, baseID, func(tx *sql.Tx) error {
-		if err := refuseRigPart(ctx, tx, `SELECT name FROM gespanne WHERE load_level_id=$1 AND base_id=$2 ORDER BY name`, id, baseID); err != nil {
+		if err := refuseRigPart(ctx, tx, `SELECT id FROM load_levels WHERE id=$1 AND base_id=$2 FOR UPDATE`,
+			`SELECT name FROM gespanne WHERE load_level_id=$1 AND base_id=$2 ORDER BY name`, id, baseID); err != nil {
 			return err
 		}
 		return matchedRow(tx.ExecContext(ctx, `DELETE FROM load_levels WHERE id=$1 AND base_id=$2`, id, baseID))
@@ -183,7 +188,8 @@ func (s *Store) UpdateTractor(ctx context.Context, baseID, id int64, ident, name
 // DeleteTractor removes a tractor of an unlocked base.
 func (s *Store) DeleteTractor(ctx context.Context, baseID, id int64) error {
 	return s.inUnlockedBase(ctx, baseID, func(tx *sql.Tx) error {
-		if err := refuseRigPart(ctx, tx, `SELECT name FROM gespanne WHERE tractor_id=$1 AND base_id=$2 ORDER BY name`, id, baseID); err != nil {
+		if err := refuseRigPart(ctx, tx, `SELECT id FROM tractors WHERE id=$1 AND base_id=$2 FOR UPDATE`,
+			`SELECT name FROM gespanne WHERE tractor_id=$1 AND base_id=$2 ORDER BY name`, id, baseID); err != nil {
 			return err
 		}
 		return matchedRow(tx.ExecContext(ctx, `DELETE FROM tractors WHERE id=$1 AND base_id=$2`, id, baseID))
@@ -314,7 +320,8 @@ func (s *Store) UpdateMachine(ctx context.Context, baseID, id int64, name string
 // DeleteMachine removes a machine of an unlocked base.
 func (s *Store) DeleteMachine(ctx context.Context, baseID, id int64) error {
 	return s.inUnlockedBase(ctx, baseID, func(tx *sql.Tx) error {
-		if err := refuseRigPart(ctx, tx, `SELECT g.name FROM gespanne g JOIN gespann_machines m ON m.gespann_id=g.id
+		if err := refuseRigPart(ctx, tx, `SELECT id FROM machines WHERE id=$1 AND base_id=$2 FOR UPDATE`,
+			`SELECT g.name FROM gespanne g JOIN gespann_machines m ON m.gespann_id=g.id
 			WHERE m.machine_id=$1 AND g.base_id=$2 ORDER BY g.name`, id, baseID); err != nil {
 			return err
 		}
