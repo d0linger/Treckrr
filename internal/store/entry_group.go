@@ -19,14 +19,13 @@ import (
 // MaxEntryCompanions bounds one booking's additional people and transaction size.
 const MaxEntryCompanions = 20
 
-// Fixed void reasons. VoidCascade relies on them, so they are stored only for
-// the case they name.
-const (
-	// RemovedFromGroupReason marks helpers that an edit took out of their booking.
-	RemovedFromGroupReason = "Aus Buchung entfernt"
-	// voidedTogetherReason stands in when a whole group is voided without a reason.
-	voidedTogetherReason = "Gemeinsam storniert"
-)
+// RemovedFromGroupReason marks helpers that an edit took out of their booking.
+const RemovedFromGroupReason = "Aus Buchung entfernt"
+
+// removeFromGroupSQL voids a helper that an edit took out. Its own clock time,
+// not the transaction's, keeps it out of every group restore (VoidCascade).
+const removeFromGroupSQL = `UPDATE entries SET voided=true, void_reason='` + RemovedFromGroupReason + `', voided_at=clock_timestamp()
+	 WHERE id=$1`
 
 // ErrInvalidEntryGroup reports an invalid or internally inconsistent group.
 var ErrInvalidEntryGroup = errors.New("invalid entry group")
@@ -357,19 +356,14 @@ func (s *Store) UpdateEntryGroup(ctx context.Context, e *models.Entry, machineID
 			if err := updateEntryTx(ctx, tx, &person, nil); err != nil {
 				return err
 			}
-			// The form does not carry the stored reason. A person who stays
-			// canceled keeps it; one canceled by this edit counts as removed.
-			prior := stored[person.ID]
-			switch {
-			case !person.Voided:
-				person.VoidReason = ""
-			case prior.Voided && person.VoidReason != RemovedFromGroupReason:
-				person.VoidReason = prior.VoidReason
-			default:
-				person.VoidReason = RemovedFromGroupReason
+			// A person who stays canceled keeps the stored reason and time; one
+			// canceled by this edit counts as removed.
+			if !person.Voided {
+				_, err = tx.ExecContext(ctx, setVoidedSQL, []int64{person.ID}, false, "")
+			} else if !stored[person.ID].Voided || person.VoidReason == RemovedFromGroupReason {
+				_, err = tx.ExecContext(ctx, removeFromGroupSQL, person.ID)
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE entries SET voided=$2, void_reason=$3 WHERE id=$1`,
-				person.ID, person.Voided, person.VoidReason); err != nil {
+			if err != nil {
 				return err
 			}
 			delete(stored, person.ID)
@@ -384,8 +378,7 @@ func (s *Store) UpdateEntryGroup(ctx context.Context, e *models.Entry, machineID
 		if person.Voided {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE entries SET voided=true, void_reason=$2 WHERE id=$1`,
-			id, RemovedFromGroupReason); err != nil {
+		if _, err := tx.ExecContext(ctx, removeFromGroupSQL, id); err != nil {
 			return err
 		}
 		if err := addAuditTx(ctx, tx, "entry_group_person_void", "entry", strconv.FormatInt(id, 10),

@@ -1081,27 +1081,24 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
 		return
 	}
-	if entry.Voided == void {
-		msg := "Die Buchung ist bereits aktiv."
-		if void {
-			msg = "Die Buchung ist bereits storniert."
-		}
-		s.setFlash(w, r, "success", msg)
-		redirect(w, r, neighborURL(entry.NeighborID, entry.BillingYearID))
-		return
-	}
 	nb := s.neighborName(r, entry.NeighborID)
 	// Linked group: extend the action to the other members only on the confirm
 	// dialog's explicit choice. All of them change in one transaction.
 	var linked []models.Entry
 	if r.FormValue("cascade") == "1" {
-		linked, err = s.store.SetEntryGroupVoided(r.Context(), id, void, reason)
+		linked, err = s.store.SetEntryGroupVoided(r.Context(), id, void, reason, confirmedLinks(r))
 	} else {
 		err = s.store.SetEntryVoided(r.Context(), id, void, reason)
 	}
 	switch {
 	case errors.Is(err, store.ErrInvoiceLocked):
 		s.setFlash(w, r, "error", msgLinkedInvoiceLocked)
+	case errors.Is(err, store.ErrEntryGroupChanged):
+		s.setFlash(w, r, "error", msgLinkedChanged)
+	case errors.Is(err, store.ErrVoidUnchanged) && void:
+		s.setFlash(w, r, "success", "Die Buchung ist bereits storniert.")
+	case errors.Is(err, store.ErrVoidUnchanged):
+		s.setFlash(w, r, "success", "Die Buchung ist bereits aktiv.")
 	case err != nil:
 		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
 	default:
@@ -2159,13 +2156,15 @@ func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	nb := s.neighborName(r, entry.NeighborID)
 	var linked []models.Entry
 	if r.FormValue("cascade") == "1" {
-		linked, err = s.store.DeleteEntryGroup(r.Context(), id)
+		linked, err = s.store.DeleteEntryGroup(r.Context(), id, confirmedLinks(r))
 	} else {
 		err = s.store.DeleteEntry(r.Context(), id)
 	}
 	switch {
 	case errors.Is(err, store.ErrInvoiceLocked):
 		s.setFlash(w, r, "error", msgLinkedInvoiceLocked)
+	case errors.Is(err, store.ErrEntryGroupChanged):
+		s.setFlash(w, r, "error", msgLinkedChanged)
 	case err != nil:
 		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
 	default:

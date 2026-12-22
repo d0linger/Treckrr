@@ -260,6 +260,7 @@
 						{{with $links.Void}}data-confirm="Stornierung aufheben?" data-confirm-check="{{.}} ebenfalls wiederherstellen" data-confirm-check-name="cascade"{{end}}>
 						<input type="hidden" name="voided" value="false">
 						<input type="hidden" name="cascade" value="">
+						<input type="hidden" name="linked" value="{{$links.VoidIDs}}">
 						<button class="iconact" type="submit" title="Stornierung aufheben" aria-label="Stornierung aufheben">{{template "ic-undo"}}</button>
 					</form>
 					{{else}}
@@ -272,12 +273,14 @@
 						<input type="hidden" name="voided" value="true">
 						<input type="hidden" name="reason" value="">
 						<input type="hidden" name="cascade" value="">
+						<input type="hidden" name="linked" value="{{$links.VoidIDs}}">
 						<button class="iconact" type="submit" title="Stornieren" aria-label="Stornieren">{{template "ic-void"}}</button>
 					</form>
 					<form method="post" action="/entries/{{.ID}}/delete" data-confirm-danger
 						data-confirm="Buchung vom {{date .Date}}{{if .TaskLabel}} ({{.TaskLabel}}){{end}} über {{money .Cost}} endgültig löschen?"
 						{{with $links.Delete}}data-confirm-check="{{.}} ebenfalls löschen" data-confirm-check-name="cascade"{{end}}>
 						<input type="hidden" name="cascade" value="">
+						<input type="hidden" name="linked" value="{{$links.DeleteIDs}}">
 						<button class="iconact iconact--danger" type="submit" title="Löschen" aria-label="Löschen">{{template "ic-trash"}}</button>
 					</form>
 					{{end}}

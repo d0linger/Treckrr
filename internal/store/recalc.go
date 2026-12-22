@@ -345,7 +345,7 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 		return 0, oldTotal, newTotal, e
 	}
 	// Same optimistic treatment the per-booking guard below uses, one level up.
-	revNow, e := s.basisRevisionTx(ctx, tx, yearID)
+	revNow, e := lockBasisRevision(ctx, tx, yearID)
 	if e != nil {
 		return 0, oldTotal, newTotal, e
 	}
@@ -432,10 +432,11 @@ func (s *Store) basisRevision(ctx context.Context, yearID int64) (time.Time, err
 	return ts, err
 }
 
-// basisRevisionTx is basisRevision read through an open transaction.
-func (s *Store) basisRevisionTx(ctx context.Context, tx *sql.Tx, yearID int64) (time.Time, error) {
+// lockBasisRevision is basisRevision for a transaction that goes on to use the
+// basis: price edits wait until it ends, so it reads the values of this revision.
+func lockBasisRevision(ctx context.Context, tx *sql.Tx, yearID int64) (time.Time, error) {
 	var ts time.Time
-	err := tx.QueryRowContext(ctx, basisRevisionSQL, yearID).Scan(&ts)
+	err := tx.QueryRowContext(ctx, basisRevisionSQL+` FOR SHARE OF b`, yearID).Scan(&ts)
 	return ts, err
 }
 

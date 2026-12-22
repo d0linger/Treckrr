@@ -46,11 +46,11 @@ func TestInvoiceClaimsFreezeOnlyTheirSources(t *testing.T) {
 		{"void", func() error { return st.SetEntryVoided(ctx, frozenID, true, "forbidden") }},
 		{"delete", func() error { return st.DeleteEntry(ctx, frozenID) }},
 		{"void with links", func() error {
-			_, err := st.SetEntryGroupVoided(ctx, frozenID, true, "forbidden")
+			_, err := st.SetEntryGroupVoided(ctx, frozenID, true, "forbidden", nil)
 			return err
 		}},
 		{"delete with links", func() error {
-			_, err := st.DeleteEntryGroup(ctx, frozenID)
+			_, err := st.DeleteEntryGroup(ctx, frozenID, nil)
 			return err
 		}},
 		{"sync hours", func() error {

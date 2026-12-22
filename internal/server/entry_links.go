@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/shopspring/decimal"
@@ -12,6 +14,8 @@ import (
 
 const msgLinkedInvoiceLocked = "Eine der betroffenen Buchungen ist in einer Rechnung festgeschrieben. Nichts geändert — für Korrekturen bitte die zugehörige Rechnung stornieren."
 
+const msgLinkedChanged = "Die verknüpften Buchungen haben sich inzwischen geändert. Nichts geändert — bitte prüfen und erneut bestätigen."
+
 // entryLink names one linked booking on a booking card.
 type entryLink struct {
 	ID    int64
@@ -21,11 +25,12 @@ type entryLink struct {
 // entryLinks are the connections of one booking card. Main names the machine
 // booking a helper belongs to and Helpers lists the people of a machine booking.
 // Void and Delete name the bookings that the confirm dialog's checkbox includes,
-// empty when there are none.
+// empty when there are none; VoidIDs and DeleteIDs send exactly those back.
 type entryLinks struct {
-	Main         string
-	Helpers      []entryLink
-	Void, Delete string
+	Main               string
+	Helpers            []entryLink
+	Void, Delete       string
+	VoidIDs, DeleteIDs string
 }
 
 // entryGroupLinks connects bookings with the people booked alongside them. Every
@@ -59,9 +64,10 @@ func entryGroupLinks(entries []models.Entry) map[int64]entryLinks {
 					others = append(others, other)
 				}
 			}
+			follow := store.VoidCascade(e, members, !e.Voided)
 			link := entryLinks{
-				Void:   linkedEntriesLabel(store.VoidCascade(e, members, !e.Voided)),
-				Delete: linkedEntriesLabel(others),
+				Void: linkedEntriesLabel(follow), VoidIDs: joinEntryIDs(follow),
+				Delete: linkedEntriesLabel(others), DeleteIDs: joinEntryIDs(others),
 			}
 			if e.ID == root {
 				link.Helpers = helpers
@@ -117,6 +123,25 @@ func linkedEntriesLabel(entries []models.Entry) string {
 		noun = "Verknüpfte Buchungen"
 	}
 	return noun + " (" + strings.Join(labels, ", ") + ")"
+}
+
+func joinEntryIDs(entries []models.Entry) string {
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = strconv.FormatInt(e.ID, 10)
+	}
+	return strings.Join(ids, ",")
+}
+
+// confirmedLinks reads the linked bookings the confirm dialog named. Unreadable
+// parts become 0, which matches no booking and so refuses the change.
+func confirmedLinks(r *http.Request) []int64 {
+	var ids []int64
+	for part := range strings.SplitSeq(trimmed(r, "linked"), ",") {
+		id, _ := strconv.ParseInt(part, 10, 64)
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 // linkedMessage picks the flash text for a booking changed with n linked ones.

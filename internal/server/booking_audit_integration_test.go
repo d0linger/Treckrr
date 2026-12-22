@@ -150,6 +150,18 @@ func TestSharedFormConcurrentSubmitIntegration(t *testing.T) {
 	}
 }
 
+// confirmedLinks returns the linked bookings that the page's form for action
+// sends along when the operator confirms.
+func (e *itEnv) confirmedLinks(action string) string {
+	e.t.Helper()
+	_, form, ok := strings.Cut(e.get(neighborBookingsURL(e.neighborID, e.yearID64)), `action="`+action+`"`)
+	if !ok {
+		e.t.Fatalf("no form for %s", action)
+	}
+	form, _, _ = strings.Cut(form, "</form>")
+	return extractValue(e.t, form, "linked")
+}
+
 // TestLinkedBookingsCascadeIntegration checks that the confirm dialog names
 // every booking that the action then changes, and that each one is audited.
 func TestLinkedBookingsCascadeIntegration(t *testing.T) {
@@ -178,7 +190,19 @@ func TestLinkedBookingsCascadeIntegration(t *testing.T) {
 		return n
 	}
 	path := fmt.Sprintf("/entries/%d", entries[0].ID)
-	body = e.post(path+"/void", url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {"Regen"}})
+	// Between opening the page and confirming, someone takes a helper out.
+	stale, staleDelete := e.confirmedLinks(path+"/void"), e.confirmedLinks(path+"/delete")
+	helper := fmt.Sprintf("/entries/%d/void", entries[2].ID)
+	e.post(helper, url.Values{"voided": {"true"}})
+	body = e.post(path+"/void", url.Values{"voided": {"true"}, "cascade": {"1"}, "linked": {stale}})
+	if active() != 2 || !strings.Contains(body, msgLinkedChanged) {
+		t.Fatalf("a changed group was voided unseen: %d active", active())
+	}
+	e.post(helper, url.Values{"voided": {"false"}})
+	if body = e.post(path+"/delete", url.Values{"cascade": {"1"}}); len(e.bookings()) != 3 || !strings.Contains(body, msgLinkedChanged) {
+		t.Fatal("linked bookings were deleted without being named")
+	}
+	body = e.post(path+"/void", url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {"Regen"}, "linked": {e.confirmedLinks(path + "/void")}})
 	if active() != 0 || !strings.Contains(body, "Buchung und 2 verknüpfte Buchungen storniert.") {
 		t.Fatalf("%d bookings still active after voiding the group", active())
 	}
@@ -189,18 +213,22 @@ func TestLinkedBookingsCascadeIntegration(t *testing.T) {
 	if body = e.get(page); !strings.Contains(body, "ebenfalls wiederherstellen") {
 		t.Error("restoring the group is not offered")
 	}
-	e.post(path+"/void", url.Values{"voided": {"false"}, "cascade": {"1"}})
+	e.post(path+"/void", url.Values{"voided": {"false"}, "cascade": {"1"}, "linked": {e.confirmedLinks(path + "/void")}})
 	if active() != 3 {
 		t.Fatalf("%d of 3 bookings active after restoring the group", active())
 	}
-	e.post(path+"/delete", url.Values{"cascade": {"1"}})
+	e.post(path+"/delete", url.Values{"cascade": {"1"}, "linked": {staleDelete}})
 	if n := len(e.bookings()); n != 0 {
 		t.Fatalf("%d bookings left after deleting the group", n)
 	}
 	for _, entry := range entries {
 		for _, action := range []string{"void", "unvoid", "delete"} {
-			if got := e.auditDetails(action, "entry", entry.ID); len(got) != 1 {
-				t.Errorf("%s of booking %d audited %d times", action, entry.ID, len(got))
+			want := 1
+			if entry.ID == entries[2].ID && action != "delete" {
+				want = 2 // once on its own, once with the group
+			}
+			if got := e.auditDetails(action, "entry", entry.ID); len(got) != want {
+				t.Errorf("%s of booking %d audited %d times, want %d", action, entry.ID, len(got), want)
 			}
 		}
 	}
@@ -220,6 +248,7 @@ func TestRestoreKeepsHelpersOutIntegration(t *testing.T) {
 		"canceled in the form":             {"-", "void", "Regen", false},
 		"voided alone, then an edit":       {"krank", "void", "", false},
 		"voided alone without a reason":    {"", "void", "", false},
+		"voided alone for the same reason": {"Regen", "void", "Regen", false},
 		"voided alone, removed afterwards": {"Regen", "remove", "Regen", false},
 		"restored in the form":             {"krank", "active", "", true},
 		"voided together":                  {"-", "active", "", true},
@@ -243,9 +272,10 @@ func TestRestoreKeepsHelpersOutIntegration(t *testing.T) {
 				void(entries[2].ID, url.Values{"voided": {"true"}, "reason": {tc.before}})
 			}
 			edit("active", tc.state)
-			void(entries[0].ID, url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {tc.reason}})
+			path := fmt.Sprintf("/entries/%d/void", entries[0].ID)
+			void(entries[0].ID, url.Values{"voided": {"true"}, "cascade": {"1"}, "reason": {tc.reason}, "linked": {e.confirmedLinks(path)}})
 			edit("void", "void") // editing the voided booking keeps who belongs together
-			restore := url.Values{"voided": {"false"}, "cascade": {"1"}}
+			restore := url.Values{"voided": {"false"}, "cascade": {"1"}, "linked": {e.confirmedLinks(path)}}
 			void(entries[0].ID, restore)
 			void(entries[0].ID, restore) // a double click reaches nobody else
 			for i, b := range e.bookings() {

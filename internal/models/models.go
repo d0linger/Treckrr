@@ -391,6 +391,7 @@ type Entry struct {
 	Note       string
 	Voided     bool
 	VoidReason string
+	VoidedAt   time.Time // zero while active, or when voided before this was stored
 	Created    time.Time
 	// IdempotencyKey is set only for offline-captured bookings replayed from the
 	// client queue; a unique index makes a duplicate replay a no-op.

@@ -104,7 +104,7 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 	if err := st.CreateRecurring(ctx, sourceB, nid, tmpl(gonePID, goneName), "weekly", today); err != nil {
 		t.Fatalf("rule B: %v", err)
 	}
-	if _, err := st.DeleteEntryGroup(ctx, sourceB); err != nil {
+	if _, err := st.DeleteEntryGroup(ctx, sourceB, groupMembers(t, st, sourceB)); err != nil {
 		t.Fatalf("delete source pair: %v", err)
 	}
 	if _, err := pool.ExecContext(ctx, `DELETE FROM persons WHERE id=$1`, gonePID); err != nil {
@@ -321,11 +321,11 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				clicked := machineID
+				clicked, linked := machineID, partnerID
 				if fromCompanion {
-					clicked = partnerID
+					clicked, linked = partnerID, machineID
 				}
-				_, err := st.DeleteEntryGroup(lockCtx, clicked)
+				_, err := st.DeleteEntryGroup(lockCtx, clicked, []int64{linked})
 				done <- err
 			}()
 			// Wait for the delete to block on our source lock. If it locks the
@@ -361,4 +361,14 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// groupMembers returns the helpers of a machine booking.
+func groupMembers(t *testing.T, st *store.Store, mainID int64) []int64 {
+	t.Helper()
+	helpers, err := st.EntryCompanions(t.Context(), mainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entryIDs(helpers)
 }

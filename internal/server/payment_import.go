@@ -47,6 +47,9 @@ type paymentImportRow struct {
 	// MaybeImported marks a credit that an earlier import may have booked. Only
 	// the operator can tell, so it is never matched automatically.
 	MaybeImported bool
+	// Suggested is the invoice such a credit refers to, offered for assignment
+	// even when the list of recent invoices leaves it out.
+	Suggested *store.InvoiceRefTarget
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
@@ -133,10 +136,22 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 				}
 			}
 		}
-		if match != nil && !row.MaybeImported {
+		assigned := assign[t.Hash]
+		if row.MaybeImported && match != nil {
+			if match.ID != 0 { // an IBAN names no invoice
+				row.Suggested = match
+			}
+			if match.ID == 0 || match.ID != assigned {
+				match, row.MatchedBy = nil, ""
+			}
+		}
+		if match != nil {
 			row.Matched = true
 			if row.MatchedBy == "" {
 				row.MatchedBy = "Referenz"
+			}
+			if row.MaybeImported {
+				row.MatchedBy = "manuell"
 			}
 			row.NeighborID = match.NeighborID
 			row.YearID = match.YearID
@@ -145,8 +160,8 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 				row.InvoiceNumber = match.Number
 			}
 			row.NeighborName = match.NeighborName
-		} else if id, ok := assign[t.Hash]; ok {
-			if a, ok := assignable[id]; ok {
+		} else if assigned != 0 {
+			if a, ok := assignable[assigned]; ok {
 				row.Matched = true
 				row.MatchedBy = "manuell"
 				row.NeighborID = a.NeighborID

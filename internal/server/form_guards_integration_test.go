@@ -208,7 +208,9 @@ func TestPricePrefillsRoundTripIntegration(t *testing.T) {
 		if form.Get("id") == "" && !strings.HasSuffix(action, "/cost-model") {
 			continue // the form for a new record
 		}
-		e.post(action, form)
+		if body := e.post(action, form); !strings.Contains(body, "Gespeichert.") && !strings.Contains(body, "Annahmen gespeichert.") {
+			t.Fatalf("%s refused its own values: %v", action, form)
+		}
 		saved++
 		if after := stored(); after != before {
 			t.Fatalf("saving %s unchanged altered it:\n%s\n%s", action, before, after)
@@ -353,7 +355,12 @@ func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
 	if n := commit(february, url.Values{}); n != 1 {
 		t.Errorf("an unclear credit was booked without being assigned: %d payments", n)
 	}
-	if n := commit(february, url.Values{"assign_" + hashField(preview(february)): {itoa64(invoice.ID)}}); n != 2 {
+	// The invoice it names is offered first, however many newer ones exist.
+	page := preview(february)
+	if want := fmt.Sprintf(`<option value="%d">%s · `, invoice.ID, invoice.Number); strings.Count(page, want) != 1 || !strings.Contains(page, "(laut Verwendungszweck)") {
+		t.Error("the referenced invoice is not offered exactly once")
+	}
+	if n := commit(february, url.Values{"assign_" + hashField(page): {itoa64(invoice.ID)}}); n != 2 {
 		t.Errorf("the assigned February credit is missing: %d payments, want 2", n)
 	}
 	if n := commit(march, url.Values{}); n != 3 {

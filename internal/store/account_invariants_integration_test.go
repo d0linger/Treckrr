@@ -450,3 +450,34 @@ func TestPaymentMutationAuditIsAtomicAndAttributable(t *testing.T) {
 		t.Fatalf("rejected audit left %d payments, want original one only", len(payments))
 	}
 }
+
+// TestRecalcWaitsForPriceEdits: a price edit that commits while a recalculation
+// starts must be seen by it, or the machine shares it stores for statistics
+// would not belong to the prices it writes.
+func TestRecalcWaitsForPriceEdits(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var backendPID int
+	if err := tx.QueryRowContext(ctx, `UPDATE price_bases b SET items_updated_at=clock_timestamp()
+		FROM billing_years y WHERE y.id=$1 AND b.id=y.base_id RETURNING pg_backend_pid()`, yearID).Scan(&backendPID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
+		done <- err
+	}()
+	waitForDatabaseBlock(t, ctx, pool, backendPID)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrRecalcConflict) {
+		t.Fatalf("recalculation after the price edit = %v, want ErrRecalcConflict", err)
+	}
+}

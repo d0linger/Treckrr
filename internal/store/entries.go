@@ -1278,8 +1278,17 @@ func updateEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 	return replaceEntryMachineSnapshotsTx(ctx, tx, e.ID, machineIDs)
 }
 
-// SetEntryVoided cancels or restores an entry (kept for traceability). A repeat
-// changes nothing: the first reason also tells what was voided together.
+// ErrVoidUnchanged reports a void or restore that was already done. The first
+// one's reason and time stay.
+var ErrVoidUnchanged = errors.New("booking already has this void state")
+
+// setVoidedSQL voids the bookings with the ids $1 for the reason $3, or restores them.
+const setVoidedSQL = `UPDATE entries SET voided=$2, void_reason=CASE WHEN $2 THEN $3 ELSE '' END,
+	       voided_at=CASE WHEN $2 THEN now() END
+	 WHERE id=ANY($1) AND voided<>$2`
+
+// SetEntryVoided cancels or restores an entry (kept for traceability).
+// A repeat is ErrVoidUnchanged.
 func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reason string) error {
 	yearID, neighborID, err := s.entryAccount(ctx, id)
 	if err != nil {
@@ -1296,8 +1305,9 @@ func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reaso
 	if err := lockUninvoicedEntry(ctx, tx, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE entries SET voided=$1, void_reason=$2 WHERE id=$3 AND voided<>$1`, voided, reason, id); err != nil {
+	if err := matchedRow(tx.ExecContext(ctx, setVoidedSQL, []int64{id}, voided, reason)); errors.Is(err, ErrNotFound) {
+		return ErrVoidUnchanged // the row itself is locked above
+	} else if err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1306,7 +1316,7 @@ func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reaso
 // entryCols is the entry column list, in scanEntry's destination order.
 const entryCols = `id, neighbor_id, billing_year_id, entry_date, task_label, gespann_id,
 	tractor_id, load_level_id, tractor_label, load_label, machine_labels,
-	hours, hourly_rate, fuel_adjustment_label, fuel_adjustment_per_h, cost, note, voided, void_reason, created_at,
+	hours, hourly_rate, fuel_adjustment_label, fuel_adjustment_per_h, cost, note, voided, void_reason, voided_at, created_at,
 	unit, quantity, unit_price, person_id, linked_entry_id, request_fingerprint, person_name,
 	price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end`
 
@@ -1338,11 +1348,12 @@ func scanEntry(sc scanner) (models.Entry, error) {
 		fingerprint sql.NullString
 		field       sql.NullInt64
 		date        time.Time
+		voidedAt    sql.NullTime
 	)
 	dest := []any{&e.ID, &e.NeighborID, &e.BillingYearID, &date, &e.TaskLabel, &gespann,
 		&tractor, &load, &e.TractorLabel, &e.LoadLabel, &e.MachineLabels,
 		&e.Hours, &e.HourlyRate, &e.FuelAdjustmentLabel, &e.FuelAdjustmentPerH,
-		&e.Cost, &e.Note, &e.Voided, &e.VoidReason, &e.Created,
+		&e.Cost, &e.Note, &e.Voided, &e.VoidReason, &voidedAt, &e.Created,
 		&e.Unit, &e.Quantity, &e.UnitPrice, &person, &linked, &fingerprint, &e.PersonName,
 		&e.PriceTermLabel, &e.PriceTermPct, &e.PriceTermPerH, &field, &e.FieldLabel, &e.MeterStart, &e.MeterEnd, &e.InvoiceLocked}
 	if err := sc.Scan(dest...); err != nil {
@@ -1358,7 +1369,7 @@ func scanEntry(sc scanner) (models.Entry, error) {
 		e.LinkedEntryID = &linked.Int64
 	}
 	e.RequestFingerprint = fingerprint.String
-	e.Date = date
+	e.Date, e.VoidedAt = date, voidedAt.Time
 	if gespann.Valid {
 		e.GespannID = &gespann.Int64
 	}

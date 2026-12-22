@@ -7,5 +7,6 @@ type testEntryLinks struct {
 		ID    int64
 		Label string
 	}
-	Void, Delete string
+	Void, Delete       string
+	VoidIDs, DeleteIDs string
 }
