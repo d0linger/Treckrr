@@ -112,6 +112,27 @@ func TestInvoiceLongTextsStayInTheirArea(t *testing.T) {
 	}
 }
 
+// TestInvoiceLabelLongerThanAPage: bookings from before the length limit may
+// carry any text.
+func TestInvoiceLabelLongerThanAPage(t *testing.T) {
+	iv := paymentTestInvoice()
+	iv.Content.Lines = iv.Content.Lines[:1]
+	iv.Content.Lines[0].Label = strings.Repeat("Großflächenmähwerk ", 400)
+	words, pages := 0, map[int]bool{}
+	for _, r := range invoiceRuns(t, iv) {
+		if n := strings.Count(r.Text, "Großflächenmähwerk"); n > 0 {
+			words += n
+			pages[r.Page] = true
+			if r.Y < 841.89-footerTop {
+				t.Fatalf("label reaches the footer: %+v", r)
+			}
+		}
+	}
+	if words != 400 || len(pages) < 3 {
+		t.Fatalf("%d of 400 words on %d pages, want all on several", words, len(pages))
+	}
+}
+
 // TestInvoiceTaxNoteLayout covers both documents: the archive copy and the one
 // with the payment status that customers get.
 func TestInvoiceTaxNoteLayout(t *testing.T) {

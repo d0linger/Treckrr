@@ -266,19 +266,22 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		if err != nil {
 			return err
 		}
-		more := 12 * float64(len(labelLines)-1)
-		if y+more > 760 { // new page
+		if y+12*float64(len(labelLines)-1) > 760 { // new page
 			pdf.AddPage()
 			y = 56
 		}
 		text(colDate, y, 9.5, false, date+labelLines[0])
-		for i, line := range labelLines[1:] {
-			text(colDate+indent, y+12*float64(i+1), 9.5, false, line)
-		}
 		textR(colQty+18, y, 9.5, false, quantity)
 		textR(colPrice+18, y, 9.5, false, money(l.UnitPrice))
 		textR(colCost, y, 9.5, false, money(l.Cost))
-		y += 14 + more
+		for _, line := range labelLines[1:] {
+			if y += 12; y > 760 { // an old label, longer than a page
+				pdf.AddPage()
+				y = 56
+			}
+			text(colDate+indent, y, 9.5, false, line)
+		}
+		y += 14
 	}
 
 	// Totals. Keep the whole totals + tax-note + payment block together above the
