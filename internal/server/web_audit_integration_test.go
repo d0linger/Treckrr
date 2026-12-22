@@ -388,9 +388,20 @@ func TestInvoiceIssueBoundToPreviewIntegration(t *testing.T) {
 	if _, err := e.st.GetInvoice(e.ctx, yid, second); err == nil {
 		t.Fatal("the batch issued an invoice for unconfirmed content")
 	}
-	e.postIssueAll(yid, url.Values{"neighbor_id": {itoa64(second)}})
+	company, err := e.st.GetCompany(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	company.TaxMode, company.TaxNote, company.SmallBusinessLimit = "kleinunternehmer", "Steuerfrei gemäß § 6 UStG", decimal.NewFromInt(1)
+	if err := e.st.UpdateCompany(e.ctx, company); err != nil {
+		t.Fatal(err)
+	}
+	page = e.postIssueAll(yid, url.Values{"neighbor_id": {itoa64(second)}})
 	if _, err := e.st.GetInvoice(e.ctx, yid, second); err != nil {
 		t.Fatalf("the fresh batch confirmation issued nothing: %v", err)
+	}
+	if !strings.Contains(page, "Kleinunternehmergrenze überschritten") {
+		t.Error("the batch did not warn about the exceeded small business limit")
 	}
 }
 

@@ -578,7 +578,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	// Year-over-year comparison with the previous billing year (whole years, so
 	// skipped while a period filter is active — see above).
 	if prev, err := s.store.PreviousBillingYear(r.Context(), year.Year); err == nil && !periodActive {
-		prevEntries, _ := s.store.ListEntriesByYear(r.Context(), prev.ID)
+		prevEntries, err := s.store.ListEntriesByYear(r.Context(), prev.ID)
+		if err != nil {
+			s.serverError(w, "stats: previous year", err)
+			return
+		}
 		var pc, ph decimal.Decimal
 		for _, e := range prevEntries {
 			if e.Voided {

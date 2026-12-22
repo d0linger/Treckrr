@@ -21,6 +21,10 @@ const (
 	maxEmailLen    = 254
 )
 
+// A retired account keeps its name for the audit trail, so the list of active
+// users may not show who has it.
+const msgUsernameTaken = "Dieser Benutzername ist bereits vergeben, eventuell an ein deaktiviertes Konto."
+
 // validRole reports whether the given role string is one of the known roles.
 func validRole(role string) bool {
 	switch role {
@@ -76,7 +80,9 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	role := r.FormValue("role")
 	if !validRole(role) {
-		role = models.RoleEditor
+		s.setFlash(w, r, "error", "Unbekannte Rolle.")
+		redirect(w, r, "/admin/users")
+		return
 	}
 	if username == "" {
 		s.setFlash(w, r, "error", "Benutzername ist erforderlich.")
@@ -97,8 +103,13 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		Username: username, Password: password, Role: role,
 		MustChangePassword: r.FormValue("force_change") == "on",
 	})
+	if errors.Is(err, store.ErrUsernameTaken) {
+		s.setFlash(w, r, "error", msgUsernameTaken)
+		redirect(w, r, "/admin/users")
+		return
+	}
 	if err != nil {
-		s.setFlash(w, r, "error", "Anlegen fehlgeschlagen (Benutzername bereits vergeben?).")
+		s.flashFailure(w, r, "Anlegen fehlgeschlagen.", err)
 		redirect(w, r, "/admin/users")
 		return
 	}
@@ -125,7 +136,7 @@ func (s *Server) handleUserPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.ResetPassword(r.Context(), id, password, r.FormValue("force_change") == "on"); err != nil {
-		s.setFlash(w, r, "error", "Änderung fehlgeschlagen.")
+		s.flashFailure(w, r, "Änderung fehlgeschlagen.", err)
 		redirect(w, r, "/admin/users")
 		return
 	}
@@ -221,8 +232,12 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	if err := s.store.UpdateUserAccount(r.Context(), id, username, email); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen (Benutzername bereits vergeben?).")
+	if err := s.store.UpdateUserAccount(r.Context(), id, username, email); errors.Is(err, store.ErrUsernameTaken) {
+		s.setFlash(w, r, "error", msgUsernameTaken)
+		redirect(w, r, "/admin/users")
+		return
+	} else if err != nil {
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 		redirect(w, r, "/admin/users")
 		return
 	}

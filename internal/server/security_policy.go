@@ -78,10 +78,10 @@ func (s *Server) mfaBlocked(r *http.Request, user *models.User) (bool, error) {
 	return applies && !time.Now().Before(deadline), nil
 }
 
-// redirectToMFASetup answers a blocked request: a status for offline replays,
+// redirectToMFASetup answers a blocked request: a status for booking clients,
 // otherwise the profile page with an explanation.
 func (s *Server) redirectToMFASetup(w http.ResponseWriter, r *http.Request) {
-	if isOfflineReplay(r) {
+	if isBookingClient(r) {
 		http.Error(w, mfaRequiredReplayMsg, http.StatusConflict)
 		return
 	}
@@ -136,12 +136,7 @@ func (s *Server) handleSecurityPolicySave(w http.ResponseWriter, r *http.Request
 		redirect(w, r, "/admin/users#anmelderichtlinie")
 		return
 	}
-	before, err := s.securityPolicy(r.Context())
-	if err != nil {
-		s.serverError(w, "security policy", err)
-		return
-	}
-	p, err := s.store.UpdateSecurityPolicy(r.Context(), r.FormValue("require_admin") == "1", r.FormValue("require_editor") == "1", grace)
+	before, p, err := s.store.UpdateSecurityPolicy(r.Context(), r.FormValue("require_admin") == "1", r.FormValue("require_editor") == "1", grace)
 	if err != nil {
 		s.serverError(w, "security policy save", err)
 		return

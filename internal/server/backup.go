@@ -390,7 +390,7 @@ func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateBackupSettings(r.Context(), bs); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	} else {
 		s.audit(r, "backup_settings", "backup", 0,
 			fmt.Sprintf("Volume %q/behalte %d · S3 %q/behalte %d",
@@ -536,10 +536,12 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Backups sind nicht konfiguriert.")
 		return
 	}
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	cleanup, err := parseUpload(r)
+	if err != nil {
 		reply(false, "Upload fehlgeschlagen (Datei zu groß?).")
 		return
 	}
+	defer cleanup()
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		reply(false, "Bitte den Backup-Schlüssel eingeben.")
@@ -598,14 +600,13 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	// Reading a large upload, decrypting it and running pg_restore all happen
-	// inside this one response, well past the global 30s WriteTimeout.
-	extendWriteDeadline(w, 20*time.Minute)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	cleanup, err := parseUpload(r)
+	if err != nil {
 		s.setFlash(w, r, "error", "Upload fehlgeschlagen (Datei zu groß?).")
 		redirect(w, r, "/admin/backup")
 		return
 	}
+	defer cleanup()
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		s.setFlash(w, r, "error", "Bitte den Backup-Schlüssel eingeben.")
@@ -701,7 +702,7 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	// already passed the gate. Reopen traffic only after verified reconciliation.
 	finish, err := s.beginRestore(rctx)
 	if err != nil {
-		s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: andere App-Instanzen stoppen und erneut versuchen.")
+		s.flashFailure(w, r, "Wiederherstellung nicht möglich: andere App-Instanzen stoppen und erneut versuchen.", err)
 		redirect(w, r, "/admin/backup")
 		return
 	}

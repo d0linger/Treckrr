@@ -157,27 +157,22 @@ func errOf(rows []importRow) string {
 	return rows[0].Err
 }
 
-// TestImportCommit_PayloadTooLarge asserts that posting a CSV payload larger
-// than maxImportPayloadLen (4MB) to handleImportCommit is rejected with a 303 redirect.
+// TestImportCommit_PayloadTooLarge checks that the commit, which only needs a
+// token, refuses a body over maxRequestBody instead of reading it.
 func TestImportCommit_PayloadTooLarge(t *testing.T) {
 	s := testServer()
-
-	form := url.Values{}
-	form.Set("year_id", "1")
-	form.Set("csv", strings.Repeat("a", maxImportPayloadLen+1))
-
-	req := httptest.NewRequest(http.MethodPost, "/entries/import/commit", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	rr := httptest.NewRecorder()
-	s.handleImportCommit(rr, req)
-
-	if rr.Code != http.StatusSeeOther {
-		t.Fatalf("expected 303 redirect, got %d", rr.Code)
-	}
-	loc := rr.Header().Get("Location")
-	if !strings.Contains(loc, "/entries/import?year=1") {
-		t.Errorf("expected redirect to /entries/import?year=1, got %q", loc)
+	for size, want := range map[int]int{
+		100:                http.StatusSeeOther, // no token: back to the upload page
+		maxRequestBody + 1: http.StatusBadRequest,
+	} {
+		form := url.Values{"year_id": {"1"}, "csv": {strings.Repeat("a", size)}}
+		req := httptest.NewRequest(http.MethodPost, "/entries/import/commit", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rr := httptest.NewRecorder()
+		s.limitBody(http.HandlerFunc(s.handleImportCommit)).ServeHTTP(rr, req)
+		if rr.Code != want {
+			t.Errorf("body with %d bytes: got %d, want %d", size, rr.Code, want)
+		}
 	}
 }
 

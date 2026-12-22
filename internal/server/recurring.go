@@ -228,7 +228,7 @@ func (s *Server) handleRecurringUpdate(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	case err != nil:
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	default:
 		detail := kind + " · nächster Lauf " + next.Format("02.01.2006")
 		if endsOn != nil {

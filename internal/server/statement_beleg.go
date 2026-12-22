@@ -130,6 +130,10 @@ func newStatementBeleg(v belegView, year *models.BillingYear) statementBeleg {
 		out.Days = append(out.Days, d)
 	}
 	for _, l := range v.Ledger {
+		if l.Booking != nil { // its note is typed for the operator, like that of a payment
+			b := *l.Booking
+			b.Note, l.Booking = "", &b
+		}
 		text := l.DisplayDescription()
 		if l.Amount.IsNegative() && l.Booking == nil {
 			text = "Ich schulde · " + text

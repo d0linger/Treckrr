@@ -214,6 +214,8 @@ func TestOfflineReplayAuthBranches(t *testing.T) {
 		replay bool
 		want   int
 	}{
+		{"logged out replay", s.auth, nil, true, http.StatusUnauthorized},
+		{"logged out navigation", s.auth, nil, false, http.StatusSeeOther},
 		{"viewer replay", s.auth, viewer, true, http.StatusForbidden},
 		{"viewer navigation", s.auth, viewer, false, http.StatusSeeOther},
 		{"must change replay", s.auth, mustChange, true, http.StatusConflict},
@@ -222,21 +224,26 @@ func TestOfflineReplayAuthBranches(t *testing.T) {
 		{"admin must change navigation", s.admin, adminMustChange, false, http.StatusSeeOther},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/entries", strings.NewReader(""))
-			r = r.WithContext(context.WithValue(r.Context(), userCacheKey, &userCache{user: tc.user, done: true}))
-			if tc.replay {
-				r.Header.Set("X-Offline-Replay", "1")
+			// A first attempt from the booking form counts like a replay.
+			headers := [][2]string{{"X-Offline-Replay", "1"}, {"X-Booking-Response", "json"}}
+			if !tc.replay {
+				headers = [][2]string{{"Accept", "text/html"}}
 			}
-			rr := httptest.NewRecorder()
-			tc.wrap(reached).ServeHTTP(rr, r)
-			if rr.Code != tc.want {
-				t.Fatalf("status = %d, want %d", rr.Code, tc.want)
-			}
-			if tc.replay && rr.Header().Get("Location") != "" {
-				t.Fatalf("replay got a redirect to %q", rr.Header().Get("Location"))
-			}
-			if tc.replay && len(rr.Header().Values("Set-Cookie")) != 0 {
-				t.Fatalf("replay set cookies (e.g. a spurious flash): %v", rr.Header().Values("Set-Cookie"))
+			for _, header := range headers {
+				r := httptest.NewRequest(http.MethodPost, "/entries", strings.NewReader(""))
+				r = r.WithContext(context.WithValue(r.Context(), userCacheKey, &userCache{user: tc.user, done: true}))
+				r.Header.Set(header[0], header[1])
+				rr := httptest.NewRecorder()
+				tc.wrap(reached).ServeHTTP(rr, r)
+				if rr.Code != tc.want {
+					t.Fatalf("%s: status = %d, want %d", header[0], rr.Code, tc.want)
+				}
+				if tc.replay && rr.Header().Get("Location") != "" {
+					t.Fatalf("%s got a redirect to %q", header[0], rr.Header().Get("Location"))
+				}
+				if tc.replay && len(rr.Header().Values("Set-Cookie")) != 0 {
+					t.Fatalf("%s set cookies (e.g. a spurious flash): %v", header[0], rr.Header().Values("Set-Cookie"))
+				}
 			}
 		})
 	}

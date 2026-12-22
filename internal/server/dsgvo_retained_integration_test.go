@@ -96,7 +96,7 @@ func TestDsgvoRetainedRecordsIntegration(t *testing.T) {
 	if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO beleg_shares
 		(token_hash,neighbor_id,billing_year_id,expires_at,created_by)
 		VALUES ($1,$2,$3,$4,$5)`, "share-secret-hash-marker", e.neighborID, e.yearID64,
-		time.Now().Add(time.Hour), "test"); err != nil {
+		time.Now().Add(time.Hour), "staff-login-marker"); err != nil {
 		t.Fatal(err)
 	}
 	// The fixture's suffix cleanup also owns this neighbor, which deliberately
@@ -129,7 +129,7 @@ func TestDsgvoRetainedRecordsIntegration(t *testing.T) {
 	}
 	for _, marker := range []string{
 		"retained-payment-marker", "ledger-void-marker", "recurrence-only-marker",
-		"mail-body-marker", "subject.pdf", `"status": "failed"`, `"deleted_at":`,
+		"mail-body-marker", "subject.pdf", `"status": "failed"`, `"deleted_at":`, `"created_by": "Betreiber"`,
 	} {
 		if !strings.Contains(body, marker) {
 			t.Errorf("export missing %q", marker)
@@ -137,7 +137,7 @@ func TestDsgvoRetainedRecordsIntegration(t *testing.T) {
 	}
 	for _, excluded := range []string{
 		"unrelated-mail-marker", "other@example.invalid", "smtp-secret-marker",
-		"attachment-content-marker", "share-secret-hash-marker", "unrelated-template-marker",
+		"attachment-content-marker", "share-secret-hash-marker", "unrelated-template-marker", "staff-login-marker",
 	} {
 		if strings.Contains(body, excluded) {
 			t.Errorf("export leaked excluded value %q", excluded)

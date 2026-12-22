@@ -184,7 +184,7 @@ func TestLoginWithRevokedSessionCookieIntegration(t *testing.T) {
 	const password = "Stale-password-123"
 	uid := e.user("stale-cookie-user", password)
 	stale, _ := e.session(uid)
-	if err := e.st.DeleteUserSessionsExcept(t.Context(), uid, ""); err != nil {
+	if _, err := e.st.DeleteUserSessionsExcept(t.Context(), uid, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -463,6 +463,94 @@ func TestTwoFactorSetupSeedAndEnrollmentCodeIntegration(t *testing.T) {
 	resp, _ = e.postForm("/login/2fa", url.Values{"totp": {code}, csrfFieldName: tokens}, nil, pending, loginSeed)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" || cookieNamed(resp, sessionCookie) != nil {
 		t.Fatalf("replayed enrollment code logged in: %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+// TestUnreadableSecondFactorIntegration: a seed that cannot be decrypted is a
+// server error, not a wrong code, and leaves no failed login in the audit log.
+func TestUnreadableSecondFactorIntegration(t *testing.T) {
+	e := newHardeningEnv(t)
+	const entered = "Unreadable-password-123"
+	uid := e.user("unreadable-seed", entered)
+	_, recovery := e.enableTOTP(uid)
+	resp, body := e.do(http.MethodGet, "/login", "", "", nil)
+	seed := cookieNamed(resp, loginCSRFCookie)
+	if _, err := e.pool.ExecContext(t.Context(), `UPDATE users SET totp_secret='v2:not-a-seed' WHERE id=$1`, uid); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ = e.postForm("/login", url.Values{
+		"username": {"unreadable-seed"}, "password": {entered}, csrfFieldName: formTokens(body),
+	}, nil, seed)
+	pending := cookieNamed(resp, pending2FACookie)
+	_, body = e.do(http.MethodGet, "/login", "", "", nil, pending, seed)
+	resp, _ = e.postForm("/login/2fa", url.Values{"totp": {"123456"}, csrfFieldName: formTokens(body)}, nil, pending, seed)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("login = %d, want 500", resp.StatusCode)
+	}
+	sess, hdr := e.session(uid)
+	for _, path := range []string{"/account/2fa/disable", "/account/2fa/recovery"} {
+		if resp, _ = e.postForm(path, url.Values{"password": {entered}, "code": {recovery}}, hdr, sess); resp.StatusCode != http.StatusInternalServerError {
+			t.Errorf("%s = %d, want 500", path, resp.StatusCode)
+		}
+	}
+	var denied int
+	if err := e.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM audit_log
+		WHERE action IN ('login_2fa_failed','2fa_disable_denied','recovery_regenerate_denied')`).Scan(&denied); err != nil || denied != 0 {
+		t.Errorf("wrong codes in the audit log = %d, %v", denied, err)
+	}
+}
+
+// TestTwoFactorDisableWithoutTOTPIntegration: with nothing to disable, no change
+// is reported to the user.
+func TestTwoFactorDisableWithoutTOTPIntegration(t *testing.T) {
+	e := newHardeningEnv(t)
+	const password = "Nothing-to-disable-123"
+	uid := e.user("no-totp", password)
+	sess, hdr := e.session(uid)
+	resp, _ := e.postForm("/account/2fa/disable", url.Values{"password": {password}}, hdr, sess)
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/account/2fa" {
+		t.Fatalf("disable = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	var notices int
+	if err := e.pool.QueryRowContext(t.Context(), `SELECT count(*) FROM notifications WHERE user_id=$1`, uid).Scan(&notices); err != nil || notices != 0 {
+		t.Errorf("notifications = %d, %v, want none", notices, err)
+	}
+}
+
+// TestSessionRevokeAuditIntegration: the trail says which session was ended, and
+// ending nothing leaves no entry.
+func TestSessionRevokeAuditIntegration(t *testing.T) {
+	e := newHardeningEnv(t)
+	uid := e.user("revoker", "Revoke-password-123")
+	sess, hdr := e.session(uid)
+	details := func(action string) (out []string) {
+		rows, err := e.pool.QueryContext(t.Context(), `SELECT detail FROM audit_log WHERE action=$1 ORDER BY id`, action)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var detail string
+			if err := rows.Scan(&detail); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, detail)
+		}
+		return out
+	}
+	other, _ := e.session(uid)
+	for range 2 {
+		e.postForm("/account/sessions/revoke", url.Values{"token": {store.HashToken(other.Value)}}, hdr, sess)
+	}
+	if got := details("session_revoke"); len(got) != 1 || !strings.Contains(got[0], "IP 127.0.0.1") {
+		t.Errorf("session_revoke = %q", got)
+	}
+	e.session(uid)
+	for range 2 {
+		e.postForm("/account/sessions/revoke-others", url.Values{}, hdr, sess)
+	}
+	if got := details("session_revoke_others"); len(got) != 1 || got[0] != "1 Sitzungen beendet" {
+		t.Errorf("session_revoke_others = %q", got)
 	}
 }
 

@@ -50,8 +50,15 @@ func TestDunningFlowIntegration(t *testing.T) {
 	if strings.Contains(page, "IT-Nachbar") {
 		t.Fatal("later neighbor term rewrote frozen invoice terms")
 	}
-	// Historical NULL terms retain the established neighbor/company fallback.
+	// Historical NULL terms retain the established neighbor/company fallback. An
+	// invoice due today is overdue tomorrow.
 	if _, err := e.pool.ExecContext(e.ctx, `UPDATE invoices SET payment_term_days=NULL WHERE billing_year_id=$1`, yid); err != nil {
+		t.Fatal(err)
+	}
+	if page = e.get(fmt.Sprintf("/mahnwesen?year=%d", yid)); strings.Contains(page, "IT-Nachbar") {
+		t.Fatal("neighbor dunned on the due date itself")
+	}
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE invoices SET issued_on=issued_on-1 WHERE billing_year_id=$1`, yid); err != nil {
 		t.Fatal(err)
 	}
 	page = e.get(fmt.Sprintf("/mahnwesen?year=%d", yid))
@@ -108,13 +115,16 @@ func TestDunningBatchEmailFallsBackToOutboxIntegration(t *testing.T) {
 		"gespann_id": {itoa64(e.gespannID)}, "entry_date": {"2026-04-06"},
 		"hours": {"1"}, "unit": {"h"},
 	})
-	// Overdue immediately, and give the neighbor an address so the batch tries.
+	// Overdue from the day after the issue, and give the neighbor an address so the batch tries.
 	e.post(fmt.Sprintf("/neighbors/%d/update", nid), url.Values{
 		"name": {"IT-Nachbar " + e.uname}, "note": {""},
 		"address": {"Feldweg 1, 4710 Testdorf"}, "tax_id": {""},
 		"email": {"batch-" + e.uname + "@example.invalid"}, "payment_term_days": {"0"},
 	})
 	e.postIssue(nid, url.Values{"year_id": {itoa64(yid)}})
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE invoices SET issued_on=issued_on-1 WHERE billing_year_id=$1`, yid); err != nil {
+		t.Fatal(err)
+	}
 
 	e.post("/mahnwesen/batch-email", url.Values{"year": {itoa64(yid)}, "stufe": {"1"}})
 

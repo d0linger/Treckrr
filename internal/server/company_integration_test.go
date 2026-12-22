@@ -193,6 +193,20 @@ func TestCompanyDecimalLimitsIntegration(t *testing.T) {
 	}
 }
 
+// TestCompanyIBANIntegration: the grouping is printed as typed, anything else
+// about the spelling is normalized.
+func TestCompanyIBANIntegration(t *testing.T) {
+	e := newItEnv(t)
+	for typed, want := range map[string]string{
+		" at61 1904  3002\t3457 3201 ": "AT61 1904 3002 3457 3201", "AT611904300234573201": "AT611904300234573201", "": "",
+	} {
+		e.post("/admin/company", url.Values{"name": {"Hof"}, "tax_mode": {"pauschal"}, "iban": {typed}})
+		if got, err := e.st.GetCompany(e.ctx); err != nil || got.IBAN != want {
+			t.Errorf("IBAN %q stored as %q, %v, want %q", typed, got.IBAN, err, want)
+		}
+	}
+}
+
 func TestCompanyRejectsInvalidSkontoIntegration(t *testing.T) {
 	e := newItEnv(t)
 	c, err := e.st.GetCompany(e.ctx)

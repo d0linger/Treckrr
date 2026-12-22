@@ -116,8 +116,11 @@ func (s *Store) CreateUser(ctx context.Context, username, password, role string)
 	return id, err
 }
 
-// UpdateUserAccount updates a user's username and e-mail. Returns an error if
-// the username is already taken (the users.username UNIQUE constraint).
+// ErrUsernameTaken reports that another account, active or retired, has the name.
+var ErrUsernameTaken = errors.New("username already taken")
+
+// UpdateUserAccount updates a user's username and e-mail, or returns
+// ErrUsernameTaken.
 func (s *Store) UpdateUserAccount(ctx context.Context, userID int64, username, email string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -138,6 +141,9 @@ func (s *Store) UpdateUserAccount(ctx context.Context, userID int64, username, e
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET username=$1, email=$2 WHERE id=$3 AND NOT disabled`, username, email, userID)
+	if isUniqueViolation(err) {
+		return ErrUsernameTaken
+	}
 	if err := activeUserUpdateResult(res, err); err != nil {
 		return err
 	}
@@ -281,6 +287,7 @@ func (s *Store) DeleteUserSafe(ctx context.Context, userID int64) error {
 		`DELETE FROM sessions WHERE user_id=$1`,
 		`DELETE FROM totp_recovery_codes WHERE user_id=$1`,
 		`DELETE FROM webauthn_credentials WHERE user_id=$1`,
+		`DELETE FROM calendar_feeds WHERE user_id=$1`,
 	} {
 		if _, err := tx.ExecContext(ctx, query, userID); err != nil {
 			return err
@@ -644,15 +651,18 @@ func (s *Store) ListSessionsForUser(ctx context.Context, userID int64) ([]models
 // DeleteUserSessionsExcept ends all of a user's sessions except the one holding
 // the given raw token. An empty keep deletes every session (used by admin
 // reset / role change). keep is a raw cookie token, so it is hashed to match
-// the stored value.
-func (s *Store) DeleteUserSessionsExcept(ctx context.Context, userID int64, keep string) error {
+// the stored value. Returns how many sessions ended.
+func (s *Store) DeleteUserSessionsExcept(ctx context.Context, userID int64, keep string) (int64, error) {
 	keepHash := keep
 	if keep != "" {
 		keepHash = HashToken(keep)
 	}
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM sessions WHERE user_id=$1 AND token <> $2`, userID, keepHash)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // DeleteSessionForUser removes one session belonging to the given user. The
@@ -660,21 +670,17 @@ func (s *Store) DeleteUserSessionsExcept(ctx context.Context, userID int64, keep
 // posted back from the profile page), so it is matched as-is — never a raw
 // token. Scoped by userID, so a user can only revoke their own sessions.
 //
-// Reports whether a row was actually deleted: a stale profile tab can post the
-// hash of a session that already expired or was revoked elsewhere, and a DELETE
-// matching nothing is not an error. Callers must not report success (or write an
-// audit record) on a no-op.
-func (s *Store) DeleteSessionForUser(ctx context.Context, userID int64, tokenHash string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM sessions WHERE user_id=$1 AND token=$2`, userID, tokenHash)
-	if err != nil {
-		return false, err
+// Returns the ended session, or ErrNotFound: a stale profile tab can post the
+// hash of a session that already expired or was revoked elsewhere. Callers must
+// not report success (or write an audit record) for that.
+func (s *Store) DeleteSessionForUser(ctx context.Context, userID int64, tokenHash string) (models.Session, error) {
+	ended := models.Session{UserID: userID}
+	err := s.db.QueryRowContext(ctx, `DELETE FROM sessions WHERE user_id=$1 AND token=$2
+		RETURNING user_agent, ip, created_at`, userID, tokenHash).Scan(&ended.UserAgent, &ended.IP, &ended.Created)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
+	return ended, err
 }
 
 // LogoutSession removes the session identified by the raw cookie token and

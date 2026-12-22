@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -723,7 +724,10 @@ func (s *Server) handleBookingPhotoDelete(w http.ResponseWriter, r *http.Request
 	if ledger {
 		deletePhoto = s.store.DeleteLedgerPhoto
 	}
-	if err := deletePhoto(r.Context(), entryID, photoID); err != nil {
+	if err := deletePhoto(r.Context(), entryID, photoID); errors.Is(err, store.ErrNotFound) {
+		s.setFlash(w, r, "info", "Dieses Foto ist nicht mehr vorhanden.")
+	} else if err != nil {
+		slog.Error("photo delete failed", "source", photoAuditSource(ledger), "booking", entryID, "err", sanitizeLog(err.Error()))
 		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
 	} else {
 		s.audit(r, "photo_delete", photoAuditSource(ledger), entryID, s.neighborName(r, entry.NeighborID)+" · Foto entfernt")

@@ -1,12 +1,28 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/models"
 )
+
+// TestStatementBookingNotes: a booking from the neighbor is described without
+// the operator's note, which stays in the authenticated account.
+func TestStatementBookingNotes(t *testing.T) {
+	booking := &models.LedgerBooking{Kind: "fixed", TaskLabel: "Pressen", Unit: "Ballen",
+		Quantity: decimal.NewFromInt(3), UnitPrice: decimal.NewFromInt(2), Note: "privat vermerkt"}
+	entry := models.LedgerEntry{Booking: booking, Description: booking.Summary()}
+	got := newStatementBeleg(belegView{Ledger: []models.LedgerEntry{entry}}, nil).Ledger
+	if len(got) != 1 || got[0].Text != "Pressen · 3 Ballen × 2 €" {
+		t.Errorf("postings = %+v, want the work without its note", got)
+	}
+	if !strings.Contains(entry.DisplayDescription(), "privat vermerkt") {
+		t.Error("the operator's own view lost the note")
+	}
+}
 
 // TestStatementPaymentNotes: a shared statement keeps the notes the application
 // wrote and drops those the operator typed.

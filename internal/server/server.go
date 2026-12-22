@@ -267,11 +267,6 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 			}
 			defer release()
 			r = r.WithContext(ctx)
-			defer func() {
-				if r.MultipartForm != nil {
-					_ = r.MultipartForm.RemoveAll()
-				}
-			}()
 		}
 		if r.Body != nil && r.Body != http.NoBody {
 			limit := int64(maxRequestBody)
@@ -286,6 +281,10 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 					return
 				}
 				limit = maxBackupUpload()
+				// The global 30 s timeouts are too short to receive, decrypt and
+				// check a dump, and csrf reads the body before the handler runs.
+				extendReadDeadline(w, 10*time.Minute)
+				extendWriteDeadline(w, 20*time.Minute)
 			} else if isPhotoUploadPath(r.URL.Path) {
 				// A phone photo exceeds 1 MiB; allow more, but only for an
 				// authenticated user (no pre-auth large-body parse).
@@ -353,10 +352,10 @@ func (s *Server) auth(h http.HandlerFunc) http.Handler {
 		user := s.currentUser(r)
 		if user == nil {
 			s.expireStaleSession(w, r)
-			// An offline replay is a background fetch, not a navigation: answer 401
-			// so the client keeps the booking queued and retries after the next
-			// login, instead of following a redirect it would read as success.
-			if isOfflineReplay(r) {
+			// A booking client is a background fetch, not a navigation: answer 401
+			// so that it keeps the booking queued and retries after the next login,
+			// instead of following a redirect it would read as success.
+			if isBookingClient(r) {
 				http.Error(w, "Anmeldung erforderlich", http.StatusUnauthorized)
 				return
 			}
@@ -366,7 +365,7 @@ func (s *Server) auth(h http.HandlerFunc) http.Handler {
 		s.refreshSessionCookie(w, r)
 		// Force a password change before anything else (except the change page).
 		if user.MustChangePassword && r.URL.Path != "/account/password" {
-			if isOfflineReplay(r) {
+			if isBookingClient(r) {
 				http.Error(w, mustChangePasswordReplayMsg, http.StatusConflict)
 				return
 			}
@@ -388,7 +387,7 @@ func (s *Server) auth(h http.HandlerFunc) http.Handler {
 		if r.Method == http.MethodPost && !user.CanWrite() && !isSelfServicePath(r.URL.Path) {
 			// A replay would read the redirect as neither success nor rejection and
 			// re-send the item on every page load; a 403 lets it surface instead.
-			if isOfflineReplay(r) {
+			if isBookingClient(r) {
 				http.Error(w, readOnlyReplayMsg, http.StatusForbidden)
 				return
 			}
@@ -409,11 +408,11 @@ const (
 	mustChangePasswordReplayMsg = "Passwortänderung erforderlich: Bitte zuerst das Passwort ändern, danach werden gespeicherte Buchungen erneut gesendet." // #nosec G101 -- user-facing message, not a credential
 )
 
-// isOfflineReplay reports whether the request is a background replay of a
-// queued offline submission (offline.js), which must get a status code it can
-// act on rather than a redirect.
-func isOfflineReplay(r *http.Request) bool {
-	return r.Header.Get("X-Offline-Replay") == "1"
+// isBookingClient reports whether offline.js sent the request: as a replay from
+// the queue or as a first attempt from the booking form. Such a client cannot
+// use a page, and a redirect also stands for a saved or rejected booking.
+func isBookingClient(r *http.Request) bool {
+	return r.Header.Get("X-Offline-Replay") == "1" || r.Header.Get("X-Booking-Response") == "json"
 }
 
 // isSelfServicePath allows viewers to POST to their own account management.
@@ -448,7 +447,7 @@ func (s *Server) admin(h http.HandlerFunc) http.Handler {
 		user := s.currentUser(r)
 		if user == nil {
 			s.expireStaleSession(w, r)
-			if isOfflineReplay(r) {
+			if isBookingClient(r) {
 				http.Error(w, "Anmeldung erforderlich", http.StatusUnauthorized)
 				return
 			}
@@ -462,7 +461,7 @@ func (s *Server) admin(h http.HandlerFunc) http.Handler {
 		// Force a pending password change before any admin action (mirrors auth()).
 		// No /admin route is the change-password page, so redirect unconditionally.
 		if user.MustChangePassword {
-			if isOfflineReplay(r) {
+			if isBookingClient(r) {
 				http.Error(w, mustChangePasswordReplayMsg, http.StatusConflict)
 				return
 			}
@@ -850,6 +849,25 @@ func extendWriteDeadline(w http.ResponseWriter, d time.Duration) {
 		slog.Warn("could not extend the write deadline; the global WriteTimeout applies",
 			"err", sanitizeLog(err.Error()))
 	}
+}
+
+// extendReadDeadline gives an upload more time than the global ReadTimeout.
+func extendReadDeadline(w http.ResponseWriter, d time.Duration) {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {
+		slog.Warn("could not extend the read deadline; the global ReadTimeout applies",
+			"err", sanitizeLog(err.Error()))
+	}
+}
+
+// parseUpload parses a multipart form. The caller runs cleanup when it is done:
+// parts beyond 32 MiB lie in /tmp, and net/http removes them only if the form was
+// parsed on its own request, not on the copy a middleware passed on.
+func parseUpload(r *http.Request) (cleanup func(), err error) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		return func() {}, err
+	}
+	form := r.MultipartForm
+	return func() { _ = form.RemoveAll() }, nil
 }
 
 // sanitizeLog replaces control characters in request-derived values with a

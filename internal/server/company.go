@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	netmail "net/mail"
@@ -70,7 +71,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		TaxID:          trimmed(r, "tax_id"),
 		TaxNote:        trimmed(r, "tax_note"),
 		TaxMode:        r.FormValue("tax_mode"),
-		IBAN:           trimmed(r, "iban"),
+		IBAN:           strings.ToUpper(strings.Join(strings.Fields(r.FormValue("iban")), " ")),
 		EInvoiceStreet: trimmed(r, "einvoice_street"), EInvoiceZIP: trimmed(r, "einvoice_zip"),
 		EInvoiceTown:        trimmed(r, "einvoice_town"),
 		EInvoiceCountryCode: strings.ToUpper(trimmed(r, "einvoice_country_code")),
@@ -80,6 +81,12 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 	}
 	if !countryCodeShape.MatchString(c.EInvoiceCountryCode) {
 		s.setFlash(w, r, "error", "E-Rechnungs-Ländercode muss aus zwei Buchstaben bestehen (z. B. AT).")
+		redirect(w, r, "/admin/company")
+		return
+	}
+	// The grouping in fours stays as typed: it is printed that way.
+	if c.IBAN != "" && !ibanShape.MatchString(strings.ReplaceAll(c.IBAN, " ", "")) {
+		s.setFlash(w, r, "error", "Ungültige IBAN.")
 		redirect(w, r, "/admin/company")
 		return
 	}
@@ -108,6 +115,11 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		}
 		*field.target = value
 	}
+	if c.VATRate.GreaterThan(decimal.NewFromInt(100)) {
+		s.setFlash(w, r, "error", "Der USt-Satz darf höchstens 100 % betragen.")
+		redirect(w, r, "/admin/company")
+		return
+	}
 	// Nummernkreis (Nr. 49): Präfix strikt alphanumerisch — ein Trennzeichen im
 	// Präfix würde die Sequenz-Erkennung (split_part) brechen, deshalb harte
 	// Ablehnung statt stillem Verwerfen.
@@ -118,9 +130,28 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.InvoicePrefix = prefix
-	c.InvoiceStart = 1
-	if v, err := strconv.Atoi(strings.TrimSpace(r.FormValue("invoice_start"))); err == nil && v >= 1 && v <= 999999 {
-		c.InvoiceStart = v
+	for _, field := range []struct {
+		target          *int
+		name, label     string
+		empty, min, max int
+	}{
+		{&c.InvoiceStart, "invoice_start", "Start-Rechnungsnummer", 1, 1, 999999},
+		{&c.PaymentTermDays, "payment_term_days", "Zahlungsziel", 14, 0, 365},
+		{&c.DunningGraceDays, "dunning_grace_days", "Nachfrist auf Mahnungen", 14, 0, 365},
+		{&c.SkontoDays, "skonto_days", "Skonto-Frist", 0, 0, 90},
+	} {
+		*field.target = field.empty
+		value := trimmed(r, field.name)
+		if value == "" {
+			continue
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < field.min || n > field.max {
+			s.setFlash(w, r, "error", fmt.Sprintf("%s muss eine ganze Zahl zwischen %d und %d sein.", field.label, field.min, field.max))
+			redirect(w, r, "/admin/company")
+			return
+		}
+		*field.target = n
 	}
 	// E-Mail-Vorlage und Kopie-Empfänger (Nr. 99). Eine ungültige CC-Adresse
 	// wird abgewiesen statt still verworfen — sonst glaubt der Betrieb, der
@@ -149,18 +180,6 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		}
 		c.SkontoPct = pct
 	}
-	if v, err := strconv.Atoi(strings.TrimSpace(r.FormValue("skonto_days"))); err == nil && v >= 0 && v <= 90 {
-		c.SkontoDays = v
-	}
-	c.DunningGraceDays = 14
-	if v, err := strconv.Atoi(strings.TrimSpace(r.FormValue("dunning_grace_days"))); err == nil && v >= 0 && v <= 365 {
-		c.DunningGraceDays = v
-	}
-	// Zahlungsziel: clamp to a sane 0–365 days; blank/invalid falls back to 14.
-	c.PaymentTermDays = 14
-	if v, err := strconv.Atoi(strings.TrimSpace(r.FormValue("payment_term_days"))); err == nil && v >= 0 && v <= 365 {
-		c.PaymentTermDays = v
-	}
 	if s.tooLong(w, r, "Name", c.Name, maxNameLen) ||
 		s.tooLong(w, r, "Adresse", c.Address, maxNoteLen) ||
 		s.tooLong(w, r, "UID/Steuernummer", c.TaxID, maxNameLen) ||
@@ -187,21 +206,30 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 			// Business fields are logged in clear (as neighbor UID already is). The
 			// IBAN is handled separately (masked, and robust to same-tail swaps) by
 			// ibanChangeMarker, so it is not passed to diffFields.
-			// USt-Satz: compare by decimal value, not String() — a stored 13.00 and a
-			// submitted 13 are numerically equal but differ textually, which would log
-			// a phantom change. Only surface the pair when the values truly differ.
-			vatOld, vatNew := "", ""
-			if !before.VATRate.Equal(c.VATRate) {
-				vatOld, vatNew = before.VATRate.String(), c.VATRate.String()
-			}
 			d := diffFields(
 				fieldChange{"Name", before.Name, c.Name},
 				fieldChange{"Adresse", before.Address, c.Address},
 				fieldChange{"UID/Steuernr.", before.TaxID, c.TaxID},
 				fieldChange{"Steuerhinweis", before.TaxNote, c.TaxNote},
 				fieldChange{"Steuermodus", before.TaxMode, c.TaxMode},
-				fieldChange{"USt-Satz", vatOld, vatNew},
-				fieldChange{"Zahlungsziel", strconv.Itoa(before.PaymentTermDays), strconv.Itoa(c.PaymentTermDays)},
+				decimalChange("USt-Satz", before.VATRate, c.VATRate),
+				decimalChange("Kleinunternehmergrenze", before.SmallBusinessLimit, c.SmallBusinessLimit),
+				intChange("Zahlungsziel", before.PaymentTermDays, c.PaymentTermDays),
+				decimalChange("Skonto (%)", before.SkontoPct, c.SkontoPct),
+				intChange("Skonto-Tage", before.SkontoDays, c.SkontoDays),
+				decimalChange("Mahnspesen 1. Stufe", before.DunningFee1, c.DunningFee1),
+				decimalChange("Mahnspesen 2. Stufe", before.DunningFee2, c.DunningFee2),
+				intChange("Nachfrist auf Mahnungen (Tage)", before.DunningGraceDays, c.DunningGraceDays),
+				fieldChange{"Rechnungs-Präfix", before.InvoicePrefix, c.InvoicePrefix},
+				intChange("Erste Rechnungsnummer", before.InvoiceStart, c.InvoiceStart),
+				decimalChange("Anfahrt pauschal", before.TravelFlat, c.TravelFlat),
+				decimalChange("Anfahrt je km", before.TravelPerKm, c.TravelPerKm),
+				fieldChange{"E-Mail-Signatur", before.MailSignature, c.MailSignature},
+				fieldChange{"E-Mail-Kopie an", before.MailCC, c.MailCC},
+				fieldChange{"E-Rechnungs-Straße", before.EInvoiceStreet, c.EInvoiceStreet},
+				fieldChange{"E-Rechnungs-PLZ", before.EInvoiceZIP, c.EInvoiceZIP},
+				fieldChange{"E-Rechnungs-Ort", before.EInvoiceTown, c.EInvoiceTown},
+				fieldChange{"E-Rechnungs-Land", before.EInvoiceCountryCode, c.EInvoiceCountryCode},
 			)
 			if iban := ibanChangeMarker(before.IBAN, c.IBAN); iban != "" {
 				if d == "" {

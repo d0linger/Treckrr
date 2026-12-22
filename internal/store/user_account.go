@@ -15,7 +15,8 @@ type NewAccount struct {
 	MustChangePassword       bool
 }
 
-// CreateAccount inserts credentials, forced-change policy and audit atomically.
+// CreateAccount inserts credentials, forced-change policy and audit atomically,
+// or returns ErrUsernameTaken.
 func (s *Store) CreateAccount(ctx context.Context, account NewAccount) (int64, error) {
 	if account.Role != models.RoleAdmin && account.Role != models.RoleEditor && account.Role != models.RoleViewer {
 		return 0, fmt.Errorf("invalid role")
@@ -31,7 +32,9 @@ func (s *Store) CreateAccount(ctx context.Context, account NewAccount) (int64, e
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var id int64
 	if err := tx.QueryRowContext(ctx, `INSERT INTO users (username,password_hash,role,is_admin,must_change_password)
-		VALUES ($1,$2,$3,$4,$5) RETURNING id`, account.Username, hash, account.Role, account.Role == models.RoleAdmin, account.MustChangePassword).Scan(&id); err != nil {
+		VALUES ($1,$2,$3,$4,$5) RETURNING id`, account.Username, hash, account.Role, account.Role == models.RoleAdmin, account.MustChangePassword).Scan(&id); isUniqueViolation(err) {
+		return 0, ErrUsernameTaken
+	} else if err != nil {
 		return 0, err
 	}
 	if err := addAuditTx(ctx, tx, "create", "user", strconv.FormatInt(id, 10), account.Username+" ("+account.Role+")"); err != nil {

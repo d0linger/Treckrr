@@ -84,20 +84,33 @@ func (p SecurityPolicy) Deadline(u models.User) (time.Time, bool) {
 	return start.Add(time.Duration(p.GraceDays) * 24 * time.Hour), true
 }
 
+const securityPolicyQuery = `SELECT require_mfa_admin, require_mfa_editor, grace_days, enforced_since, updated_at
+	FROM security_policy WHERE id = 1`
+
+func scanSecurityPolicy(row *sql.Row) (p SecurityPolicy, err error) {
+	err = row.Scan(&p.RequireAdmin, &p.RequireEditor, &p.GraceDays, &p.EnforcedSince, &p.UpdatedAt)
+	return p, err
+}
+
 // GetSecurityPolicy reads the single policy row.
 func (s *Store) GetSecurityPolicy(ctx context.Context) (SecurityPolicy, error) {
-	var p SecurityPolicy
-	err := s.db.QueryRowContext(ctx, `SELECT require_mfa_admin, require_mfa_editor, grace_days, enforced_since, updated_at
-		FROM security_policy WHERE id = 1`).Scan(&p.RequireAdmin, &p.RequireEditor, &p.GraceDays, &p.EnforcedSince, &p.UpdatedAt)
-	return p, err
+	return scanSecurityPolicy(s.db.QueryRowContext(ctx, securityPolicyQuery))
 }
 
 // UpdateSecurityPolicy stores the policy. A role that becomes newly required
 // restarts the grace period for everyone; removing roles keeps it, and an
-// empty requirement clears it.
-func (s *Store) UpdateSecurityPolicy(ctx context.Context, requireAdmin, requireEditor bool, graceDays int) (SecurityPolicy, error) {
-	var p SecurityPolicy
-	err := s.db.QueryRowContext(ctx, `
+// empty requirement clears it. The replaced policy is returned for the audit
+// trail; the app's copy may be older.
+func (s *Store) UpdateSecurityPolicy(ctx context.Context, requireAdmin, requireEditor bool, graceDays int) (before, after SecurityPolicy, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return before, after, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if before, err = scanSecurityPolicy(tx.QueryRowContext(ctx, securityPolicyQuery+` FOR UPDATE`)); err != nil {
+		return before, after, err
+	}
+	after, err = scanSecurityPolicy(tx.QueryRowContext(ctx, `
 		UPDATE security_policy SET
 		       enforced_since = CASE
 		           WHEN NOT ($1 OR $2) THEN NULL
@@ -106,6 +119,9 @@ func (s *Store) UpdateSecurityPolicy(ctx context.Context, requireAdmin, requireE
 		       require_mfa_admin = $1, require_mfa_editor = $2, grace_days = $3, updated_at = now()
 		 WHERE id = 1
 		RETURNING require_mfa_admin, require_mfa_editor, grace_days, enforced_since, updated_at`,
-		requireAdmin, requireEditor, graceDays).Scan(&p.RequireAdmin, &p.RequireEditor, &p.GraceDays, &p.EnforcedSince, &p.UpdatedAt)
-	return p, err
+		requireAdmin, requireEditor, graceDays))
+	if err != nil {
+		return before, after, err
+	}
+	return before, after, tx.Commit()
 }

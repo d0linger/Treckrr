@@ -143,9 +143,12 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			        OR (price_term_label <> '' AND price_term_label <> 'Preisvereinbarung') OR field_label <> '' OR field_id IS NOT NULL)`,
 			`DELETE FROM neighbor_fields WHERE neighbor_id = $1`,
 			`DELETE FROM neighbor_price_terms WHERE neighbor_id = $1`,
+			// Helpers on the neighbor's side could tell who the neighbor was, so
+			// their IDs go in both formats. entries.person_id stays: it names the
+			// operator's own helper, whose hours still count.
 			`UPDATE neighbor_ledger SET description = '', void_reason = '',
 			 booking = (booking - ARRAY[
-				'task_label', 'note', 'partner_label', 'partner_person', 'unit',
+				'task_label', 'note', 'partner_label', 'partner_person', 'person_id', 'unit',
 				'equipment_capacity_unit', 'equipment_billing_unit'
 			 ]) || CASE
 				WHEN jsonb_typeof(booking->'people') = 'array' THEN

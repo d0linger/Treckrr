@@ -101,6 +101,11 @@ func (s *Server) loadPortalCatalog(ctx context.Context, year *models.BillingYear
 	}
 rigs:
 	for _, g := range rigs {
+		// Without its load level a tractor costs nothing, and the reverse: the
+		// neighbor would see and be charged the price of the machines alone.
+		if (g.TractorID == nil) != (g.LoadLevelID == nil) {
+			continue
+		}
 		id := g.ID
 		item := portalCatalogItem{Key: "g:" + itoa64(g.ID), Label: g.Name, GespannID: &id}
 		var tractor *models.Tractor
@@ -115,10 +120,12 @@ rigs:
 			parts = append(parts, t.Label())
 		}
 		if g.LoadLevelID != nil {
-			if l, ok := loadByID[*g.LoadLevelID]; ok {
-				load = &l
-				parts = append(parts, l.Name)
+			l, ok := loadByID[*g.LoadLevelID]
+			if !ok {
+				continue
 			}
+			load = &l
+			parts = append(parts, l.Name)
 		}
 		rigMachines := make([]models.Machine, 0, len(g.MachineIDs))
 		for _, mid := range g.MachineIDs {

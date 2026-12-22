@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/d0linger/treckrr/internal/auth"
 	"github.com/d0linger/treckrr/internal/metrics"
+	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
 	"github.com/d0linger/treckrr/internal/totp"
 )
@@ -280,19 +283,69 @@ type enrollment struct {
 // verifySecondFactor checks a TOTP code (consuming its time-step, so it cannot
 // be replayed) or, failing that, consumes a matching recovery code. It is the
 // step-up for actions that could otherwise sidestep an enabled second factor.
-func (s *Server) verifySecondFactor(r *http.Request, userID int64, input string) bool {
+//
+// An error means that the input could not be checked (database, or a seed that
+// ENCRYPTION_SECRET no longer opens). It must not be reported as a wrong code.
+func (s *Server) verifySecondFactor(ctx context.Context, userID int64, input string) (secondFactor, error) {
 	if input == "" || len(input) > maxNameLen {
-		return false
+		return factorNone, nil
 	}
-	secret, err := s.store.GetTotpSecret(r.Context(), userID)
+	secret, err := s.store.GetTotpSecret(ctx, userID)
 	if err != nil {
-		return false
+		return factorNone, err
 	}
 	if step, ok := totp.ValidateStep(secret, input); ok {
-		accepted, err := s.store.AcceptTotpStep(r.Context(), userID, step)
-		return err == nil && accepted
+		accepted, err := s.store.AcceptTotpStep(ctx, userID, step)
+		if err != nil || !accepted {
+			return factorNone, err
+		}
+		return factorTOTP, nil
 	}
-	return auth.LooksLikeRecoveryCode(input) && s.consumeRecovery(r, userID, input)
+	if !auth.LooksLikeRecoveryCode(input) {
+		return factorNone, nil
+	}
+	used, err := s.store.ConsumeRecoveryCode(ctx, userID, auth.HashRecoveryCode(input))
+	if err != nil || !used {
+		return factorNone, err
+	}
+	return factorRecovery, nil
+}
+
+// secondFactor names what verifySecondFactor accepted.
+type secondFactor int
+
+const (
+	factorNone secondFactor = iota
+	factorTOTP
+	factorRecovery
+)
+
+// confirmsAccount checks password and second factor for a sensitive change of
+// the own account. It answers the request itself when either is refused.
+func (s *Server) confirmsAccount(w http.ResponseWriter, r *http.Request, user *models.User, refusal, deniedAction string) bool {
+	const back = "/account/2fa"
+	_, err := s.store.AuthenticateUser(r.Context(), user.Username, r.FormValue("password"))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, "confirm account: password", err)
+		return false
+	}
+	if err != nil {
+		s.setFlash(w, r, "error", refusal)
+		redirect(w, r, back)
+		return false
+	}
+	factor, err := s.verifySecondFactor(r.Context(), user.ID, r.FormValue("code"))
+	if err != nil {
+		s.serverError(w, "confirm account: second factor", err)
+		return false
+	}
+	if factor == factorNone {
+		s.audit(r, deniedAction, "user", user.ID, "Zwei-Faktor-Code falsch")
+		s.setFlash(w, r, "error", refusal)
+		redirect(w, r, back)
+		return false
+	}
+	return true
 }
 
 // handleRecoveryRegenerate creates a fresh set of recovery codes (invalidating
@@ -316,15 +369,7 @@ func (s *Server) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request
 	if !s.sensitiveAdmit(w, r, user.ID, "/account/2fa") {
 		return
 	}
-	if _, err := s.store.AuthenticateUser(r.Context(), user.Username, r.FormValue("password")); err != nil {
-		s.setFlash(w, r, "error", "Passwort oder Code falsch – Codes nicht neu erstellt.")
-		redirect(w, r, "/account/2fa")
-		return
-	}
-	if !s.verifySecondFactor(r, user.ID, r.FormValue("code")) {
-		s.audit(r, "recovery_regenerate_denied", "user", user.ID, "Zwei-Faktor-Code falsch")
-		s.setFlash(w, r, "error", "Passwort oder Code falsch – Codes nicht neu erstellt.")
-		redirect(w, r, "/account/2fa")
+	if !s.confirmsAccount(w, r, user, "Passwort oder Code falsch – Codes nicht neu erstellt.", "recovery_regenerate_denied") {
 		return
 	}
 	s.sensitiveReset(r, user.ID)
@@ -379,6 +424,10 @@ func (s *Server) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	user := userFromCtx(r)
+	if !user.TotpEnabled {
+		redirect(w, r, "/account/2fa")
+		return
+	}
 	if !s.keepsSecondFactor(w, r, user, true) {
 		return
 	}
@@ -388,15 +437,7 @@ func (s *Server) handleTwoFactorDisable(w http.ResponseWriter, r *http.Request) 
 	// Require the current password AND the second factor itself to disable 2FA:
 	// with the password alone, a hijacked session plus a phished password could
 	// strip the factor that exists to stop exactly that.
-	if _, err := s.store.AuthenticateUser(r.Context(), user.Username, r.FormValue("password")); err != nil {
-		s.setFlash(w, r, "error", "Passwort oder Code falsch – 2FA nicht deaktiviert.")
-		redirect(w, r, "/account/2fa")
-		return
-	}
-	if user.TotpEnabled && !s.verifySecondFactor(r, user.ID, r.FormValue("code")) {
-		s.audit(r, "2fa_disable_denied", "user", user.ID, "Zwei-Faktor-Code falsch")
-		s.setFlash(w, r, "error", "Passwort oder Code falsch – 2FA nicht deaktiviert.")
-		redirect(w, r, "/account/2fa")
+	if !s.confirmsAccount(w, r, user, "Passwort oder Code falsch – 2FA nicht deaktiviert.", "2fa_disable_denied") {
 		return
 	}
 	s.sensitiveReset(r, user.ID)
@@ -429,13 +470,14 @@ func (s *Server) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 	// A DELETE that matches nothing is not an error, so distinguish it explicitly:
 	// reporting "beendet" (and writing an append-only audit record) for a session
 	// that was already gone would misstate what happened.
-	switch deleted, err := s.store.DeleteSessionForUser(r.Context(), user.ID, token); {
-	case err != nil:
-		s.setFlash(w, r, "error", "Sitzung konnte nicht beendet werden.")
-	case !deleted:
+	switch ended, err := s.store.DeleteSessionForUser(r.Context(), user.ID, token); {
+	case errors.Is(err, store.ErrNotFound):
 		s.setFlash(w, r, "info", "Diese Sitzung ist bereits beendet.")
+	case err != nil:
+		s.flashFailure(w, r, "Sitzung konnte nicht beendet werden.", err)
 	default:
-		s.audit(r, "session_revoke", "user", user.ID, "")
+		s.audit(r, "session_revoke", "user", user.ID, deviceLabel(ended.UserAgent)+" · IP "+orDash(ended.IP)+
+			" · angemeldet "+ended.Created.Format("02.01.2006 15:04"))
 		s.setFlash(w, r, "success", "Sitzung beendet.")
 	}
 	redirect(w, r, "/profile")
@@ -447,10 +489,13 @@ func (s *Server) handleSessionRevokeOthers(w http.ResponseWriter, r *http.Reques
 	if c, err := s.cookie(r, sessionCookie); err == nil {
 		current = c.Value
 	}
-	if err := s.store.DeleteUserSessionsExcept(r.Context(), user.ID, current); err != nil {
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
-	} else {
-		s.audit(r, "session_revoke_others", "user", user.ID, "")
+	switch ended, err := s.store.DeleteUserSessionsExcept(r.Context(), user.ID, current); {
+	case err != nil:
+		s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
+	case ended == 0:
+		s.setFlash(w, r, "info", "Es gibt keine anderen Sitzungen.")
+	default:
+		s.audit(r, "session_revoke_others", "user", user.ID, strconv.FormatInt(ended, 10)+" Sitzungen beendet")
 		s.setFlash(w, r, "success", "Alle anderen Sitzungen wurden beendet.")
 	}
 	redirect(w, r, "/profile")

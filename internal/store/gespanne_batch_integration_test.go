@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -90,7 +91,11 @@ func TestListGespanneBatchIntegration(t *testing.T) {
 			t.Fatalf("rig %s machine ids = %v", rig.Name, rig.MachineIDs)
 		}
 	}
-	if err := st.DeleteMachine(ctx, baseID, machineIDs[2]); err != nil {
+	var used *store.RigPartError
+	if err := st.DeleteMachine(ctx, baseID, machineIDs[2]); !errors.As(err, &used) || !reflect.DeepEqual(used.Rigs, []string{"A", "B", "C"}) {
+		t.Fatalf("delete of a machine three rigs use = %v, want their names", err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM machines WHERE id=$1`, machineIDs[2]); err != nil {
 		t.Fatal(err)
 	}
 	counter.queries.Store(0)

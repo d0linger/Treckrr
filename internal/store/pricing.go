@@ -128,11 +128,18 @@ func (s *Store) UpdateBaseBillingRule(ctx context.Context, id int64, increment, 
 	return nil
 }
 
-// UpdateBase renames a basis and updates its "valid from" year.
+// UpdateBase renames a basis and updates its "valid from" year. A locked basis
+// keeps its year, which decides where its prices apply (ErrBaseLocked).
 func (s *Store) UpdateBase(ctx context.Context, id int64, year int, name string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE price_bases SET year=$1, name=$2 WHERE id=$3`, year, name, id)
-	return err
+	err := matchedRow(s.db.ExecContext(ctx,
+		`UPDATE price_bases SET year=$1, name=$2 WHERE id=$3 AND (NOT locked OR year=$1)`, year, name, id))
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if _, err := s.GetBase(ctx, id); err != nil {
+		return err
+	}
+	return ErrBaseLocked
 }
 
 // BaseInUse reports whether any billing year references the basis.

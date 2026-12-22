@@ -69,10 +69,12 @@ func (s *Server) handleGespanne(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	gespanne, _ := s.store.ListGespanne(r.Context(), base.ID)
-	tractors, _ := s.store.ListTractors(r.Context(), base.ID)
-	loads, _ := s.store.ListLoadLevels(r.Context(), base.ID)
-	machines, _ := s.store.ListMachines(r.Context(), base.ID)
+	catalog, err := s.loadPriceCatalog(r.Context(), base.ID, false)
+	if err != nil {
+		s.serverError(w, "gespanne: catalog", err)
+		return
+	}
+	gespanne, tractors, loads, machines := catalog.Gespanne, catalog.Tractors, catalog.Loads, catalog.Machines
 
 	tractorByID := map[int64]models.Tractor{}
 	for _, t := range tractors {

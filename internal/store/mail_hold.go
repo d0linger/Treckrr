@@ -115,6 +115,30 @@ func (s *Store) DiscardHeldMail(ctx context.Context, id int64) (HeldMail, error)
 		"mail_held_discarded", "verworfen, nicht gesendet")
 }
 
+// heldMailLimit is how long a held mail waits for the operator.
+const heldMailLimit = 90 * 24 * time.Hour
+
+// expireHeldMailTx discards mails nobody released within heldMailLimit. Like
+// other undelivered mail they keep who, what and when, but lose the text and the
+// attachment.
+func expireHeldMailTx(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `
+		UPDATE mail_outbox
+		   SET status='failed', held_at=NULL, terminal_at=now(), redacted_at=now(),
+		       body='', att_name='', att_type='', att_data=NULL,
+		       last_error='Nach 90 Tagen ohne Freigabe verworfen (nicht gesendet)'
+		 WHERE status='held' AND COALESCE(held_at, created_at) < $1`, now.Add(-heldMailLimit))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	return addAuditTx(withSystemAuditActor(ctx), tx, "mail_held_expired", "mail_outbox", "",
+		fmt.Sprintf("%d angehaltene E-Mail(s) nach 90 Tagen ohne Freigabe verworfen", n))
+}
+
 // settleHeldMail applies one operator decision and its audit line atomically.
 func (s *Store) settleHeldMail(ctx context.Context, id int64, query, action, outcome string) (HeldMail, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

@@ -83,6 +83,13 @@ func (s *Server) serverError(w http.ResponseWriter, what string, err error) {
 		"Es ist ein unerwarteter Fehler aufgetreten. Bitte versuche es erneut.")
 }
 
+// flashFailure tells the operator on the next page that an action failed and
+// logs the cause, which the message leaves out.
+func (s *Server) flashFailure(w http.ResponseWriter, r *http.Request, message string, err error) {
+	slog.Error("action failed", "method", r.Method, "path", sanitizeLog(r.URL.Path), "err", sanitizeLog(err.Error()))
+	s.setFlash(w, r, "error", message)
+}
+
 // handleNotFound is the mux fallback for any path that no route matches; it
 // renders the branded 404 instead of net/http's plain-text default.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {

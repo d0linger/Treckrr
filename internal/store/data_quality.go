@@ -210,6 +210,11 @@ func (s *Store) meterIssues(ctx context.Context, yearID int64, details bool, add
 			}
 			add(issue)
 		}
+		// A reading inside an earlier one must not lower the mark: the next booking
+		// would look like a gap, or hide an overlap.
+		if prev.tractorKey == m.tractorKey && prev.end.GreaterThan(m.end) {
+			m.end = prev.end
+		}
 		prev = m
 	}
 	flushGaps(prev.tractor)

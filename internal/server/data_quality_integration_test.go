@@ -57,8 +57,19 @@ func TestDataQualityAndWorkQueueIntegration(t *testing.T) {
 	if !strings.Contains(page, "/neighbors/") {
 		t.Errorf("neighbor findings lack direct correction links")
 	}
+	// The UID is required beside separately shown VAT, not from flat-rate farmers.
+	company.TaxID, company.VATRate = "", decimal.NewFromInt(13)
+	for mode, want := range map[string]bool{"regel": true, "pauschal": false} {
+		company.TaxMode = mode
+		if err := e.st.UpdateCompany(e.ctx, company); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(e.get("/data-quality?year="+itoa64(e.yearID64)), "Eigene UID fehlt"); got != want {
+			t.Errorf("tax mode %s: UID finding = %v, want %v", mode, got, want)
+		}
+	}
 
-	company.TaxNote = "  "
+	company.TaxMode, company.TaxNote = "kleinunternehmer", "  "
 	if err := e.st.UpdateCompany(e.ctx, company); err != nil {
 		t.Fatal(err)
 	}

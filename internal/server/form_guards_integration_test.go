@@ -265,6 +265,8 @@ func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
 		{"/admin/company", with(company, "small_business_limit", "55.000"), grouping},
 		{"/admin/company", with(company, "travel_per_km", "0,50 €"), "Anfahrt je km muss eine nichtnegative Zahl sein."},
 		{"/admin/company", with(company, "vat_rate", "13x"), "USt-Satz muss eine nichtnegative Zahl sein."},
+		{"/admin/company", with(company, "vat_rate", "130"), "höchstens 100 %"},
+		{"/admin/company", with(company, "iban", "AT61 1904"), "Ungültige IBAN."},
 		{neighbor + "/payments", with(with(account, "amount", "5"), "skonto", "2x"), "Skonto muss zwischen 0 und 10 % liegen."},
 	} {
 		if body := e.post(tc.path, tc.form); !strings.Contains(body, tc.want) {
