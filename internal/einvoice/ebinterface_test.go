@@ -28,6 +28,18 @@ func testInvoice() models.Invoice {
 	}
 }
 
+// TestUnitCodes: a quantity must not lose its unit on the way to the recipient.
+func TestUnitCodes(t *testing.T) {
+	for unit, want := range map[string]string{
+		"": "HUR", "h": "HUR", models.UnitMannstunde: "HUR", "ha": "HAR", "t": "TNE", "m³": "MTQ",
+		"km": "KMT", " KG ": "KGM", "Ballen": "C62", "Fuhre": "C62", "Pauschale": "C62",
+	} {
+		if got := unitCode(unit); got != want {
+			t.Errorf("unitCode(%q) = %s, want %s", unit, got, want)
+		}
+	}
+}
+
 func TestRenderEbInterface(t *testing.T) {
 	b, err := Render(testInvoice())
 	if err != nil {
