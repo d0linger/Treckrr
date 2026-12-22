@@ -19,15 +19,6 @@ import (
 // controls back unchanged, including readonly inputs and collapsed sections.
 func TestCompanyUnchangedFormPreservesSettingsIntegration(t *testing.T) {
 	e := newItEnv(t)
-	original, err := e.st.GetCompany(e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := e.st.UpdateCompany(e.ctx, original); err != nil {
-			t.Errorf("restore company fixture: %v", err)
-		}
-	})
 	company := models.Company{
 		Name: "Synthetic settings & preservation", Address: "Testweg 7\n4710 Testdorf",
 		TaxID: "ATU00000001", TaxNote: "Synthetic notice <unchanged>", TaxMode: "regel",

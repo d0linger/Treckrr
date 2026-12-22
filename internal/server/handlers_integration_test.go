@@ -625,7 +625,17 @@ func lockCompany(t *testing.T, ctx context.Context, pool *sql.DB) {
 		_ = conn.Close()
 		t.Fatalf("company advisory lock: %v", err)
 	}
+	// The next package runs on the same database, so the row goes back as it was.
+	st := store.New(pool, "test-encryption-key-at-least-32-bytes!!")
+	original, err := st.GetCompany(ctx)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("read company: %v", err)
+	}
 	t.Cleanup(func() {
+		if err := st.UpdateCompany(ctx, original); err != nil {
+			t.Errorf("restore company: %v", err)
+		}
 		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, companyLockKey)
 		_ = conn.Close()
 	})
