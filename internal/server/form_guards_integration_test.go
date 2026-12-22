@@ -368,6 +368,68 @@ func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportConflictingReferencesIntegration imports a credit whose two
+// text columns name invoices of different neighbors: only the operator can book it.
+func TestPaymentImportConflictingReferencesIntegration(t *testing.T) {
+	e := newItEnv(t)
+	other, err := e.st.CreateNeighbor(e.ctx, "IT-Nachbar 2 "+e.uname, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddNeighborToYear(e.ctx, e.yearID64, other); err != nil {
+		t.Fatal(err)
+	}
+	e.post(fmt.Sprintf("/neighbors/%d/update", other), url.Values{"name": {"IT-Nachbar 2 " + e.uname}, "address": {"Feldweg 2, 4710 Testdorf"}})
+	var references []string
+	for i, neighborID := range []int64{e.neighborID, other} {
+		form := e.sharedBooking(fmt.Sprintf("2026-01-0%d", i+1), 0)
+		form.Set("neighbor_id", itoa64(neighborID))
+		e.post("/entries", form)
+		e.postIssue(neighborID, url.Values{"year_id": {itoa64(e.yearID64)}})
+		invoice, err := e.st.GetInvoice(e.ctx, e.yearID64, neighborID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		references = append(references, invoice.PaymentReference)
+	}
+	invoice, err := e.st.GetInvoice(e.ctx, e.yearID64, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("Datum;Betrag;Verwendungszweck;Zahlungsreferenz\n02.01.2026;10,00;" + e.uname + " " + references[0] + ";" + references[1] + "\n")
+	txns, err := bankimport.ParseCSV(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+	})
+	paid := func(assign url.Values) [2]int {
+		t.Helper()
+		page := e.postMultipart("/payments/import/preview", "statement.csv", raw)
+		if n := strings.Count(page, "(laut Verwendungszweck)"); n != 2 {
+			t.Fatalf("the preview suggests %d invoices, want both", n)
+		}
+		assign.Set("upload_token", extractValue(t, page, "upload_token"))
+		e.post("/payments/import", assign)
+		var n [2]int
+		for i, neighborID := range []int64{e.neighborID, other} {
+			payments, err := e.st.ListPayments(e.ctx, e.yearID64, neighborID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n[i] = len(payments)
+		}
+		return n
+	}
+	if n := paid(url.Values{}); n != [2]int{} {
+		t.Errorf("an ambiguous credit was booked without being assigned: %v", n)
+	}
+	if n := paid(url.Values{"assign_" + txns[0].Hash: {itoa64(invoice.ID)}}); n != [2]int{0, 1} {
+		t.Errorf("payments per neighbor = %v, want the assigned one", n)
+	}
+}
+
 // hashField returns the hash of the first credit offered for assignment.
 func hashField(page string) string {
 	_, rest, _ := strings.Cut(page, `name="assign_`)

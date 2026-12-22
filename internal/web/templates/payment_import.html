@@ -57,8 +57,8 @@
 							{{if .MaybeImported}}<span class="tag tag--open">evtl. bereits importiert</span>{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
-								{{$suggested := 0}}{{with .Suggested}}{{$suggested = .ID}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck)</option>{{end}}
-								{{range $.Assignable}}{{if ne .ID $suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}</option>{{end}}{{end}}
+								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck)</option>{{end}}
+								{{range $.Assignable}}{{if not ($row.Suggests .ID)}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}</option>{{end}}{{end}}
 							</select>
 							{{else}}<span class="tag tag--open">{{if .MaybeImported}}evtl. bereits importiert{{else}}keine Rechnung gefunden{{end}}</span>{{end}}
 						</td>

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,20 +48,71 @@ type paymentImportRow struct {
 	// MaybeImported marks a credit that an earlier import may have booked. Only
 	// the operator can tell, so it is never matched automatically.
 	MaybeImported bool
-	// Suggested is the invoice such a credit refers to, offered for assignment
-	// even when the list of recent invoices leaves it out.
-	Suggested *store.InvoiceRefTarget
+	// Suggested are the invoices named by a credit that is left to the operator,
+	// offered even when the list of recent invoices leaves them out.
+	Suggested []store.InvoiceRefTarget
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
+
+// Suggests reports whether the invoice is one of the suggested ones.
+func (r paymentImportRow) Suggests(id int64) bool {
+	return slices.ContainsFunc(r.Suggested, func(t store.InvoiceRefTarget) bool { return t.ID == id })
+}
+
+// refPattern finds one invoice's payment reference in a remittance text.
+type refPattern struct {
+	re *regexp.Regexp
+	t  store.InvoiceRefTarget
+}
+
+// refPatterns prepares the references for namedInvoices, longest first. A
+// reference must stand on non-alphanumeric boundaries.
+func refPatterns(targets []store.InvoiceRefTarget) []refPattern {
+	patterns := make([]refPattern, 0, len(targets))
+	for _, t := range targets {
+		if t.PaymentReference = strings.TrimSpace(t.PaymentReference); t.PaymentReference == "" {
+			continue
+		}
+		re, err := regexp.Compile(`(^|[^0-9A-Za-z])` + regexp.QuoteMeta(t.PaymentReference) + `([^0-9A-Za-z]|$)`)
+		if err == nil {
+			patterns = append(patterns, refPattern{re: re, t: t})
+		}
+	}
+	sort.SliceStable(patterns, func(i, j int) bool {
+		return len(patterns[i].t.PaymentReference) > len(patterns[j].t.PaymentReference)
+	})
+	return patterns
+}
+
+// namedInvoices returns one invoice per account (neighbor and year) that the
+// text names. A reference that was found is cut out, so a shorter one inside it
+// (2026-1 in 2026-1-B) does not count as another invoice.
+func namedInvoices(patterns []refPattern, text string) []store.InvoiceRefTarget {
+	var named []store.InvoiceRefTarget
+	found := make(map[string]bool) // two years may use the same number
+	for _, p := range patterns {
+		for p.re.MatchString(text) {
+			found[p.t.PaymentReference] = true
+			text = p.re.ReplaceAllString(text, "$1 $2")
+		}
+		if found[p.t.PaymentReference] && !slices.ContainsFunc(named, func(n store.InvoiceRefTarget) bool {
+			return n.NeighborID == p.t.NeighborID && n.YearID == p.t.YearID
+		}) {
+			named = append(named, p.t)
+		}
+	}
+	return named
+}
 
 // matchTxns resolves each transaction, in this order: the invoice reference in
 // the remittance text, then the payer IBAN against the neighbor master data
 // (choosing an unambiguous billing-year account for FIFO), then a manual
 // assignment from the preview (keyed by transaction hash, validated against the
 // assignable-invoice list so a crafted id cannot book against arbitrary rows).
-// Already-imported credits are flagged and never re-booked; a possibly imported
-// one is only booked when the operator assigns it.
+// Already-imported credits are flagged and never re-booked. A possibly imported
+// one, or one naming invoices of several accounts, is only booked when the
+// operator assigns it.
 func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[string]int64) ([]paymentImportRow, int, error) {
 	var assignable map[int64]store.AssignableInvoice
 	if len(assign) > 0 {
@@ -89,28 +141,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	if err != nil {
 		return nil, 0, err
 	}
-	// Reference matching mirrors InvoiceByReferenceText: the reference must
-	// appear in the remittance text on non-alphanumeric boundaries, the longest
-	// reference wins (2026-0001 must not lose to a neighbor whose reference is
-	// its prefix). IBAN identifies a neighbor, not a chosen invoice. It is an
-	// automatic account match only when that neighbor has one invoiced year.
-	type refPattern struct {
-		re *regexp.Regexp
-		t  store.InvoiceRefTarget
-	}
-	patterns := make([]refPattern, 0, len(targets))
+	// An IBAN identifies a neighbor, not a chosen invoice. It is an automatic
+	// account match only when that neighbor has one invoiced year.
+	patterns := refPatterns(targets)
 	accounts := ibanInvoiceAccounts(targets) // neighbor ID → one unambiguous year
-	for _, t := range targets {
-		if ref := strings.TrimSpace(t.PaymentReference); ref != "" {
-			re, err := regexp.Compile(`(^|[^0-9A-Za-z])` + regexp.QuoteMeta(ref) + `([^0-9A-Za-z]|$)`)
-			if err == nil {
-				patterns = append(patterns, refPattern{re: re, t: t})
-			}
-		}
-	}
-	sort.SliceStable(patterns, func(i, j int) bool {
-		return len(patterns[i].t.PaymentReference) > len(patterns[j].t.PaymentReference)
-	})
 
 	rows := make([]paymentImportRow, 0, len(txns))
 	importable := 0
@@ -118,41 +152,27 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
 			MaybeImported: states[n] == bankimport.Unclear}
+		assigned := assign[t.Hash]
+		named := namedInvoices(patterns, t.Reference)
 		var match *store.InvoiceRefTarget
-		for i := range patterns {
-			if patterns[i].re.MatchString(t.Reference) {
-				match = &patterns[i].t
-				break
+		switch {
+		case row.MaybeImported || len(named) > 1:
+			row.Suggested = named
+			if i := slices.IndexFunc(named, func(n store.InvoiceRefTarget) bool { return n.ID == assigned }); i >= 0 {
+				match, row.MatchedBy = &named[i], "manuell"
 			}
-		}
-		if match == nil && t.IBAN != "" {
+		case len(named) == 1:
+			match, row.MatchedBy = &named[0], "Referenz"
+		case t.IBAN != "":
 			// A payer IBAN requests FIFO in one year, never a preference for an
 			// arbitrary invoice. Multiple years require explicit manual selection.
 			norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))
-			if nid := ibans[norm]; nid != 0 {
-				if nv, ok := accounts[nid]; ok {
-					match = &nv
-					row.MatchedBy = "IBAN"
-				}
-			}
-		}
-		assigned := assign[t.Hash]
-		if row.MaybeImported && match != nil {
-			if match.ID != 0 { // an IBAN names no invoice
-				row.Suggested = match
-			}
-			if match.ID == 0 || match.ID != assigned {
-				match, row.MatchedBy = nil, ""
+			if account, ok := accounts[ibans[norm]]; ok {
+				match, row.MatchedBy = &account, "IBAN"
 			}
 		}
 		if match != nil {
 			row.Matched = true
-			if row.MatchedBy == "" {
-				row.MatchedBy = "Referenz"
-			}
-			if row.MaybeImported {
-				row.MatchedBy = "manuell"
-			}
 			row.NeighborID = match.NeighborID
 			row.YearID = match.YearID
 			if row.MatchedBy != "IBAN" {
