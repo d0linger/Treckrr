@@ -471,7 +471,10 @@ func existingEntryForReplay(
 	if storedYearID != yearID || storedNeighborID != neighborID {
 		return 0, nil, false, ErrIdempotencyConflict
 	}
-	if !replayFingerprintMatches(storedFingerprint.String, fingerprint) {
+	// The key of a recurring booking names its rule and day. The rig or a helper
+	// it was booked with may be deleted since, so the content does not decide.
+	_, recurring := ctx.Value(recurringRunKey{}).(recurringRun)
+	if !recurring && !replayFingerprintMatches(storedFingerprint.String, fingerprint) {
 		return 0, nil, false, ErrIdempotencyConflict
 	}
 	if linked.Valid {

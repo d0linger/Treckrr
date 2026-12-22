@@ -215,7 +215,7 @@ func (s recurringSchedule) args() []any {
 var errRecurringChanged = errors.New("recurring rule changed since it was selected")
 
 // recurringRunKey carries the rule an occurrence is booked for into the
-// booking transaction (see confirmRecurringRun).
+// booking transaction (see confirmRecurringRun and existingEntryForReplay).
 type recurringRunKey struct{}
 
 type recurringRun struct {

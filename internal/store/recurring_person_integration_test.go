@@ -38,6 +38,42 @@ func TestRecurringWithDeletedEquipmentIntegration(t *testing.T) {
 	}
 }
 
+// TestRecurringRepeatAfterDeletionIntegration: today's booking of a series stays
+// recognized after the rig and a helper it was booked with were deleted.
+func TestRecurringRepeatAfterDeletionIntegration(t *testing.T) {
+	ctx := t.Context()
+	st, pool, yearID, neighborID := scratchBookingFixtureYear(t, time.Now().Year())
+	var rigID, personID, ruleID int64
+	if err := pool.QueryRowContext(ctx, `INSERT INTO gespanne (base_id,name) SELECT base_id,'Gespann' FROM billing_years WHERE id=$1 RETURNING id`, yearID).Scan(&rigID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRowContext(ctx, `INSERT INTO persons (name) VALUES ('Helfer') RETURNING id`).Scan(&personID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRowContext(ctx, `INSERT INTO recurring_entries (neighbor_id,template,interval_kind,next_run) VALUES
+		($1,jsonb_build_object('unit','h','hours','2','hourly_rate','40','cost','80','task_label','Mähen','gespann_id',$2::bigint,
+		'companions',jsonb_build_array(jsonb_build_object('person_id',$3::bigint,'name','Helfer','rate','20'),jsonb_build_object('person_id',0,'name','Aushilfe','rate','20'))),
+		'weekly',$4) RETURNING id`, neighborID, rigID, personID, time.Now().AddDate(0, 0, 7).Format(time.DateOnly)).Scan(&ruleID); err != nil {
+		t.Fatal(err)
+	}
+	if id, booked, err := st.RunRecurringNow(ctx, ruleID); err != nil || !booked || id == 0 {
+		t.Fatalf("first run = %d, %v, %v", id, booked, err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM gespanne WHERE id=$1`, rigID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM persons WHERE id=$1`, personID); err != nil {
+		t.Fatal(err)
+	}
+	if id, booked, err := st.RunRecurringNow(ctx, ruleID); err != nil || !booked || id != 0 {
+		t.Errorf("repeated run = %d, %v, %v, want the existing booking", id, booked, err)
+	}
+	var rows int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM entries WHERE neighbor_id=$1`, neighborID).Scan(&rows); err != nil || rows != 3 {
+		t.Errorf("rows = %d, %v, want the booking and its two helpers", rows, err)
+	}
+}
+
 // A series that was set up from a booking made together with a helper repeats
 // the PAIR, not half of it — and the runner survives a helper record that is
 // gone by the time the occurrence comes due (booking the machine half rather
