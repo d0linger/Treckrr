@@ -536,7 +536,7 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Backups sind nicht konfiguriert.")
 		return
 	}
-	cleanup, err := parseUpload(r)
+	cleanup, err := readBackupUpload(w, r)
 	if err != nil {
 		reply(false, "Upload fehlgeschlagen (Datei zu groß?).")
 		return
@@ -568,7 +568,7 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Entschlüsselung fehlgeschlagen — falscher Schlüssel oder beschädigte Datei.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
 	defer cancel()
 	objects, err := s.backup.ValidateArchive(ctx, raw)
 	if err != nil {
@@ -596,6 +596,15 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 // and replacing the database.
 const restoreStepTime = 10 * time.Minute
 
+// readBackupUpload parses the upload and starts the time for the answer only
+// then, however long the upload took: a restore whose answer is lost could be
+// repeated and would then overwrite newer work.
+func readBackupUpload(w http.ResponseWriter, r *http.Request) (cleanup func(), err error) {
+	cleanup, err = parseUpload(r)
+	extendWriteDeadline(w, 2*restoreStepTime+time.Minute)
+	return cleanup, err
+}
+
 // backupUpload is the shared upload+decrypt+validate flow. When doRestore is
 // true and the typed confirmation matches, it restores over the live DB.
 func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore bool) {
@@ -604,16 +613,13 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	cleanup, err := parseUpload(r)
+	cleanup, err := readBackupUpload(w, r)
 	if err != nil {
 		s.setFlash(w, r, "error", "Upload fehlgeschlagen (Datei zu groß?).")
 		redirect(w, r, "/admin/backup")
 		return
 	}
 	defer cleanup()
-	// Counted from here, after the upload: a restore whose answer is lost could be
-	// repeated and would then overwrite newer work.
-	extendWriteDeadline(w, 2*restoreStepTime+time.Minute)
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		s.setFlash(w, r, "error", "Bitte den Backup-Schlüssel eingeben.")

@@ -36,15 +36,24 @@ type deadlineRecorder struct {
 
 func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error { d.write = t; return nil }
 
-// TestRestoreAnswerDeadlineStartsAfterUpload: however long the upload took, the
-// time for the answer covers both steps of the restore.
-func TestRestoreAnswerDeadlineStartsAfterUpload(t *testing.T) {
+// TestBackupAnswerDeadlineStartsAfterUpload: however long the upload took, the
+// time for the answer covers both steps of a restore.
+func TestBackupAnswerDeadlineStartsAfterUpload(t *testing.T) {
 	s := testServer()
 	s.backup = backup.New(backup.Options{EncKey: "not-a-real-secret"}, nil)
-	rr := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), write: time.Now().Add(time.Second)}
-	s.handleBackupRestore(rr, multipartKeyRequest(t, "/admin/backup/restore", ""))
-	if left := time.Until(rr.write); left <= 2*restoreStepTime {
-		t.Errorf("time for the answer = %s, want more than %s", left, 2*restoreStepTime)
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		accept  string
+	}{
+		"restore": {s.handleBackupRestore, ""}, "check": {s.handleBackupValidate, ""}, "check from the page": {s.handleBackupValidate, "application/json"},
+	} {
+		rr := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), write: time.Now().Add(time.Second)}
+		req := multipartKeyRequest(t, "/admin/backup", "")
+		req.Header.Set("Accept", tc.accept)
+		tc.handler(rr, req)
+		if left := time.Until(rr.write); left <= 2*restoreStepTime {
+			t.Errorf("%s: time for the answer = %s, want more than %s", name, left, 2*restoreStepTime)
+		}
 	}
 }
 

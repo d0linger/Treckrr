@@ -100,6 +100,7 @@ func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
 	}
 	defer proxy.Close()
 	var silent atomic.Bool // the proxy swallows what the database answers
+	swallowed := make(chan struct{}, 1)
 	database := dburl.Host
 	go func() {
 		for {
@@ -107,7 +108,7 @@ func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
 			if err != nil {
 				return
 			}
-			server, err := net.Dial("tcp", database)
+			server, err := net.Dial("tcp", database) //nolint:gosec // G704: the test database
 			if err != nil {
 				_ = client.Close()
 				return
@@ -121,6 +122,10 @@ func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
 						return
 					}
 					if answers && silent.Load() {
+						select {
+						case swallowed <- struct{}{}:
+						default:
+						}
 						continue
 					}
 					if _, err := to.Write(buf[:n]); err != nil {
@@ -143,7 +148,11 @@ func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	silent.Store(true)
-	time.Sleep(5500 * time.Millisecond) // a ping starts every five seconds
+	select {
+	case <-swallowed: // the answer to a ping, which now hangs
+	case <-time.After(30 * time.Second):
+		t.Fatal("no ping was sent")
+	}
 	started := time.Now()
 	release()
 	if took := time.Since(started); took < time.Second || took > 5*time.Second {
