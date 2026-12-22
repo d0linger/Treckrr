@@ -3,6 +3,7 @@ package bankimport
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestCSVColumnChoiceKeepsHashes covers header orders whose date or reference
@@ -75,6 +76,52 @@ func TestCSVHashTellsCreditsApart(t *testing.T) {
 	// The usual columns keep one hash, so nothing changes for those files.
 	if usual := parse("Datum;Betrag;Verwendungszweck;Name\n02.01.2026;100,00;RE-1;Huber\n"); usual.Hash != usual.LegacyHash {
 		t.Error("an unaffected column order got a new hash")
+	}
+}
+
+// TestLegacyImportsAreRecognized covers credits stored under the old hash, which
+// is the same for every installment in this column order.
+func TestLegacyImportsAreRecognized(t *testing.T) {
+	statement := func(days ...string) []Txn {
+		t.Helper()
+		csv := "Buchungstext;Datum;Betrag (EUR);Verwendungszweck\n"
+		for _, day := range days {
+			csv += "Gutschrift;" + day + ";100,00;RE-2026-0001\n"
+		}
+		txns, err := ParseCSV([]byte(csv))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return txns
+	}
+	const jan, feb, mar = "02.01.2026", "02.02.2026", "02.03.2026"
+	for name, tc := range map[string]struct {
+		imported []string // days of the file imported under the old hash
+		on       string
+		file     []string
+		want     []bool // which credits of the new file are recognized
+	}{
+		"same file":                 {[]string{jan, feb}, "2026-02-05", []string{jan, feb}, []bool{true, true}},
+		"next month alone":          {[]string{jan}, "2026-01-05", []string{feb}, []bool{false}},
+		"next month, newest first":  {[]string{jan}, "2026-01-05", []string{feb, jan}, []bool{false, true}},
+		"overlap":                   {[]string{jan, feb}, "2026-02-05", []string{feb, mar}, []bool{true, false}},
+		"late import, newest first": {[]string{jan}, "2026-03-20", []string{mar, feb, jan}, []bool{false, false, true}},
+		"imported on the same day":  {[]string{jan}, "2026-01-01", []string{jan}, []bool{true}},
+		"no readable date":          {[]string{"offen"}, "2026-01-05", []string{"offen"}, []bool{true}},
+	} {
+		on, err := time.Parse("2006-01-02", tc.on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]time.Time{}
+		for _, credit := range statement(tc.imported...) {
+			seen[credit.LegacyHash] = on
+		}
+		for i, credit := range statement(tc.file...) {
+			if got := credit.Imported(seen); got != tc.want[i] {
+				t.Errorf("%s: credit of %s recognized = %v, want %v", name, tc.file[i], got, tc.want[i])
+			}
+		}
 	}
 }
 

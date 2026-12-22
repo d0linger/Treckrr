@@ -242,8 +242,10 @@ func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
 	}
 	account := url.Values{"year_id": {itoa64(e.yearID64)}, "paid_on": {"2026-03-06"}, "due_on": {"2026-03-06"}, "note": {"x"},
 		"invoice_id": {itoa64(invoices[0].ID)}, "description": {"x"}, "posting_date": {"2026-03-06"}}
+	flat := e.sharedBooking("2026-03-07", 0)
+	flat.Set("booking_kind", "fixed")
 	neighbor := fmt.Sprintf("/neighbors/%d", e.neighborID)
-	const grouping = "Bitte ohne Tausenderpunkt eingeben"
+	const grouping = "Bitte ohne Tausenderpunkt"
 	for _, tc := range []struct {
 		path string
 		form url.Values
@@ -253,6 +255,9 @@ func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
 		{neighbor + "/ledger", with(account, "amount", "1.500"), grouping},
 		{neighbor + "/installments", with(account, "amount", "1.500"), grouping},
 		{neighbor + "/invoice/gutschrift", with(account, "amount", "1.500"), grouping},
+		{"/entries", with(flat, "amount", "1.500"), grouping},
+		{"/entries", with(e.sharedBooking("2026-03-07", 1), "person_rate", "1.250"), grouping},
+		{"/prices/fuel-adjustments", url.Values{"base_id": {itoa64(e.baseID64)}, "label": {"x"}, "effective_from": {"2026-03-07"}, "amount_per_h": {"1.500"}}, grouping},
 		{"/admin/company", with(company, "small_business_limit", "55.000"), grouping},
 		{"/admin/company", with(company, "travel_per_km", "0,50 €"), "Anfahrt je km muss eine nichtnegative Zahl sein."},
 		{"/admin/company", with(company, "vat_rate", "13x"), "USt-Satz muss eine nichtnegative Zahl sein."},
@@ -265,6 +270,18 @@ func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
 	saved, err := e.st.GetCompany(e.ctx)
 	if err != nil || saved.TravelPerKm.StringFixed(2) != "0.50" || saved.VATRate.StringFixed(2) != "13.00" || !saved.SmallBusinessLimit.IsZero() {
 		t.Errorf("a refused form changed the company settings: %+v, %v", saved, err)
+	}
+	if n := len(e.bookings()); n != 1 {
+		t.Errorf("refused forms stored bookings: %d, want only the fixture", n)
+	}
+	// Four decimals are valid here, and the form prefills them with a point.
+	flat.Set("booking_kind", "quantity")
+	flat.Set("unit", "ha")
+	flat.Set("quantity", "1000")
+	flat.Set("unit_price", "1.255")
+	e.post("/entries", flat)
+	if got := e.bookings(); len(got) != 2 || got[1].Cost.StringFixed(2) != "1255.00" {
+		t.Errorf("a price with three decimals was not booked: %+v", got)
 	}
 	if payments, err := e.st.ListPayments(e.ctx, e.yearID64, e.neighborID); err != nil || len(payments) != 0 {
 		t.Errorf("refused forms stored %d payments, %v", len(payments), err)
@@ -285,23 +302,29 @@ func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
 	preview := func(day string) string {
 		return e.postMultipart("/payments/import/preview", "statement.csv", statement(day))
 	}
-	seen := func(hash string) {
+	seen := func(hash, on string) {
 		t.Helper()
 		t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=$1`, hash) })
-		if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO payment_imports (hash) VALUES ($1)`, hash); err != nil {
+		if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO payment_imports (hash, imported_at) VALUES ($1, $2)`, hash, on); err != nil {
 			t.Fatal(err)
 		}
 	}
 	const imported = "bereits importiert"
-	seen(january[0].Hash)
+	seen(january[0].Hash, "2026-01-05")
 	if !strings.Contains(preview("02.01.2026"), imported) {
 		t.Error("the same statement is offered again")
 	}
 	if strings.Contains(preview("02.02.2026"), imported) {
 		t.Error("the February installment is taken for January's")
 	}
-	seen(january[0].LegacyHash)
-	if !strings.Contains(preview("02.02.2026"), imported) {
+	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=$1`, january[0].Hash); err != nil {
+		t.Fatal(err)
+	}
+	seen(january[0].LegacyHash, "2026-01-05")
+	if !strings.Contains(preview("02.01.2026"), imported) {
 		t.Error("a credit stored under the old hash is offered again")
+	}
+	if strings.Contains(preview("02.02.2026"), imported) {
+		t.Error("an old import hides the February installment")
 	}
 }

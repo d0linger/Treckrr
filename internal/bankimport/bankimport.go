@@ -47,6 +47,21 @@ type Txn struct {
 	LegacyHash string
 }
 
+// legacyImportSlack covers time zones and statements that already list a credit
+// a few days before its booking date.
+const legacyImportSlack = 7 * 24 * time.Hour
+
+// Imported reports whether the credit is among the imported hashes, given with
+// the time of their import. A legacy hash may stand for an earlier installment,
+// so it does not count for a credit dated after that import.
+func (t Txn) Imported(at map[string]time.Time) bool {
+	if _, ok := at[t.Hash]; ok {
+		return true
+	}
+	when, ok := at[t.LegacyHash]
+	return ok && !t.Date.After(when.Add(legacyImportSlack))
+}
+
 func (t *Txn) setHash() {
 	sum := sha256.Sum256([]byte(t.Date.Format("2006-01-02") + "|" + t.Amount.StringFixed(2) + "|" + strings.TrimSpace(t.Reference) + "|" + strings.TrimSpace(t.Name)))
 	t.Hash = hex.EncodeToString(sum[:])
@@ -62,13 +77,31 @@ func (t *Txn) setHash() {
 // and de-duplication still works; the first occurrence keeps its historical
 // hash, so statements imported before this fix stay recognized.
 func disambiguateDuplicateHashes(txns []Txn) {
-	disambiguate(txns, func(t *Txn) *string { return &t.Hash })
+	hashes := make([]*string, len(txns))
+	for i := range txns {
+		hashes[i] = &txns[i].Hash
+	}
+	disambiguate(hashes)
 }
 
-func disambiguate(txns []Txn, field func(*Txn) *string) {
-	seen := make(map[string]int, len(txns))
+// disambiguateLegacyHashes numbers equal legacy hashes from the oldest credit
+// on, whatever the order in the file: those are the ones imported before.
+func disambiguateLegacyHashes(txns []Txn) {
+	byDate := make([]*Txn, len(txns))
 	for i := range txns {
-		hash := field(&txns[i])
+		byDate[i] = &txns[i]
+	}
+	slices.SortStableFunc(byDate, func(a, b *Txn) int { return a.Date.Compare(b.Date) })
+	hashes := make([]*string, len(txns))
+	for i, t := range byDate {
+		hashes[i] = &t.LegacyHash
+	}
+	disambiguate(hashes)
+}
+
+func disambiguate(hashes []*string) {
+	seen := make(map[string]int, len(hashes))
+	for _, hash := range hashes {
 		h := *hash
 		if n := seen[h]; n > 0 {
 			sum := sha256.Sum256([]byte(h + "#dup" + strconv.Itoa(n)))
@@ -315,7 +348,7 @@ func parseCSV(data []byte) ([]Txn, int, error) {
 		return nil, 0, Excluded{Unreadable: unreadable}.explain("keine Zahlungseingänge (Gutschriften) gefunden")
 	}
 	disambiguateDuplicateHashes(out)
-	disambiguate(out, func(t *Txn) *string { return &t.LegacyHash })
+	disambiguateLegacyHashes(out)
 	return out, unreadable, nil
 }
 

@@ -115,7 +115,7 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, assign map[st
 	rows := make([]paymentImportRow, 0, len(txns))
 	importable := 0
 	for _, t := range txns {
-		row := paymentImportRow{Txn: t, AlreadyImported: seen[t.Hash] || seen[t.LegacyHash]}
+		row := paymentImportRow{Txn: t, AlreadyImported: t.Imported(seen)}
 		var match *store.InvoiceRefTarget
 		for i := range patterns {
 			if patterns[i].re.MatchString(t.Reference) {

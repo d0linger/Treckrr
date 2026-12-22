@@ -46,25 +46,26 @@ func (s *Store) ListAssignableInvoices(ctx context.Context) ([]AssignableInvoice
 	return out, rows.Err()
 }
 
-// SeenPaymentHashes reports which of the given hashes were already imported —
+// SeenPaymentHashes reports when each of the given hashes was imported, if it was —
 // one query for the whole statement instead of one EXISTS per transaction.
-func (s *Store) SeenPaymentHashes(ctx context.Context, hashes []string) (map[string]bool, error) {
-	out := make(map[string]bool, len(hashes))
+func (s *Store) SeenPaymentHashes(ctx context.Context, hashes []string) (map[string]time.Time, error) {
+	out := make(map[string]time.Time, len(hashes))
 	if len(hashes) == 0 {
 		return out, nil
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT hash FROM payment_imports WHERE hash = ANY($1)`, hashes)
+		`SELECT hash, imported_at FROM payment_imports WHERE hash = ANY($1)`, hashes)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var h string
-		if err := rows.Scan(&h); err != nil {
+		var at time.Time
+		if err := rows.Scan(&h, &at); err != nil {
 			return nil, err
 		}
-		out[h] = true
+		out[h] = at
 	}
 	return out, rows.Err()
 }

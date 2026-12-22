@@ -166,6 +166,7 @@ func parseImportCSV(text string, members map[string]int64) ([]importRow, error) 
 		}
 		qty, qtyOK := parseGermanDecimalOK(col(rec, 7))
 		price, priceOK := parseGermanDecimalOK(col(rec, 8))
+		priceGrouped := groupedThousands.MatchString(col(rec, 8))
 		row := importRow{
 			Line: line, Neighbor: col(rec, 0), DateStr: col(rec, 1), Task: col(rec, 2),
 			Unit: col(rec, 6), Qty: qty, Price: price, Note: col(rec, 10),
@@ -181,6 +182,8 @@ func parseImportCSV(text string, members map[string]int64) ([]importRow, error) 
 			row.Err = "Nachbar fehlt"
 		case members[strings.ToLower(row.Neighbor)] == 0:
 			row.Err = "Nachbar nicht im Jahr"
+		case priceGrouped:
+			row.Err = "Satz ohne Tausenderpunkt angeben"
 		case amountErr != "":
 			row.Err = amountErr
 		case lenError("Tätigkeit", row.Task, maxNameLen) != "":

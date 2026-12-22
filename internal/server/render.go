@@ -365,7 +365,21 @@ func (s *Server) catalogDecimal(w http.ResponseWriter, r *http.Request, name, la
 // 1.5. Fields for money and prices refuse it instead of choosing a meaning.
 var groupedThousands = regexp.MustCompile(`^\s*[+-]?[1-9]\d{0,2}\.\d{3}\s*$`)
 
-const msgNumberGrouping = "Bitte ohne Tausenderpunkt eingeben, zum Beispiel 1500 oder 1500,00."
+const msgNumberGrouping = "Bitte ohne Tausenderpunkt und mit Dezimalkomma eingeben, zum Beispiel 1500 oder 2,955."
+
+// groupedPriceMessage checks the price fields of a booking form. They allow four
+// decimals and are prefilled with a decimal point, so "1.255" may be the form's
+// own value; "1.250" is not, because a prefill has no trailing zeros.
+func groupedPriceMessage(r *http.Request) string {
+	for _, field := range []string{"amount", "unit_price", "partner_rate", "person_rate", "partner_person_rate"} {
+		for _, raw := range r.Form[field] {
+			if groupedThousands.MatchString(raw) && strings.HasSuffix(strings.TrimSpace(raw), "0") {
+				return msgNumberGrouping
+			}
+		}
+	}
+	return ""
+}
 
 // moneyInputError explains why a typed amount cannot be used as euros and
 // cents, or returns "". raw is the text that amount was parsed from.

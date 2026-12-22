@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -130,9 +129,12 @@ func (s *Server) handleFuelAdjustmentSave(w http.ResponseWriter, r *http.Request
 		redirect(w, r, back)
 		return
 	}
-	rawAmount := strings.TrimSpace(r.FormValue("amount_per_h"))
-	amount, ok := parseGermanDecimalOK(rawAmount)
-	if !ok || amount.IsNegative() || amount.GreaterThan(decimal.NewFromInt(1_000_000)) {
+	amount, ok := s.catalogDecimal(w, r, "amount_per_h", "Zuschlag", true)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
+	if amount.GreaterThan(decimal.NewFromInt(1_000_000)) {
 		s.setFlash(w, r, "error", "Der Zuschlag muss zwischen 0 und 1.000.000 €/h liegen.")
 		redirect(w, r, back)
 		return
