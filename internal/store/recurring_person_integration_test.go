@@ -12,6 +12,32 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
+// TestRecurringWithDeletedEquipmentIntegration: a series keeps booking at its
+// frozen price after its rig, tractor, load level and machine were deleted.
+func TestRecurringWithDeletedEquipmentIntegration(t *testing.T) {
+	ctx := t.Context()
+	st, pool, _, neighborID := scratchBookingFixtureYear(t, time.Now().Year())
+	var ruleID int64
+	if err := pool.QueryRowContext(ctx, `INSERT INTO recurring_entries (neighbor_id,template,interval_kind,next_run) VALUES
+		($1,'{"unit":"h","hours":"2","hourly_rate":"40","cost":"80","task_label":"Mähen","gespann_id":901,"tractor_id":902,
+		"load_level_id":903,"machine_ids":[904],"tractor_label":"Alter Traktor","machine_labels":"Altes Mähwerk"}'::jsonb,'weekly',$2)
+		RETURNING id`, neighborID, time.Now().Format(time.DateOnly)).Scan(&ruleID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.RunDueRecurring(ctx); err != nil || n != 1 {
+		t.Fatalf("run = %d, %v, want one booking", n, err)
+	}
+	var cost, tractor, machine string
+	var references int
+	if err := pool.QueryRowContext(ctx, `SELECT cost::text, tractor_label, machine_labels, num_nonnulls(gespann_id, tractor_id, load_level_id)
+		FROM entries WHERE neighbor_id=$1 AND idempotency_key LIKE 'recur:%'`, neighborID).Scan(&cost, &tractor, &machine, &references); err != nil {
+		t.Fatal(err)
+	}
+	if !dec(cost).Equal(dec("80")) || tractor != "Alter Traktor" || machine != "Altes Mähwerk" || references != 0 {
+		t.Errorf("booking = %s %q %q with %d references", cost, tractor, machine, references)
+	}
+}
+
 // A series that was set up from a booking made together with a helper repeats
 // the PAIR, not half of it — and the runner survives a helper record that is
 // gone by the time the occurrence comes due (booking the machine half rather

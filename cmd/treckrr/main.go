@@ -369,10 +369,12 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 			})
 			// Materialize any due recurring bookings (idempotent).
 			maintenanceTask(taskCtx, time.Minute, func(bg context.Context) {
-				if n, err := st.RunDueRecurring(bg); err != nil {
+				n, err := st.RunDueRecurring(bg)
+				if err != nil {
 					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("recurring generation", "err", err)
-				} else if n > 0 {
+				}
+				if n > 0 { // one failing rule does not undo the bookings of the others
 					metrics.Add(metrics.RecurringCreated, int64(n))
 					slog.Info("recurring bookings created", "count", n)
 					// These are system-created bookings (no HTTP request / user), so record a
