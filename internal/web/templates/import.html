@@ -35,7 +35,7 @@
 				<tbody>
 					{{range .Rows}}
 					<tr class="{{if not .OK}}dtable__row--bad{{end}}">
-						<td>{{if .OK}}<input type="checkbox" name="line" value="{{.Line}}" checked aria-label="Zeile {{.Line}} importieren">{{end}}</td>
+						<td>{{if .OK}}<input type="checkbox" name="line" value="{{.Line}}"{{if not $.NoneSelected}} checked{{end}} aria-label="Zeile {{.Line}} importieren">{{end}}</td>
 						<td>{{.Line}}</td><td>{{.Neighbor}}</td><td>{{.DateStr}}</td><td>{{.Task}}</td><td>{{.Unit}}</td>
 						<td class="num">{{num .Qty}}</td><td class="num">{{num .Price}}</td><td class="num">{{money .Cost}}</td>
 						<td>{{if .OK}}<span class="tag tag--paid">OK</span>{{else}}<span class="tag tag--open">{{.Err}}</span>{{end}}</td>

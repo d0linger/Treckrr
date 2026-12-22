@@ -72,8 +72,8 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
 	}
@@ -92,8 +92,10 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the optional Skonto up front (before recording anything): a
 	// percentage in [0, 10]. Out of range rejects the whole submission.
-	skonto := parseGermanDecimal(r.FormValue("skonto"))
-	if skonto.IsNegative() || skonto.GreaterThan(decimal.NewFromInt(10)) {
+	// Unreadable text is refused too: read as 0 it would drop the Skonto silently.
+	skonto, okSkonto := parseGermanDecimalOK(r.FormValue("skonto"))
+	okSkonto = okSkonto || trimmed(r, "skonto") == ""
+	if !okSkonto || skonto.IsNegative() || skonto.GreaterThan(decimal.NewFromInt(10)) {
 		s.setFlash(w, r, "error", "Skonto muss zwischen 0 und 10 % liegen.")
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
@@ -427,8 +429,8 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, back)
 		return
 	}
@@ -533,8 +535,8 @@ func (s *Server) handleInstallmentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, back)
 		return
 	}

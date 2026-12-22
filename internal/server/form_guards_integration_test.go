@@ -5,10 +5,14 @@ package server
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
+	"golang.org/x/net/html"
+
+	"github.com/d0linger/treckrr/internal/bankimport"
 )
 
 // TestCatalogRefusesUnreadablePricesIntegration: a typing mistake in a price
@@ -84,8 +88,11 @@ func TestImportWithoutTickedLineIntegration(t *testing.T) {
 	page := e.post("/entries/import/preview", url.Values{"year_id": {year}, "csv": {csv}})
 	form := url.Values{"year_id": {year}, "import_token": {extractValue(t, page, "import_token")},
 		"selection_mode": {extractValue(t, page, "selection_mode")}}
-	if body := e.post("/entries/import", form); !strings.Contains(body, "Keine Zeile ausgewählt") {
-		t.Error("no message for an empty selection")
+	// The preview stays, with its parked file and the editable text.
+	body := e.post("/entries/import", form)
+	if !strings.Contains(body, "Keine Zeile ausgewählt") || !strings.Contains(body, `name="csv"`) ||
+		strings.Contains(body, `name="line" value="2" checked`) || extractValue(t, body, "import_token") != form.Get("import_token") {
+		t.Error("an empty selection lost its message or the preview")
 	}
 	if n := len(e.bookings()); n != 0 {
 		t.Fatalf("an empty selection imported %d rows", n)
@@ -137,12 +144,164 @@ func TestPaymentImportPreviewCountsUnreadableIntegration(t *testing.T) {
 	const header = "Buchungstext;Datum;Betrag (EUR);Referenz;Verwendungszweck\n"
 	page := e.postMultipart("/payments/import/preview", "statement.csv",
 		[]byte(header+"Gutschrift;02.01.2026;1\u00a0234,56 €;;RE-1\nGutschrift;02.01.2026;zehn;;RE-2\n"))
-	for _, want := range []string{"1 Zeile(n) mit unlesbarem Betrag", "02.01.2026", "1.234,56", "RE-1"} {
+	for _, want := range []string{"1 Eintrag/Einträge ohne eindeutigen Eurobetrag", "02.01.2026", "1.234,56", "RE-1"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("preview misses %q", want)
 		}
 	}
 	if strings.Contains(page, "camt-Gutschrift(en)") {
 		t.Error("preview reports unbooked camt credits for a CSV file")
+	}
+}
+
+// TestPricePrefillsRoundTripIntegration saves price forms exactly as the page
+// prefilled them: the stored values must not change.
+func TestPricePrefillsRoundTripIntegration(t *testing.T) {
+	e := newItEnv(t)
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE machines SET working_width=2.125, cost_per_ab=1234.5678, self_cost_per_h=1500,
+		acquisition_cost=45000, residual_value=12345.67, useful_years=10, annual_hours=1200, fuel_cost_per_h=12.3456,
+		annual_maintenance=1000, annual_insurance=2000.5, annual_other_cost=3000 WHERE base_id=$1`, e.baseID64); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE load_levels SET cost_per_ps=0.3333 WHERE base_id=$1`, e.baseID64); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() (out string) {
+		t.Helper()
+		if err := e.pool.QueryRowContext(e.ctx, `SELECT
+			(SELECT string_agg(to_jsonb(m)::text, ';' ORDER BY m.id) FROM machines m WHERE base_id=$1) ||
+			(SELECT string_agg(to_jsonb(l)::text, ';' ORDER BY l.id) FROM load_levels l WHERE base_id=$1) ||
+			(SELECT string_agg(to_jsonb(t)::text, ';' ORDER BY t.id) FROM tractors t WHERE base_id=$1)`, e.baseID64).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := stored()
+	attr := func(n *html.Node, key string) string {
+		for _, a := range n.Attr {
+			if a.Key == key {
+				return a.Val
+			}
+		}
+		return ""
+	}
+	saved := 0
+	var pages []*html.Node
+	for _, section := range []string{"loads", "tractors", "machines"} {
+		doc, err := html.Parse(strings.NewReader(e.get(pricesURL(e.baseID64) + "&mode=edit&section=" + section)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages = append(pages, slices.Collect(doc.Descendants())...)
+	}
+	for _, n := range pages {
+		action := attr(n, "action")
+		if n.Data != "form" || (action != "/prices/machines" && action != "/prices/loadlevels" && action != "/prices/tractors" && !strings.HasSuffix(action, "/cost-model")) {
+			continue
+		}
+		form := url.Values{}
+		for field := range n.Descendants() {
+			if name := attr(field, "name"); field.Data == "input" && name != "" {
+				form.Set(name, attr(field, "value"))
+			}
+		}
+		if form.Get("id") == "" && !strings.HasSuffix(action, "/cost-model") {
+			continue // the form for a new record
+		}
+		e.post(action, form)
+		saved++
+		if after := stored(); after != before {
+			t.Fatalf("saving %s unchanged altered it:\n%s\n%s", action, before, after)
+		}
+	}
+	if saved < 4 {
+		t.Fatalf("found only %d price forms", saved)
+	}
+}
+
+// TestGroupedNumbersAreRefusedIntegration: "1.500" means 1500 to the person
+// typing it and 1.5 to the parser, so no money field may accept it.
+func TestGroupedNumbersAreRefusedIntegration(t *testing.T) {
+	e := newItEnv(t)
+	e.book(e.neighborID, "2026-03-05")
+	e.postIssue(e.neighborID, url.Values{"year_id": {itoa64(e.yearID64)}})
+	invoices, err := e.st.ListActiveInvoices(e.ctx, e.yearID64, e.neighborID)
+	if err != nil || len(invoices) != 1 {
+		t.Fatalf("fixture invoice: %v / %d", err, len(invoices))
+	}
+	company := url.Values{"name": {"Betrieb"}, "tax_mode": {"pauschal"}, "vat_rate": {"13"}, "travel_per_km": {"0,5"}}
+	e.post("/admin/company", company)
+	with := func(base url.Values, name, value string) url.Values {
+		form := url.Values{name: {value}}
+		for k, v := range base {
+			if k != name {
+				form[k] = v
+			}
+		}
+		return form
+	}
+	account := url.Values{"year_id": {itoa64(e.yearID64)}, "paid_on": {"2026-03-06"}, "due_on": {"2026-03-06"}, "note": {"x"},
+		"invoice_id": {itoa64(invoices[0].ID)}, "description": {"x"}, "posting_date": {"2026-03-06"}}
+	neighbor := fmt.Sprintf("/neighbors/%d", e.neighborID)
+	const grouping = "Bitte ohne Tausenderpunkt eingeben"
+	for _, tc := range []struct {
+		path string
+		form url.Values
+		want string
+	}{
+		{neighbor + "/payments", with(account, "amount", "1.500"), grouping},
+		{neighbor + "/ledger", with(account, "amount", "1.500"), grouping},
+		{neighbor + "/installments", with(account, "amount", "1.500"), grouping},
+		{neighbor + "/invoice/gutschrift", with(account, "amount", "1.500"), grouping},
+		{"/admin/company", with(company, "small_business_limit", "55.000"), grouping},
+		{"/admin/company", with(company, "travel_per_km", "0,50 €"), "Anfahrt je km muss eine nichtnegative Zahl sein."},
+		{"/admin/company", with(company, "vat_rate", "13x"), "USt-Satz muss eine nichtnegative Zahl sein."},
+		{neighbor + "/payments", with(with(account, "amount", "5"), "skonto", "2x"), "Skonto muss zwischen 0 und 10 % liegen."},
+	} {
+		if body := e.post(tc.path, tc.form); !strings.Contains(body, tc.want) {
+			t.Errorf("%s with %v lacks the message %q", tc.path, tc.form, tc.want)
+		}
+	}
+	saved, err := e.st.GetCompany(e.ctx)
+	if err != nil || saved.TravelPerKm.StringFixed(2) != "0.50" || saved.VATRate.StringFixed(2) != "13.00" || !saved.SmallBusinessLimit.IsZero() {
+		t.Errorf("a refused form changed the company settings: %+v, %v", saved, err)
+	}
+	if payments, err := e.st.ListPayments(e.ctx, e.yearID64, e.neighborID); err != nil || len(payments) != 0 {
+		t.Errorf("refused forms stored %d payments, %v", len(payments), err)
+	}
+}
+
+// TestPaymentImportKeepsInstallmentsApartIntegration imports two monthly
+// statements whose credits differ only in the date column the old hash missed.
+func TestPaymentImportKeepsInstallmentsApartIntegration(t *testing.T) {
+	e := newItEnv(t)
+	statement := func(day string) []byte {
+		return []byte("Buchungstext;Datum;Betrag (EUR);Verwendungszweck\nGutschrift;" + day + ";10,00;RATE " + e.uname + "\n")
+	}
+	january, err := bankimport.ParseCSV(statement("02.01.2026"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := func(day string) string {
+		return e.postMultipart("/payments/import/preview", "statement.csv", statement(day))
+	}
+	seen := func(hash string) {
+		t.Helper()
+		t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=$1`, hash) })
+		if _, err := e.pool.ExecContext(e.ctx, `INSERT INTO payment_imports (hash) VALUES ($1)`, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const imported = "bereits importiert"
+	seen(january[0].Hash)
+	if !strings.Contains(preview("02.01.2026"), imported) {
+		t.Error("the same statement is offered again")
+	}
+	if strings.Contains(preview("02.02.2026"), imported) {
+		t.Error("the February installment is taken for January's")
+	}
+	seen(january[0].LegacyHash)
+	if !strings.Contains(preview("02.02.2026"), imported) {
+		t.Error("a credit stored under the old hash is offered again")
 	}
 }

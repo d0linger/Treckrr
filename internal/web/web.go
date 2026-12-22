@@ -108,13 +108,10 @@ func funcMap() template.FuncMap {
 		// which HTML number inputs reject (the field would render empty), so form
 		// prefills must use this instead.
 		"numInput": func(d decimal.Decimal) string {
-			s := d.StringFixed(3)
-			if strings.Contains(s, ".") {
-				s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
-			}
-			return s
+			return d.String()
 		},
-		"date": Date,
+		"numEdit": NumEdit,
+		"date":    Date,
 		// pdate formats an optional time (nil -> ""), e.g. a passkey's LastUsed.
 		"pdate": func(t *time.Time) string {
 			if t == nil {
@@ -201,6 +198,13 @@ func Num(v decimal.Decimal) string {
 		s = strings.TrimRight(s, ",")
 	}
 	return s
+}
+
+// NumEdit formats a decimal as the prefill of a German text field. Saving the
+// form unchanged must store the same value again, so unlike Num it neither
+// rounds nor groups: the parser reads the dot of "45.000" as a decimal point.
+func NumEdit(v decimal.Decimal) string {
+	return strings.ReplaceAll(v.String(), ".", ",")
 }
 
 // Date formats a date as dd.mm.yyyy.

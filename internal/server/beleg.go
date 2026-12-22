@@ -1278,8 +1278,8 @@ func (s *Server) handleInvoiceGutschrift(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	amount := formDecimal(r, "amount").Abs()
-	if models.HasSubCent(amount) {
-		s.setFlash(w, r, "error", msgMoneyCents)
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		s.setFlash(w, r, "error", msg)
 		redirect(w, r, back)
 		return
 	}

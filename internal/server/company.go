@@ -70,7 +70,6 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		TaxID:          trimmed(r, "tax_id"),
 		TaxNote:        trimmed(r, "tax_note"),
 		TaxMode:        r.FormValue("tax_mode"),
-		VATRate:        formDecimal(r, "vat_rate"),
 		IBAN:           trimmed(r, "iban"),
 		EInvoiceStreet: trimmed(r, "einvoice_street"), EInvoiceZIP: trimmed(r, "einvoice_zip"),
 		EInvoiceTown:        trimmed(r, "einvoice_town"),
@@ -89,12 +88,25 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 	default:
 		c.TaxMode = "pauschal"
 	}
-	// Mahnspesen: nie negativ; leer/ungültig bleibt 0 (keine Spesenzeile).
-	if f := formDecimal(r, "dunning_fee_1"); f.IsPositive() {
-		c.DunningFee1 = f
-	}
-	if f := formDecimal(r, "dunning_fee_2"); f.IsPositive() {
-		c.DunningFee2 = f
+	// Empty switches a surcharge or the turnover watch off. A typing mistake must
+	// not do that, so it is refused.
+	for _, field := range []struct {
+		target      *decimal.Decimal
+		name, label string
+	}{
+		{&c.VATRate, "vat_rate", "USt-Satz"},
+		{&c.DunningFee1, "dunning_fee_1", "Mahnspesen 1. Stufe"},
+		{&c.DunningFee2, "dunning_fee_2", "Mahnspesen 2. Stufe"},
+		{&c.TravelFlat, "travel_flat", "Anfahrt pauschal"},
+		{&c.TravelPerKm, "travel_per_km", "Anfahrt je km"},
+		{&c.SmallBusinessLimit, "small_business_limit", "Kleinunternehmergrenze"},
+	} {
+		value, ok := s.catalogDecimal(w, r, field.name, field.label, false)
+		if !ok {
+			redirect(w, r, "/admin/company")
+			return
+		}
+		*field.target = value
 	}
 	// Nummernkreis (Nr. 49): Präfix strikt alphanumerisch — ein Trennzeichen im
 	// Präfix würde die Sequenz-Erkennung (split_part) brechen, deshalb harte
@@ -126,17 +138,6 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		s.tooLong(w, r, "CC-Adresse", c.MailCC, maxNameLen) {
 		redirect(w, r, "/admin/company")
 		return
-	}
-	// Anfahrt (Nr. 58): 0 = kein Zuschlag, das Formular bleibt verborgen.
-	if f := formDecimal(r, "travel_flat"); f.IsPositive() {
-		c.TravelFlat = f
-	}
-	if f := formDecimal(r, "travel_per_km"); f.IsPositive() {
-		c.TravelPerKm = f
-	}
-	// Kleinunternehmergrenze (Nr. 55): 0 = Überwachung aus.
-	if f := formDecimal(r, "small_business_limit"); f.IsPositive() {
-		c.SmallBusinessLimit = f
 	}
 	// Skonto-Angebot: 0-10 %% / 0-90 Tage; beides 0 = keine Klausel.
 	if value := trimmed(r, "skonto_pct"); value != "" {

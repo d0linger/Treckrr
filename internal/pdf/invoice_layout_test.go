@@ -3,6 +3,7 @@ package pdf
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -10,9 +11,12 @@ import (
 	"github.com/d0linger/treckrr/internal/testutil/pdftext"
 )
 
-func invoiceRuns(t *testing.T, iv *models.Invoice) []pdftext.Run {
+func invoiceRuns(t *testing.T, iv *models.Invoice, status ...InvoicePaymentStatus) []pdftext.Run {
 	t.Helper()
 	data, err := RenderInvoice(iv)
+	if len(status) > 0 {
+		data, err = RenderInvoiceWithPaymentStatus(iv, status[0])
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +108,48 @@ func TestInvoiceLongTextsStayInTheirArea(t *testing.T) {
 		}
 		if letters != 90*rows || notes != 40 {
 			t.Fatalf("%d rows: text lost, %d letters and %d notes", rows, letters, notes)
+		}
+	}
+}
+
+// TestInvoiceTaxNoteLayout covers both documents: the archive copy and the one
+// with the payment status that customers get.
+func TestInvoiceTaxNoteLayout(t *testing.T) {
+	doc, err := newDoc()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.SetFont(fontRegular, "", 9); err != nil {
+		t.Fatal(err)
+	}
+	for name, status := range map[string][]InvoicePaymentStatus{
+		"archive": nil, "customer": {{AsOf: time.Now(), Remaining: decimal.NewFromInt(5)}},
+	} {
+		for paragraphs := range 60 {
+			iv := paymentTestInvoice()
+			iv.Content.Issuer.IBAN = ""
+			iv.Content.TaxNote = strings.Repeat("GROSSBUCHSTABEN IM STEUERHINWEIS ", 5) + strings.Repeat("W", 120) + strings.Repeat("\nAbsatz", paragraphs)
+			pages, content := 0, map[int]bool{}
+			letters := 0
+			for _, r := range invoiceRuns(t, iv, status...) {
+				pages = max(pages, r.Page)
+				if r.Y >= 841.89-footerTop {
+					content[r.Page] = true
+				}
+				if !strings.Contains(r.Text, "GROSS") && !strings.Contains(r.Text, "WW") {
+					continue
+				}
+				letters += strings.Count(r.Text, "W")
+				if width, err := doc.MeasureTextWidth(r.Text); err != nil || r.X+width > pageW-marginR+0.1 {
+					t.Fatalf("%s: tax note leaves the page: %+v, %v", name, r, err)
+				}
+			}
+			if letters != 125 {
+				t.Fatalf("%s: %d letters W, want 125", name, letters)
+			}
+			if !content[pages] {
+				t.Fatalf("%s with %d paragraphs: page %d holds only the footer", name, paragraphs, pages)
+			}
 		}
 	}
 }

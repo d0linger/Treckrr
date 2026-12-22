@@ -345,18 +345,23 @@ func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.markLockedRows(r.Context(), yearID, rows)
-	okCount := 0
-	for _, row := range rows {
-		if row.OK() {
-			okCount++
-		}
-	}
 	// One-shot: the token names this exact CSV, and a re-submitted commit with
 	// it becomes a no-op row by row.
 	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadBooking, s.currentUserID(r), yearID, raw)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
+	}
+	s.render(w, r, "import", s.importPreviewPage(w, r, year, rows, raw, token))
+}
+
+// importPreviewPage is the preview of a parked CSV with every importable row ticked.
+func (s *Server) importPreviewPage(w http.ResponseWriter, r *http.Request, year *models.BillingYear, rows []importRow, raw []byte, token string) pageData {
+	okCount := 0
+	for _, row := range rows {
+		if row.OK() {
+			okCount++
+		}
 	}
 	data := s.newPage(w, r, "Import-Vorschau", "dashboard")
 	data["Year"] = year
@@ -365,7 +370,7 @@ func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 	data["Total"] = len(rows)
 	data["CSV"] = string(raw) // the correction editor's starting text only
 	data["ImportToken"] = token
-	s.render(w, r, "import", data)
+	return data
 }
 
 // importCommitSkipReason classifies a per-row CreateEntry failure. A business
@@ -480,8 +485,11 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if hasSelection && len(selected) == 0 {
-		s.setFlash(w, r, "error", "Keine Zeile ausgewählt — es wurde nichts importiert.")
-		redirect(w, r, back)
+		// Show the preview again: leaving it would discard corrections made there.
+		data := s.importPreviewPage(w, r, year, rows, raw, token)
+		data["NoneSelected"] = true
+		data["FlashKind"], data["FlashMessage"] = "error", "Keine Zeile ausgewählt — es wurde nichts importiert."
+		s.render(w, r, "import", data)
 		return
 	}
 

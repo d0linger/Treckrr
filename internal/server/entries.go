@@ -1128,8 +1128,8 @@ func ledgerFormValues(r *http.Request) (amount decimal.Decimal, description stri
 	if !amount.IsPositive() {
 		return amount, "", date, "Bitte einen Betrag größer 0 angeben."
 	}
-	if models.HasSubCent(amount) {
-		return amount, "", date, msgMoneyCents
+	if msg := moneyInputError(r.FormValue("amount"), amount); msg != "" {
+		return amount, "", date, msg
 	}
 	if r.FormValue("direction") == "credit" {
 		amount = amount.Neg() // I owe the neighbor → reduces the balance

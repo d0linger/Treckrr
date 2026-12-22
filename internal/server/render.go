@@ -11,12 +11,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
 
+	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/web"
 )
 
@@ -347,12 +349,34 @@ func (s *Server) catalogDecimal(w http.ResponseWriter, r *http.Request, name, la
 	if raw == "" && !required {
 		return decimal.Zero, true
 	}
+	if groupedThousands.MatchString(raw) {
+		s.setFlash(w, r, "error", label+": "+msgNumberGrouping)
+		return decimal.Zero, false
+	}
 	value, ok := parseGermanDecimalOK(raw)
 	if !ok || value.IsNegative() {
 		s.setFlash(w, r, "error", label+" muss eine nichtnegative Zahl sein.")
 		return decimal.Zero, false
 	}
 	return value, true
+}
+
+// groupedThousands matches "1.500": a German reader means 1500, the parser reads
+// 1.5. Fields for money and prices refuse it instead of choosing a meaning.
+var groupedThousands = regexp.MustCompile(`^\s*[+-]?[1-9]\d{0,2}\.\d{3}\s*$`)
+
+const msgNumberGrouping = "Bitte ohne Tausenderpunkt eingeben, zum Beispiel 1500 oder 1500,00."
+
+// moneyInputError explains why a typed amount cannot be used as euros and
+// cents, or returns "". raw is the text that amount was parsed from.
+func moneyInputError(raw string, amount decimal.Decimal) string {
+	switch {
+	case groupedThousands.MatchString(raw):
+		return msgNumberGrouping
+	case models.HasSubCent(amount):
+		return msgMoneyCents
+	}
+	return ""
 }
 
 // maxDecimalLen bounds the input decimal parsing will even attempt. Building the

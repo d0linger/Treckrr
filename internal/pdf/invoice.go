@@ -304,22 +304,9 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 	y += 22
 
 	if strings.TrimSpace(c.TaxNote) != "" {
-		if status == nil {
-			var err error
-			if y, err = invoiceTaxNote(pdf, c.TaxNote, y); err != nil {
-				return err
-			}
-		} else {
-			// Customer supplements need room even after unusually long tax notes.
-			for _, line := range wrap(c.TaxNote, 100) {
-				if y > 770 {
-					pdf.AddPage()
-					y = 56
-				}
-				text(marginL, y, 9, false, line)
-				y += 12
-			}
-			y += 6
+		var err error
+		if y, err = invoiceTaxNote(pdf, c.TaxNote, y); err != nil {
+			return err
 		}
 	}
 	if status != nil {
@@ -345,7 +332,7 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 	if hasSkonto {
 		bottom += 14
 	}
-	if bottom > footerTop {
+	if (hasIBAN || hasSkonto) && bottom > footerTop {
 		pdf.AddPage()
 		y = 56
 	}
