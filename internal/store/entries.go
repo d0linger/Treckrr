@@ -1278,7 +1278,8 @@ func updateEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 	return replaceEntryMachineSnapshotsTx(ctx, tx, e.ID, machineIDs)
 }
 
-// SetEntryVoided cancels or restores an entry (kept for traceability).
+// SetEntryVoided cancels or restores an entry (kept for traceability). A repeat
+// changes nothing: the first reason also tells what was voided together.
 func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reason string) error {
 	yearID, neighborID, err := s.entryAccount(ctx, id)
 	if err != nil {
@@ -1295,15 +1296,9 @@ func (s *Store) SetEntryVoided(ctx context.Context, id int64, voided bool, reaso
 	if err := lockUninvoicedEntry(ctx, tx, id); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE entries SET voided=$1, void_reason=$2 WHERE id=$3`, voided, reason, id)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE entries SET voided=$1, void_reason=$2 WHERE id=$3 AND voided<>$1`, voided, reason, id); err != nil {
 		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrNotFound
 	}
 	return tx.Commit()
 }

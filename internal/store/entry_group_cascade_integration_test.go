@@ -85,6 +85,17 @@ func TestEntryGroupCascade(t *testing.T) {
 		t.Fatalf("after void = %q, want %q", got, want)
 	}
 
+	// A repeated request keeps the first reason, or the group would fall apart.
+	if err := st.SetEntryVoided(ctx, mainID, true, "storm"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := st.SetEntryGroupVoided(ctx, mainID, true, "storm"); err != nil || len(again) != 0 {
+		t.Fatalf("repeated void took %v, %v", entryIDs(again), err)
+	}
+	if got := groupStates(t, pool, all...); !slices.Equal(got, want) {
+		t.Fatalf("after a repeated void = %q, want %q", got, want)
+	}
+
 	// Restoring from a helper reaches the machine and the other helper too.
 	linked, err = st.SetEntryGroupVoided(ctx, helpers[1], false, "")
 	if err != nil || !slices.Equal(entryIDs(linked), []int64{mainID, helpers[0]}) {
