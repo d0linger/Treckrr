@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const baseline = 'f85ca89377f22797dc66f65c37ae37943e18c18d';
@@ -12,6 +12,24 @@ function job(source, id) {
   const next = rest.slice(1).search(/^  [\w-]+:\n/m);
   return next < 0 ? rest : rest.slice(0, next + 1);
 }
+
+test('every job that runs steps has a time limit', () => {
+  const dir = new URL('../workflows/', import.meta.url);
+  for (const file of readdirSync(dir).filter((name) => name.endsWith('.yml'))) {
+    const source = read(`../workflows/${file}`);
+    for (const [, id] of source.slice(source.indexOf('\njobs:\n')).matchAll(/^  ([\w-]+):\n/gm)) {
+      const body = job(source, id);
+      if (!/^    runs-on:/m.test(body)) continue;
+      assert.match(body, /^    timeout-minutes: \d+$/m, `${file}: ${id}`);
+    }
+  }
+});
+
+test('the database scan skips only gosu and still gates', () => {
+  const runtime = job(read('../workflows/sbom.yml'), 'runtime');
+  assert.ok(runtime.includes("TRIVY_SKIP_FILES: ${{ matrix.target == 'database' && 'usr/local/bin/gosu' || '' }}"));
+  assert.match(runtime, /--ignore-unfixed --exit-code 1 "\$REF"/);
+});
 
 test('parity gate uses complete history and the fixed pre-migration implementation', () => {
   const workflow = read('../workflows/billing-parity.yml');

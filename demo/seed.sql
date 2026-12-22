@@ -83,7 +83,7 @@ BEGIN
 	END LOOP;
 
 	INSERT INTO payments (billing_year_id, neighbor_id, amount, paid_on, note, method)
-		VALUES (v_year, v_gruber, 100, DATE '2026-06-01', 'Anzahlung', 'bank');
+		VALUES (v_year, v_gruber, 100, DATE '2026-06-01', 'Anzahlung', 'überweisung');
 	INSERT INTO payments (billing_year_id, neighbor_id, amount, paid_on, note, method)
 		VALUES (v_year, v_moser, 85.68, DATE '2026-06-30', '', 'bar');
 END $$;
