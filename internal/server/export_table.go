@@ -42,6 +42,14 @@ func cellExact(d decimal.Decimal) exportCell {
 	return exportCell{strings.Replace(d.String(), ".", ",", 1), xlsx.Number(d)}
 }
 
+// cellUnitPrice looks like any other amount as long as cents express it exactly.
+func cellUnitPrice(d decimal.Decimal) exportCell {
+	if d.Equal(d.Round(2)) {
+		return cellMoney(d)
+	}
+	return cellExact(d)
+}
+
 // cellDate is a calendar day.
 func cellDate(t time.Time) exportCell { return exportCell{web.Date(t), xlsx.Date(t)} }
 

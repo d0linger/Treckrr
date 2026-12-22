@@ -135,7 +135,7 @@ func entriesTable(sheet string, entries []models.Entry, names map[int64]string) 
 		}
 		t.add(cellText(names[e.NeighborID]), cellDate(e.Date), cellText(e.TaskLabel), cellText(e.TractorLabel),
 			cellText(e.LoadLabel), cellText(e.MachineLabels), cellText(e.Unit), cellExact(e.Quantity),
-			cellExact(e.UnitPrice), cellMoney(e.Cost), cellText(e.Note))
+			cellUnitPrice(e.UnitPrice), cellMoney(e.Cost), cellText(e.Note))
 		total = total.Add(e.Cost)
 	}
 	empty := cellEmpty()

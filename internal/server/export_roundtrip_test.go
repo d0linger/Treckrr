@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/models"
+	"github.com/d0linger/treckrr/internal/xlsx"
 )
 
 // TestBookingExportImportsUnchanged: quantity and unit price are the factors of
@@ -34,5 +36,17 @@ func TestBookingExportImportsUnchanged(t *testing.T) {
 	if got := importEntry(rows[0], 1, "t"); !got.Quantity.Equal(entry.Quantity) || !got.UnitPrice.Equal(entry.UnitPrice) || !got.Cost.Equal(entry.Cost) {
 		t.Fatalf("re-imported %s × %s = %s, want %s × %s = %s",
 			got.Quantity, got.UnitPrice, got.Cost, entry.Quantity, entry.UnitPrice, entry.Cost)
+	}
+}
+
+// TestUnitPriceCellFormat: prices in whole cents keep the money format in the
+// workbook, others show all their digits.
+func TestUnitPriceCellFormat(t *testing.T) {
+	cents, exact := decimal.NewFromInt(46), decimal.RequireFromString("0.125")
+	if got := cellUnitPrice(cents); got.csv != "46,00" || !reflect.DeepEqual(got.cell, xlsx.Money(cents)) {
+		t.Errorf("price in cents = %+v, want a money cell", got)
+	}
+	if got := cellUnitPrice(exact); got.csv != "0,125" || !reflect.DeepEqual(got.cell, xlsx.Number(exact)) {
+		t.Errorf("exact price = %+v, want an unrounded number", got)
 	}
 }
