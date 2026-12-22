@@ -49,6 +49,7 @@ func RenderStatement(s StatementData) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	setFooter(pdf, s.IssuerName, s.IssuerAddress, "", "")
 	pdf.AddPage()
 	right := pageW - marginR
 	y := 48.0
@@ -171,7 +172,6 @@ func RenderStatement(s StatementData) ([]byte, error) {
 		}
 	}
 
-	gfooter(pdf, s.IssuerName, s.IssuerAddress, "", "")
 	var buf bytes.Buffer
 	if _, err := pdf.WriteTo(&buf); err != nil {
 		return nil, err

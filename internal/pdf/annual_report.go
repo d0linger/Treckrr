@@ -72,6 +72,7 @@ func RenderAnnualReport(a AnnualReport) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	setFooter(pdf, a.IssuerName, a.IssuerAddress, "", "")
 	pdf.AddPage()
 	right := pageW - marginR
 	y := 48.0
@@ -275,7 +276,6 @@ func RenderAnnualReport(a AnnualReport) ([]byte, error) {
 		y += 14
 	}
 
-	gfooter(pdf, a.IssuerName, a.IssuerAddress, "", "")
 	var buf bytes.Buffer
 	if _, err := pdf.WriteTo(&buf); err != nil {
 		return nil, err

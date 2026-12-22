@@ -112,6 +112,42 @@ func TestInvoiceLongTextsStayInTheirArea(t *testing.T) {
 	}
 }
 
+// TestInvoicePagesRepeatHeadingsAndFooter: a page of a long invoice still says
+// what its columns mean and who issued it.
+func TestInvoicePagesRepeatHeadingsAndFooter(t *testing.T) {
+	iv := paymentTestInvoice()
+	line := iv.Content.Lines[0]
+	iv.Content.Lines = nil
+	for range 120 {
+		iv.Content.Lines = append(iv.Content.Lines, line)
+	}
+	type page struct{ lines, headings, footers int }
+	pages := map[int]*page{}
+	for _, r := range invoiceRuns(t, iv) {
+		p := pages[r.Page]
+		if p == nil {
+			p = &page{}
+			pages[r.Page] = p
+		}
+		switch {
+		case r.Text == "Datum · Leistung":
+			p.headings++
+		case strings.Contains(r.Text, line.Label):
+			p.lines++
+		case r.Y < 841.89-footerTop && strings.Contains(r.Text, iv.Content.Issuer.Name):
+			p.footers++
+		}
+	}
+	if len(pages) < 3 {
+		t.Fatalf("fixture spans %d pages, want at least 3", len(pages))
+	}
+	for n, p := range pages {
+		if p.footers != 1 || (p.lines > 0) != (p.headings == 1) {
+			t.Errorf("page %d: %+v, want one footer, and one heading above its lines", n, *p)
+		}
+	}
+}
+
 // TestInvoiceLabelLongerThanAPage: bookings from before the length limit may
 // carry any text.
 func TestInvoiceLabelLongerThanAPage(t *testing.T) {
