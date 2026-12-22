@@ -261,6 +261,9 @@ deletes its data so the next start is fresh.
 
 </details>
 
+Switches take `true` or `false` (also `1`/`0`, `yes`/`no`, `on`/`off`). Any other
+value stops the start with a message that names the variable.
+
 The backup schedule is a cron expression set in **Admin → Backup**, not an
 environment variable.
 

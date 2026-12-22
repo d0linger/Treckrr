@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	netmail "net/mail"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -143,11 +144,15 @@ func (c *Config) MailEnabled() bool {
 	return strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != ""
 }
 
-func transportTLS(key string) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(getenv(key, "true"))) {
-	case "true":
+// parseBool reads a switch. Anything unclear is refused: a misspelled value that
+// counted as "off" would silently drop a protection or leave DEMO_MODE disabled.
+func parseBool(key string, fallback bool) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "":
+		return fallback, nil
+	case "true", "1", "yes", "on":
 		return true, nil
-	case "false":
+	case "false", "0", "no", "off":
 		return false, nil
 	default:
 		return false, fmt.Errorf("%s must be true or false", key)
@@ -156,25 +161,12 @@ func transportTLS(key string) (bool, error) {
 
 // Load reads configuration from the environment and validates required values.
 func Load() (*Config, error) {
-	s3TLS, err := transportTLS("S3_USE_SSL")
-	if err != nil {
-		return nil, err
-	}
-	smtpTLS, err := transportTLS("SMTP_STARTTLS")
-	if err != nil {
-		return nil, err
-	}
 	c := &Config{
 		Port:                getenv("APP_PORT", "8080"),
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		SessionSecret:       os.Getenv("SESSION_SECRET"),
-		CookieSecure:        strings.EqualFold(getenv("COOKIE_SECURE", "true"), "true"),
-		TrustProxy:          strings.EqualFold(getenv("TRUST_PROXY", "false"), "true"),
-		ProxySetsHSTS:       strings.EqualFold(os.Getenv("PROXY_SETS_HSTS"), "true"),
-		AllowInsecureHTTP:   strings.EqualFold(getenv("ALLOW_INSECURE_HTTP", "false"), "true"),
 		AdminUsername:       getenv("ADMIN_USERNAME", "admin"),
 		AdminPassword:       os.Getenv("ADMIN_PASSWORD"),
-		AdminPasswordReset:  strings.EqualFold(getenv("ADMIN_PASSWORD_RESET", "false"), "true"),
 		BackupStatusFile:    getenv("BACKUP_STATUS_FILE", "/backups/status.json"),
 		BackupEncryptionKey: os.Getenv("BACKUP_ENCRYPTION_KEY"),
 		BackupDir:           getenv("BACKUP_DIR", "/backups"),
@@ -187,7 +179,6 @@ func Load() (*Config, error) {
 		S3AccessKey:         os.Getenv("S3_ACCESS_KEY"),
 		S3SecretKey:         os.Getenv("S3_SECRET_KEY"),
 		S3Prefix:            os.Getenv("S3_PREFIX"),
-		S3UseSSL:            s3TLS,
 		RPID:                getenv("RP_ID", "localhost"),
 		RPOrigin:            getenv("RP_ORIGIN", "http://localhost:8080"),
 		MetricsToken:        os.Getenv("METRICS_TOKEN"),
@@ -196,11 +187,29 @@ func Load() (*Config, error) {
 		SMTPUser:            os.Getenv("SMTP_USER"),
 		SMTPPassword:        os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:            os.Getenv("SMTP_FROM"),
-		SMTPStartTLS:        smtpTLS,
-		DemoMode:            strings.EqualFold(getenv("DEMO_MODE", "false"), "true"),
-		UpdateCheck:         strings.EqualFold(getenv("UPDATE_CHECK", "false"), "true"),
 		UpdateCheckURL:      strings.TrimSpace(getenv("UPDATE_CHECK_URL", DefaultUpdateCheckURL)),
 		RetentionYears:      getenvInt("RETENTION_YEARS", 7),
+	}
+	for _, option := range []struct {
+		target   *bool
+		key      string
+		fallback bool
+	}{
+		{&c.CookieSecure, "COOKIE_SECURE", true},
+		{&c.TrustProxy, "TRUST_PROXY", false},
+		{&c.ProxySetsHSTS, "PROXY_SETS_HSTS", false},
+		{&c.AllowInsecureHTTP, "ALLOW_INSECURE_HTTP", false},
+		{&c.AdminPasswordReset, "ADMIN_PASSWORD_RESET", false},
+		{&c.S3UseSSL, "S3_USE_SSL", true},
+		{&c.SMTPStartTLS, "SMTP_STARTTLS", true},
+		{&c.DemoMode, "DEMO_MODE", false},
+		{&c.UpdateCheck, "UPDATE_CHECK", false},
+	} {
+		value, err := parseBool(option.key, option.fallback)
+		if err != nil {
+			return nil, err
+		}
+		*option.target = value
 	}
 	if c.RetentionYears < 1 || c.RetentionYears > 30 {
 		return nil, fmt.Errorf("RETENTION_YEARS must be between 1 and 30 full years")
@@ -261,6 +270,10 @@ func Load() (*Config, error) {
 	}
 	if c.TrustProxy && len(c.TrustedProxies) == 0 {
 		return nil, fmt.Errorf("TRUST_PROXY=true requires at least one TRUSTED_PROXIES CIDR")
+	}
+	if origin, err := url.Parse(c.RPOrigin); c.TrustProxy && err == nil && origin.Hostname() == "localhost" {
+		slog.Warn("TRUST_PROXY=true, but RP_ORIGIN still names localhost: passkeys and links in e-mails do not work under the public address",
+			"rp_origin", c.RPOrigin)
 	}
 	if c.AllowInsecureHTTP && (c.CookieSecure || c.TrustProxy) {
 		return nil, fmt.Errorf("ALLOW_INSECURE_HTTP=true is only valid with COOKIE_SECURE=false and TRUST_PROXY=false")
