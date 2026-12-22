@@ -362,13 +362,3 @@ func TestRecurringWithPersonIntegration(t *testing.T) {
 		})
 	}
 }
-
-// groupMembers returns the helpers of a machine booking.
-func groupMembers(t *testing.T, st *store.Store, mainID int64) []int64 {
-	t.Helper()
-	helpers, err := st.EntryCompanions(t.Context(), mainID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return entryIDs(helpers)
-}

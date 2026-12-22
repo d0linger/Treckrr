@@ -35,14 +35,6 @@ func groupStates(t *testing.T, pool *sql.DB, ids ...int64) []string {
 	return out
 }
 
-func entryIDs(entries []models.Entry) []int64 {
-	ids := make([]int64, len(entries))
-	for i, e := range entries {
-		ids[i] = e.ID
-	}
-	return ids
-}
-
 // TestEntryGroupCascade covers a booking with several people: all of them follow
 // a void, and a restore brings back only those voided together. A helper removed
 // by an edit must stay out, or the neighbor is charged for work nobody did.
