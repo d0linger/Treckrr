@@ -120,9 +120,9 @@ func refPatterns(targets []store.InvoiceRefTarget) []refPattern {
 	return patterns
 }
 
-// namedInvoices returns one invoice per account (neighbor and year) that the
-// text names. A reference that was found is cut out, so a shorter one inside it
-// (2026-1 in 2026-1-B) does not count as another invoice.
+// namedInvoices returns the invoices that the text names. A reference that was
+// found is cut out, so a shorter one inside it (2026-1 in 2026-1-B) does not
+// count as another invoice.
 func namedInvoices(patterns []refPattern, text string) []store.InvoiceRefTarget {
 	var named []store.InvoiceRefTarget
 	found := make(map[string]bool) // two years may use the same number
@@ -131,13 +131,19 @@ func namedInvoices(patterns []refPattern, text string) []store.InvoiceRefTarget 
 			found[p.t.PaymentReference] = true
 			text = p.re.ReplaceAllString(text, "$1 $2")
 		}
-		if found[p.t.PaymentReference] && !slices.ContainsFunc(named, func(n store.InvoiceRefTarget) bool {
-			return n.NeighborID == p.t.NeighborID && n.YearID == p.t.YearID
-		}) {
+		if found[p.t.PaymentReference] {
 			named = append(named, p.t)
 		}
 	}
 	return named
+}
+
+// severalAccounts reports whether the invoices belong to more than one neighbor
+// or year.
+func severalAccounts(invoices []store.InvoiceRefTarget) bool {
+	return slices.ContainsFunc(invoices, func(t store.InvoiceRefTarget) bool {
+		return t.NeighborID != invoices[0].NeighborID || t.YearID != invoices[0].YearID
+	})
 }
 
 // matchTxns resolves each transaction by the invoice reference in the remittance
@@ -179,9 +185,9 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
 			MaybeImported: states[n] == bankimport.Unclear}
 		switch named := namedInvoices(patterns, t.Reference); {
-		case row.MaybeImported || len(named) > 1:
+		case row.MaybeImported || severalAccounts(named):
 			row.Suggested = named
-		case len(named) == 1:
+		case len(named) > 0:
 			row.assign(named[0], "Referenz")
 		case t.IBAN != "":
 			// A payer IBAN requests FIFO in one year, never a preference for an
