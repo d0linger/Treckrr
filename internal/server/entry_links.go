@@ -10,7 +10,7 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
-const msgLinkedInvoiceLocked = "Eine der verknüpften Buchungen ist in einer Rechnung festgeschrieben. Nichts geändert — für Korrekturen bitte die zugehörige Rechnung stornieren."
+const msgLinkedInvoiceLocked = "Eine der betroffenen Buchungen ist in einer Rechnung festgeschrieben. Nichts geändert — für Korrekturen bitte die zugehörige Rechnung stornieren."
 
 // entryLink names one linked booking on a booking card.
 type entryLink struct {
