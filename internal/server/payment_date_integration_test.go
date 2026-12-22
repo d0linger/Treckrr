@@ -90,8 +90,10 @@ func TestMistypedDatesIntegration(t *testing.T) {
 	if got := payments(); got != "2026-06-03" {
 		t.Errorf("payment days = %q, want the first one unchanged", got)
 	}
+	started := time.Now().Format(time.DateOnly)
 	e.post(neighbor+"/payments", account("paid_on", ""))
-	if got, today := payments(), time.Now().Format(time.DateOnly); !strings.Contains(got, today) || !strings.Contains(got, "2026-06-03") {
+	got, today := payments(), time.Now().Format(time.DateOnly)
+	if !strings.Contains(got, "2026-06-03") || (!strings.Contains(got, started) && !strings.Contains(got, today)) {
 		t.Errorf("payment days = %q, want also today (%s)", got, today)
 	}
 }

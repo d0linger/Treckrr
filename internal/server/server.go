@@ -281,10 +281,11 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 					return
 				}
 				limit = maxBackupUpload()
-				// The global 30 s timeouts are too short to receive, decrypt and
-				// check a dump, and csrf reads the body before the handler runs.
-				extendReadDeadline(w, 10*time.Minute)
-				extendWriteDeadline(w, 20*time.Minute)
+				// The global 30 s timeouts are too short to receive a dump, and csrf
+				// reads the body before the handler runs. The extra minute is for
+				// its answer; the handler allows itself the time for the restore.
+				extendReadDeadline(w, backupUploadTime)
+				extendWriteDeadline(w, backupUploadTime+time.Minute)
 			} else if isPhotoUploadPath(r.URL.Path) {
 				// A phone photo exceeds 1 MiB; allow more, but only for an
 				// authenticated user (no pre-auth large-body parse).
@@ -850,6 +851,9 @@ func extendWriteDeadline(w http.ResponseWriter, d time.Duration) {
 			"err", sanitizeLog(err.Error()))
 	}
 }
+
+// backupUploadTime is how long a client may take to send a backup file.
+const backupUploadTime = 10 * time.Minute
 
 // extendReadDeadline gives an upload more time than the global ReadTimeout.
 func extendReadDeadline(w http.ResponseWriter, d time.Duration) {

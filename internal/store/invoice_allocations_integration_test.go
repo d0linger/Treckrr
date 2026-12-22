@@ -368,13 +368,14 @@ func TestMultiInvoiceAllocationReversalIntegration(t *testing.T) {
 		JOIN payment_import_rows r ON r.payment_id=p.id WHERE r.id=$1`, rows[0]).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
+	started := time.Now().Format(time.DateOnly)
 	if _, _, err := f.store.ReverseImportedPayment(t.Context(), rows[0]); err != nil {
 		t.Fatal(err)
 	}
 	var reversedOn string
 	if err := f.pool.QueryRowContext(t.Context(), `SELECT p.paid_on::text FROM payments p
 		JOIN payment_import_rows r ON r.reversal_payment_id=p.id WHERE r.id=$1`, rows[0]).Scan(&reversedOn); err != nil ||
-		reversedOn != time.Now().Format(time.DateOnly) {
+		(reversedOn != started && reversedOn != time.Now().Format(time.DateOnly)) {
 		t.Errorf("reversal dated %s, %v, want today", reversedOn, err)
 	}
 	assertMultiAllocation(t, f, map[int64]string{f.first.ID: "100", f.second.ID: "150"}, "250")

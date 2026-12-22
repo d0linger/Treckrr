@@ -103,6 +103,31 @@ func TestReadFlashAcceptsOwnCookie(t *testing.T) {
 	}
 }
 
+// TestLongFlashIsShortened: a message that does not fit into the cookie is shown
+// shortened, not dropped, and the undo target stays intact.
+func TestLongFlashIsShortened(t *testing.T) {
+	s := testServer()
+	for _, undo := range []string{"", "/payments/1/restore"} {
+		for _, char := range []string{"a", "ü", "€", "|"} {
+			rr := httptest.NewRecorder()
+			s.setFlashUndo(rr, httptest.NewRequest(http.MethodPost, "/", nil), "error", "Gespann: "+strings.Repeat(char, 2000), undo)
+			c, err := http.ParseSetCookie(rr.Header().Get("Set-Cookie"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.Value) > maxFlashCookieLen || len(c.Value) < maxFlashCookieLen-20 {
+				t.Errorf("cookie of %d bytes, want just under %d", len(c.Value), maxFlashCookieLen)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+			msg, kind, gotUndo := s.readFlash(httptest.NewRecorder(), r)
+			if !strings.HasPrefix(msg, "Gespann: "+char+char) || !strings.HasSuffix(msg, char+"…") || kind != "error" || gotUndo != undo {
+				t.Errorf("%q: got %q (%s, undo %q)", char, msg, kind, gotUndo)
+			}
+		}
+	}
+}
+
 // Even a validly-signed flash may not point its undo POST off-origin.
 func TestReadFlashRejectsOffOriginUndoTarget(t *testing.T) {
 	s := testServer()

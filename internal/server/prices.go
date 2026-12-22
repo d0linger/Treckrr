@@ -598,7 +598,7 @@ func (s *Server) catalogFailure(w http.ResponseWriter, r *http.Request, err erro
 	var used *store.RigPartError
 	switch {
 	case errors.As(err, &used):
-		s.setFlash(w, r, "error", "Wird noch in einem Gespann verwendet ("+strings.Join(used.Rigs, ", ")+"). Bitte zuerst dort ersetzen oder das Gespann löschen.")
+		s.setFlash(w, r, "error", "Wird noch in einem Gespann verwendet. Bitte zuerst dort ersetzen oder das Gespann löschen: "+strings.Join(used.Rigs, ", "))
 	case errors.Is(err, store.ErrBaseLocked):
 		s.setFlash(w, r, "error", msgBaseLocked)
 	case errors.Is(err, store.ErrNotFound):

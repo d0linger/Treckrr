@@ -592,6 +592,10 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	s.backupUpload(w, r, true)
 }
 
+// restoreStepTime limits each of the two steps of a restore: checking the file,
+// and replacing the database.
+const restoreStepTime = 10 * time.Minute
+
 // backupUpload is the shared upload+decrypt+validate flow. When doRestore is
 // true and the typed confirmation matches, it restores over the live DB.
 func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore bool) {
@@ -607,6 +611,9 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		return
 	}
 	defer cleanup()
+	// Counted from here, after the upload: a restore whose answer is lost could be
+	// repeated and would then overwrite newer work.
+	extendWriteDeadline(w, 2*restoreStepTime+time.Minute)
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		s.setFlash(w, r, "error", "Bitte den Backup-Schlüssel eingeben.")
@@ -652,7 +659,7 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
 	defer cancel()
 	if doRestore {
 		if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
@@ -695,7 +702,7 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	// A restore is destructive (drop + recreate). Detach from the request context
 	// so a client disconnect can't cancel pg_restore mid-way and leave the DB
 	// half-restored; give it its own fresh deadline.
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), restoreStepTime)
 	defer rcancel()
 	// [T-05] Enter maintenance mode for the whole restore + reconcile: other requests
 	// get a 503 so none can read/write a half-restored schema. This admin request

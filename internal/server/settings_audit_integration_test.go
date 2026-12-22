@@ -47,6 +47,14 @@ func TestSettingsAuditNamesEveryChangeIntegration(t *testing.T) {
 		e.post("/admin/company", company)
 	}
 
+	company.Set("skonto_pct", "2,5")
+	e.post("/admin/company", company)
+	company.Set("skonto_pct", "2,54") // stored with one decimal, so nothing changes
+	e.post("/admin/company", company)
+	if got := last("update", "company", 1); got != "Betriebsdaten aktualisiert" {
+		t.Errorf("unchanged after rounding: detail = %q", got)
+	}
+
 	neighbor := url.Values{"name": {"Nachbar " + e.uname}}
 	path := fmt.Sprintf("/neighbors/%d/update", e.neighborID)
 	e.post(path, neighbor)

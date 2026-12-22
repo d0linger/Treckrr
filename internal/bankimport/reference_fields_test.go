@@ -82,6 +82,10 @@ func TestCSVDelimiterFromHeader(t *testing.T) {
 	if err != nil || len(txns) != 1 || txns[0].Amount.String() != "150" {
 		t.Fatalf("commas in a quoted column name = %+v, %v", txns, err)
 	}
+	txns, err = ParseCSV([]byte("\"Datum, Buchungsdatum\",\"Betrag (EUR)\",\"Verwendungszweck; Info; Mehr\nText\"\n03.06.2026,\"150,00\",Heu\n"))
+	if err != nil || len(txns) != 1 || txns[0].Amount.String() != "150" {
+		t.Fatalf("line break in a quoted column name = %+v, %v", txns, err)
+	}
 	txns, err = ParseCSV([]byte("Datum,Betrag,Verwendungszweck\n03.06.2026,150.00,Heu; Stroh; Silage; Mais; Weizen\n"))
 	if err != nil || len(txns) != 1 || txns[0].Amount.String() != "150" {
 		t.Fatalf("comma file = %+v, %v", txns, err)

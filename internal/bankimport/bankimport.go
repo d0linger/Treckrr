@@ -287,21 +287,36 @@ func ParseCSV(data []byte) ([]Txn, error) {
 	return txns, err
 }
 
-var csvQuoted = regexp.MustCompile(`"[^"]*"`)
+// csvDelimiter returns the separator of the header. Only the header decides:
+// amounts and texts below it may hold more commas. Quoted column names do not
+// count, and one may contain a line break.
+func csvDelimiter(text string) rune {
+	quoted, surplus := false, 0
+scan:
+	for _, c := range strings.TrimLeft(text, "\r\n") {
+		switch {
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == ',':
+			surplus++
+		case c == ';':
+			surplus--
+		case c == '\n':
+			break scan
+		}
+	}
+	if surplus > 0 {
+		return ','
+	}
+	return ';'
+}
 
 // parseCSV also counts the rows whose amount cell holds something unreadable.
 func parseCSV(data []byte) ([]Txn, int, error) {
 	text := strings.TrimPrefix(string(data), "\uFEFF")
-	delim := ';'
-	// Only the header decides: amounts and texts below it may hold more commas,
-	// and so may a quoted column name.
-	header, _, _ := strings.Cut(strings.TrimLeft(text, "\r\n"), "\n")
-	header = csvQuoted.ReplaceAllString(header, "")
-	if strings.Count(header, ",") > strings.Count(header, ";") {
-		delim = ','
-	}
 	cr := csv.NewReader(strings.NewReader(text))
-	cr.Comma = delim
+	cr.Comma = csvDelimiter(text)
 	cr.FieldsPerRecord = -1
 	var rows [][]string
 	for {

@@ -202,7 +202,11 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
 	} else {
 		detail := "Betriebsdaten aktualisiert"
-		if beforeErr == nil {
+		// The database rounds to the decimals of its columns, so the trail compares
+		// what is stored, not what was typed.
+		stored, storedErr := s.store.GetCompany(r.Context())
+		if beforeErr == nil && storedErr == nil {
+			c = stored
 			// Business fields are logged in clear (as neighbor UID already is). The
 			// IBAN is handled separately (masked, and robust to same-tail swaps) by
 			// ibanChangeMarker, so it is not passed to diffFields.

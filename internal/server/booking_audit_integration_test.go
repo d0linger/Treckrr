@@ -295,7 +295,7 @@ func TestEditKeepsOrphanedRigPriceIntegration(t *testing.T) {
 	booked := e.bookings()[0]
 	for part, id := range map[string]int64{"tractors": e.tractorID, "loadlevels": e.loadID, "machines": e.machineID} {
 		page := e.post(fmt.Sprintf("/prices/%s/%d/delete", part, id), url.Values{"base_id": {itoa64(e.baseID64)}})
-		if !strings.Contains(page, "Wird noch in einem Gespann verwendet (IT-Gespann)") {
+		if !strings.Contains(page, "Bitte zuerst dort ersetzen oder das Gespann löschen: IT-Gespann") {
 			t.Errorf("%s: no message that a rig still uses it", part)
 		}
 	}

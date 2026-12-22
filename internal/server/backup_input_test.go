@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/d0linger/treckrr/internal/backup"
 )
@@ -26,6 +27,25 @@ func multipartKeyRequest(t *testing.T, path, key string) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, path, &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	return req
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	write time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error { d.write = t; return nil }
+
+// TestRestoreAnswerDeadlineStartsAfterUpload: however long the upload took, the
+// time for the answer covers both steps of the restore.
+func TestRestoreAnswerDeadlineStartsAfterUpload(t *testing.T) {
+	s := testServer()
+	s.backup = backup.New(backup.Options{EncKey: "not-a-real-secret"}, nil)
+	rr := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder(), write: time.Now().Add(time.Second)}
+	s.handleBackupRestore(rr, multipartKeyRequest(t, "/admin/backup/restore", ""))
+	if left := time.Until(rr.write); left <= 2*restoreStepTime {
+		t.Errorf("time for the answer = %s, want more than %s", left, 2*restoreStepTime)
+	}
 }
 
 // TestOversizedBackupKeyRejected proves the backup-key length guard (PR #104):
