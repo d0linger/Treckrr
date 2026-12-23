@@ -3,6 +3,7 @@
 package backup_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -101,7 +102,7 @@ func TestReleaseDoesNotWaitForHangingProbeIntegration(t *testing.T) {
 	defer proxy.Close()
 	var silent atomic.Bool // the proxy swallows what the database answers
 	swallowed := make(chan struct{}, 1)
-	database := dburl.Host
+	database := net.JoinHostPort(dburl.Hostname(), cmp.Or(dburl.Port(), "5432"))
 	go func() {
 		for {
 			client, err := proxy.Accept()

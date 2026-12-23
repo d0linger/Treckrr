@@ -113,7 +113,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, "/admin/company")
 			return
 		}
-		*field.target = value
+		*field.target = value.Round(2) // as stored, so the audit log names what is saved
 	}
 	if c.VATRate.GreaterThan(decimal.NewFromInt(100)) {
 		s.setFlash(w, r, "error", "Der USt-Satz darf höchstens 100 % betragen.")
@@ -178,7 +178,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, "/admin/company")
 			return
 		}
-		c.SkontoPct = pct
+		c.SkontoPct = pct.Round(1) // as stored
 	}
 	if s.tooLong(w, r, "Name", c.Name, maxNameLen) ||
 		s.tooLong(w, r, "Adresse", c.Address, maxNoteLen) ||
@@ -202,11 +202,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
 	} else {
 		detail := "Betriebsdaten aktualisiert"
-		// The database rounds to the decimals of its columns, so the trail compares
-		// what is stored, not what was typed.
-		stored, storedErr := s.store.GetCompany(r.Context())
-		if beforeErr == nil && storedErr == nil {
-			c = stored
+		if beforeErr == nil {
 			// Business fields are logged in clear (as neighbor UID already is). The
 			// IBAN is handled separately (masked, and robust to same-tail swaps) by
 			// ibanChangeMarker, so it is not passed to diffFields.

@@ -228,6 +228,9 @@ func (e *itEnv) purge(uname string) {
 	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM neighbors WHERE name LIKE '%'||$1`, uname); err != nil {
 		e.t.Fatalf("purge neighbors: %v", err)
 	}
+	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM persons WHERE name LIKE '%'||$1`, uname); err != nil {
+		e.t.Fatalf("purge persons: %v", err)
+	}
 	// audit_log.user_id is ON DELETE SET NULL, i.e. an UPDATE — which 0036's
 	// append-only trigger forbids unconditionally. The only sanctioned removal is
 	// a DELETE under the treckrr.allow_audit_prune flag (the same opt-in the

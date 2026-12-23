@@ -536,12 +536,12 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Backups sind nicht konfiguriert.")
 		return
 	}
-	cleanup, err := readBackupUpload(w, r)
+	ctx, cleanup, err := readBackupUpload(w, r)
+	defer cleanup()
 	if err != nil {
 		reply(false, "Upload fehlgeschlagen (Datei zu groß?).")
 		return
 	}
-	defer cleanup()
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		reply(false, "Bitte den Backup-Schlüssel eingeben.")
@@ -568,8 +568,6 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Entschlüsselung fehlgeschlagen — falscher Schlüssel oder beschädigte Datei.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
-	defer cancel()
 	objects, err := s.backup.ValidateArchive(ctx, raw)
 	if err != nil {
 		reply(false, "Kein gültiges Backup-Archiv: "+sanitizeLog(err.Error()))
@@ -592,17 +590,19 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	s.backupUpload(w, r, true)
 }
 
-// restoreStepTime limits each of the two steps of a restore: checking the file,
-// and replacing the database.
+// restoreStepTime limits each of the two steps of a restore: decrypting and
+// checking the file, and replacing the database.
 const restoreStepTime = 10 * time.Minute
 
-// readBackupUpload parses the upload and starts the time for the answer only
-// then, however long the upload took: a restore whose answer is lost could be
-// repeated and would then overwrite newer work.
-func readBackupUpload(w http.ResponseWriter, r *http.Request) (cleanup func(), err error) {
-	cleanup, err = parseUpload(r)
+// readBackupUpload parses the upload. Only then, however long the upload took,
+// the time for the answer starts, and with it the first step, which ctx limits.
+// A restore whose answer is lost could be repeated and would then overwrite
+// newer work. The caller always runs cleanup.
+func readBackupUpload(w http.ResponseWriter, r *http.Request) (ctx context.Context, cleanup func(), err error) {
+	removeFiles, err := parseUpload(r)
 	extendWriteDeadline(w, 2*restoreStepTime+time.Minute)
-	return cleanup, err
+	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
+	return ctx, func() { cancel(); removeFiles() }, err
 }
 
 // backupUpload is the shared upload+decrypt+validate flow. When doRestore is
@@ -613,13 +613,13 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	cleanup, err := readBackupUpload(w, r)
+	ctx, cleanup, err := readBackupUpload(w, r)
+	defer cleanup()
 	if err != nil {
 		s.setFlash(w, r, "error", "Upload fehlgeschlagen (Datei zu groß?).")
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	defer cleanup()
 	key := r.FormValue("key")
 	if strings.TrimSpace(key) == "" {
 		s.setFlash(w, r, "error", "Bitte den Backup-Schlüssel eingeben.")
@@ -665,8 +665,6 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
-	defer cancel()
 	if doRestore {
 		if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
 			s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")

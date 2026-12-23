@@ -50,6 +50,7 @@ func TestSettingsAuditNamesEveryChangeIntegration(t *testing.T) {
 	company.Set("skonto_pct", "2,5")
 	e.post("/admin/company", company)
 	company.Set("skonto_pct", "2,54") // stored with one decimal, so nothing changes
+	company.Set("vat_rate", "13,004") // and this one with two
 	e.post("/admin/company", company)
 	if got := last("update", "company", 1); got != "Betriebsdaten aktualisiert" {
 		t.Errorf("unchanged after rounding: detail = %q", got)
