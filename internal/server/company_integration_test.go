@@ -184,6 +184,18 @@ func TestCompanyDecimalLimitsIntegration(t *testing.T) {
 	}
 }
 
+// TestCompanyVATLimitIntegration: the limit applies to what was typed, not to
+// the value the database would round it to.
+func TestCompanyVATLimitIntegration(t *testing.T) {
+	e := newItEnv(t)
+	for typed, refused := range map[string]bool{"100": false, "100,004": true} {
+		page := e.post("/admin/company", url.Values{"name": {"Hof"}, "vat_rate": {typed}})
+		if strings.Contains(page, "höchstens 100 %") != refused {
+			t.Errorf("VAT rate %s: refused = %t, want %t", typed, !refused, refused)
+		}
+	}
+}
+
 // TestCompanyIBANIntegration: the grouping is printed as typed, anything else
 // about the spelling is normalized.
 func TestCompanyIBANIntegration(t *testing.T) {

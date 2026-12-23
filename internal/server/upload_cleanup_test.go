@@ -24,12 +24,14 @@ func TestLargeUploadLeavesNoTempFile(t *testing.T) {
 	token := s.csrfToken(probe)
 
 	for _, tc := range []struct {
-		name, header, field string
-		status              int
+		name, header, field, query string
+		status                     int
 	}{
-		{"token in the form", "", token, http.StatusOK},
-		{"token in the header", token, "", http.StatusOK},
-		{"refused token", "", "wrong", http.StatusForbidden},
+		{"token in the form", "", token, "", http.StatusOK},
+		{"token in the header", token, "", "", http.StatusOK},
+		{"refused token", "", "wrong", "", http.StatusForbidden},
+		// Go stores the files and then reports the address.
+		{"unreadable address", token, "", "?%zz", http.StatusBadRequest},
 	} {
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
@@ -44,7 +46,8 @@ func TestLargeUploadLeavesNoTempFile(t *testing.T) {
 			r = r.WithContext(r.Context())
 			cleanup, err := parseUpload(r)
 			if err != nil {
-				t.Fatal(err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
 			defer cleanup()
 			entries, _ := os.ReadDir(dir)
@@ -58,7 +61,7 @@ func TestLargeUploadLeavesNoTempFile(t *testing.T) {
 				t.Errorf("%s: read %d bytes", tc.name, n)
 			}
 		}))
-		req := httptest.NewRequest(http.MethodPost, "/admin/backup/validate", &body)
+		req := httptest.NewRequest(http.MethodPost, "/admin/backup/validate"+tc.query, &body)
 		req.Header.Set("Content-Type", form.FormDataContentType())
 		req.AddCookie(session)
 		if tc.header != "" {

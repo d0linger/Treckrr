@@ -258,6 +258,8 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 			if u := s.currentUser(r); u == nil || !u.IsAdmin {
 				http.Error(w, "Zugriff verweigert", http.StatusForbidden)
 				return
+			} else if s.adminBlocked(w, r, u) {
+				return // before a slow upload keeps other backup work waiting
 			}
 			ctx, release, err := s.backup.AcquireWork(r.Context())
 			if err != nil {
@@ -459,23 +461,7 @@ func (s *Server) admin(h http.HandlerFunc) http.Handler {
 			http.Error(w, "Zugriff verweigert", http.StatusForbidden)
 			return
 		}
-		// Force a pending password change before any admin action (mirrors auth()).
-		// No /admin route is the change-password page, so redirect unconditionally.
-		if user.MustChangePassword {
-			if isBookingClient(r) {
-				http.Error(w, mustChangePasswordReplayMsg, http.StatusConflict)
-				return
-			}
-			http.Redirect(w, r, "/account/password", http.StatusSeeOther)
-			return
-		}
-		blocked, err := s.mfaBlocked(r, user)
-		if err != nil {
-			s.serverError(w, "security policy", err)
-			return
-		}
-		if blocked {
-			s.redirectToMFASetup(w, r)
+		if s.adminBlocked(w, r, user) {
 			return
 		}
 		s.refreshSessionCookie(w, r)
@@ -483,6 +469,29 @@ func (s *Server) admin(h http.HandlerFunc) http.Handler {
 		ctx = store.WithAuditActor(ctx, store.AuditActor{UserID: &user.ID, Username: user.Username, IP: s.clientIP(r)})
 		h(w, r.WithContext(ctx))
 	})
+}
+
+// adminBlocked answers an admin who first has to change the password or set up a
+// second factor, and reports whether it did. It mirrors auth(), but no /admin
+// route is the change-password page, so it redirects unconditionally.
+func (s *Server) adminBlocked(w http.ResponseWriter, r *http.Request, user *models.User) bool {
+	if user.MustChangePassword {
+		if isBookingClient(r) {
+			http.Error(w, mustChangePasswordReplayMsg, http.StatusConflict)
+			return true
+		}
+		http.Redirect(w, r, "/account/password", http.StatusSeeOther)
+		return true
+	}
+	blocked, err := s.mfaBlocked(r, user)
+	if err != nil {
+		s.serverError(w, "security policy", err)
+		return true
+	}
+	if blocked {
+		s.redirectToMFASetup(w, r)
+	}
+	return blocked
 }
 
 // hostCookiePrefix binds a cookie to Secure + Path=/ + no Domain, enforced by the
@@ -867,11 +876,16 @@ func extendReadDeadline(w http.ResponseWriter, d time.Duration) {
 // parts beyond 32 MiB lie in /tmp, and net/http removes them only if the form was
 // parsed on its own request, not on the copy a middleware passed on.
 func parseUpload(r *http.Request) (cleanup func(), err error) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	err = r.ParseMultipartForm(32 << 20)
+	form := r.MultipartForm
+	if form == nil {
 		return func() {}, err
 	}
-	form := r.MultipartForm
-	return func() { _ = form.RemoveAll() }, nil
+	cleanup = func() { _ = form.RemoveAll() }
+	if err != nil { // Go reports an unreadable address only after storing the files
+		cleanup()
+	}
+	return cleanup, err
 }
 
 // sanitizeLog replaces control characters in request-derived values with a

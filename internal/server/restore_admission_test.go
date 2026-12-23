@@ -45,19 +45,33 @@ func (b *unreadBackupBody) Read([]byte) (int, error) {
 func (*unreadBackupBody) Close() error { return nil }
 
 func TestBusyBackupRejectedBeforeReadingBody(t *testing.T) {
-	s := &Server{backup: backup.New(backup.Options{}, nil)}
+	s := testServer()
+	s.backup = backup.New(backup.Options{}, nil)
 	_, release, err := s.backup.AcquireWork(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
 	body := &unreadBackupBody{}
-	req := httptest.NewRequest(http.MethodPost, "/admin/backup/validate", body)
-	req = req.WithContext(context.WithValue(req.Context(), userCacheKey, &userCache{user: &models.User{IsAdmin: true}, done: true}))
-	w := httptest.NewRecorder()
-	s.limitBody(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("busy handler reached") })).ServeHTTP(w, req)
-	if w.Code != http.StatusServiceUnavailable || body.read {
-		t.Fatalf("status=%d body read=%v", w.Code, body.read)
+	s.policy.policy.RequireAdmin, s.policy.at, s.policy.ok = true, time.Now(), true
+	for name, tc := range map[string]struct {
+		user     models.User
+		status   int
+		location string
+	}{
+		"busy": {models.User{TotpEnabled: true}, http.StatusServiceUnavailable, ""},
+		// These may not use the page yet, so they do not get to the backup work.
+		"password to change":   {models.User{TotpEnabled: true, MustChangePassword: true}, http.StatusSeeOther, "/account/password"},
+		"second factor to add": {models.User{}, http.StatusSeeOther, mfaSetupURL},
+	} {
+		tc.user.IsAdmin, tc.user.Role = true, models.RoleAdmin
+		req := httptest.NewRequest(http.MethodPost, "/admin/backup/validate", body)
+		req = req.WithContext(context.WithValue(req.Context(), userCacheKey, &userCache{user: &tc.user, done: true}))
+		w := httptest.NewRecorder()
+		s.limitBody(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("busy handler reached") })).ServeHTTP(w, req)
+		if w.Code != tc.status || w.Header().Get("Location") != tc.location || body.read {
+			t.Errorf("%s: status=%d location=%q body read=%v", name, w.Code, w.Header().Get("Location"), body.read)
+		}
 	}
 }
 

@@ -113,7 +113,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, "/admin/company")
 			return
 		}
-		*field.target = value.Round(2) // as stored, so the audit log names what is saved
+		*field.target = value
 	}
 	if c.VATRate.GreaterThan(decimal.NewFromInt(100)) {
 		s.setFlash(w, r, "error", "Der USt-Satz darf höchstens 100 % betragen.")
@@ -178,7 +178,7 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 			redirect(w, r, "/admin/company")
 			return
 		}
-		c.SkontoPct = pct.Round(1) // as stored
+		c.SkontoPct = pct
 	}
 	if s.tooLong(w, r, "Name", c.Name, maxNameLen) ||
 		s.tooLong(w, r, "Adresse", c.Address, maxNoteLen) ||
@@ -191,56 +191,51 @@ func (s *Server) handleCompanySave(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, "/admin/company")
 		return
 	}
-	// Snapshot the current values before overwriting, so the audit trail can show
-	// what actually changed (old → new) like the other update handlers do. If the
-	// read fails, we have no trustworthy "before" — skip the diff rather than emit a
-	// bogus one built from a zero-value company (which would show every field as
-	// newly set).
-	before, beforeErr := s.store.GetCompany(r.Context())
-	if err := s.store.UpdateCompany(r.Context(), c); err != nil {
+	// The trail compares what was stored before and after, not what was typed: the
+	// database rounds to the decimals of its columns.
+	before, c, err := s.store.ChangeCompany(r.Context(), c)
+	if err != nil {
 		slog.Error("company update failed", "err", sanitizeLog(err.Error()))
 		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
 	} else {
 		detail := "Betriebsdaten aktualisiert"
-		if beforeErr == nil {
-			// Business fields are logged in clear (as neighbor UID already is). The
-			// IBAN is handled separately (masked, and robust to same-tail swaps) by
-			// ibanChangeMarker, so it is not passed to diffFields.
-			d := diffFields(
-				fieldChange{"Name", before.Name, c.Name},
-				fieldChange{"Adresse", before.Address, c.Address},
-				fieldChange{"UID/Steuernr.", before.TaxID, c.TaxID},
-				fieldChange{"Steuerhinweis", before.TaxNote, c.TaxNote},
-				fieldChange{"Steuermodus", before.TaxMode, c.TaxMode},
-				decimalChange("USt-Satz", before.VATRate, c.VATRate),
-				decimalChange("Kleinunternehmergrenze", before.SmallBusinessLimit, c.SmallBusinessLimit),
-				intChange("Zahlungsziel", before.PaymentTermDays, c.PaymentTermDays),
-				decimalChange("Skonto (%)", before.SkontoPct, c.SkontoPct),
-				intChange("Skonto-Tage", before.SkontoDays, c.SkontoDays),
-				decimalChange("Mahnspesen 1. Stufe", before.DunningFee1, c.DunningFee1),
-				decimalChange("Mahnspesen 2. Stufe", before.DunningFee2, c.DunningFee2),
-				intChange("Nachfrist auf Mahnungen (Tage)", before.DunningGraceDays, c.DunningGraceDays),
-				fieldChange{"Rechnungs-Präfix", before.InvoicePrefix, c.InvoicePrefix},
-				intChange("Erste Rechnungsnummer", before.InvoiceStart, c.InvoiceStart),
-				decimalChange("Anfahrt pauschal", before.TravelFlat, c.TravelFlat),
-				decimalChange("Anfahrt je km", before.TravelPerKm, c.TravelPerKm),
-				fieldChange{"E-Mail-Signatur", before.MailSignature, c.MailSignature},
-				fieldChange{"E-Mail-Kopie an", before.MailCC, c.MailCC},
-				fieldChange{"E-Rechnungs-Straße", before.EInvoiceStreet, c.EInvoiceStreet},
-				fieldChange{"E-Rechnungs-PLZ", before.EInvoiceZIP, c.EInvoiceZIP},
-				fieldChange{"E-Rechnungs-Ort", before.EInvoiceTown, c.EInvoiceTown},
-				fieldChange{"E-Rechnungs-Land", before.EInvoiceCountryCode, c.EInvoiceCountryCode},
-			)
-			if iban := ibanChangeMarker(before.IBAN, c.IBAN); iban != "" {
-				if d == "" {
-					d = iban
-				} else {
-					d += " · " + iban
-				}
+		// Business fields are logged in clear (as neighbor UID already is). The
+		// IBAN is handled separately (masked, and robust to same-tail swaps) by
+		// ibanChangeMarker, so it is not passed to diffFields.
+		d := diffFields(
+			fieldChange{"Name", before.Name, c.Name},
+			fieldChange{"Adresse", before.Address, c.Address},
+			fieldChange{"UID/Steuernr.", before.TaxID, c.TaxID},
+			fieldChange{"Steuerhinweis", before.TaxNote, c.TaxNote},
+			fieldChange{"Steuermodus", before.TaxMode, c.TaxMode},
+			decimalChange("USt-Satz", before.VATRate, c.VATRate),
+			decimalChange("Kleinunternehmergrenze", before.SmallBusinessLimit, c.SmallBusinessLimit),
+			intChange("Zahlungsziel", before.PaymentTermDays, c.PaymentTermDays),
+			decimalChange("Skonto (%)", before.SkontoPct, c.SkontoPct),
+			intChange("Skonto-Tage", before.SkontoDays, c.SkontoDays),
+			decimalChange("Mahnspesen 1. Stufe", before.DunningFee1, c.DunningFee1),
+			decimalChange("Mahnspesen 2. Stufe", before.DunningFee2, c.DunningFee2),
+			intChange("Nachfrist auf Mahnungen (Tage)", before.DunningGraceDays, c.DunningGraceDays),
+			fieldChange{"Rechnungs-Präfix", before.InvoicePrefix, c.InvoicePrefix},
+			intChange("Erste Rechnungsnummer", before.InvoiceStart, c.InvoiceStart),
+			decimalChange("Anfahrt pauschal", before.TravelFlat, c.TravelFlat),
+			decimalChange("Anfahrt je km", before.TravelPerKm, c.TravelPerKm),
+			fieldChange{"E-Mail-Signatur", before.MailSignature, c.MailSignature},
+			fieldChange{"E-Mail-Kopie an", before.MailCC, c.MailCC},
+			fieldChange{"E-Rechnungs-Straße", before.EInvoiceStreet, c.EInvoiceStreet},
+			fieldChange{"E-Rechnungs-PLZ", before.EInvoiceZIP, c.EInvoiceZIP},
+			fieldChange{"E-Rechnungs-Ort", before.EInvoiceTown, c.EInvoiceTown},
+			fieldChange{"E-Rechnungs-Land", before.EInvoiceCountryCode, c.EInvoiceCountryCode},
+		)
+		if iban := ibanChangeMarker(before.IBAN, c.IBAN); iban != "" {
+			if d == "" {
+				d = iban
+			} else {
+				d += " · " + iban
 			}
-			if d != "" {
-				detail = d
-			}
+		}
+		if d != "" {
+			detail = d
 		}
 		s.audit(r, "update", "company", 1, detail)
 		s.setFlash(w, r, "success", "Betriebsdaten gespeichert.")
