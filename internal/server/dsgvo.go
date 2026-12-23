@@ -127,6 +127,15 @@ type dsgvoSend struct {
 	Channel   string    `json:"channel"`
 }
 
+// exportActor replaces the login name of whoever acted: it is personal data of
+// the operator's staff, not of the neighbor who receives the export.
+func exportActor(username string) string {
+	if username == "" {
+		return ""
+	}
+	return "Betreiber"
+}
+
 type dsgvoShare struct {
 	InvoiceID  *int64     `json:"invoice_id,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -402,12 +411,12 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 		for _, sh := range shares {
 			dy.ShareLinks = append(dy.ShareLinks, dsgvoShare{
 				CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt,
-				CreatedBy: sh.CreatedBy, LastUsedAt: sh.LastUsedAt, InvoiceID: sh.InvoiceID,
+				CreatedBy: exportActor(sh.CreatedBy), LastUsedAt: sh.LastUsedAt, InvoiceID: sh.InvoiceID,
 			})
 		}
 		for _, sh := range statementLinks {
 			dy.StatementLinks = append(dy.StatementLinks, dsgvoShare{
-				CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt, CreatedBy: sh.CreatedBy, LastUsedAt: sh.LastUsedAt,
+				CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt, CreatedBy: exportActor(sh.CreatedBy), LastUsedAt: sh.LastUsedAt,
 			})
 		}
 		for _, f := range statementFeedback {

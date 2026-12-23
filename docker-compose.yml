@@ -146,6 +146,11 @@ services:
       SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Optional daily release lookup, and the age at which an archived neighbor is
+      # offered for anonymization.
+      UPDATE_CHECK: ${UPDATE_CHECK:-false}
+      UPDATE_CHECK_URL: ${UPDATE_CHECK_URL:-}
+      RETENTION_YEARS: ${RETENTION_YEARS:-7}
       # Prometheus /metrics (opt-in). Set a long random token to enable; scrapers
       # send "Authorization: Bearer <token>". Empty = endpoint disabled.
       METRICS_TOKEN: ${METRICS_TOKEN:-}

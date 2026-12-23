@@ -127,10 +127,17 @@ func TestLedgerBookingLifecycle(t *testing.T) {
 	if err != nil || frozen.Content == nil || frozen.Content.Hash != content.Hash {
 		t.Fatalf("counterclaim changed outgoing invoice: %+v, %v", frozen, err)
 	}
+	// Bookings from before the list of people hold one helper at the top level.
+	if _, err := pool.ExecContext(ctx, `UPDATE neighbor_ledger SET booking=(booking - 'people') || '{"person_id": 7}' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.AnonymizeNeighbor(ctx, neighborID); err != nil {
 		t.Fatal(err)
 	}
 	_, _, erased, err := st.GetLedgerEntry(ctx, id)
+	if err == nil && erased.Booking != nil && erased.Booking.PersonID != nil {
+		t.Errorf("helper ID %d survived the erasure", *erased.Booking.PersonID)
+	}
 	if err != nil || erased.Booking == nil || erased.Booking.PartnerPerson != "" || erased.Booking.PartnerLabel != "" || erased.Booking.TaskLabel != "" || erased.Booking.Note != "" || erased.Amount.StringFixed(2) != "-170.00" {
 		t.Fatalf("metadata erasure=%+v %v", erased, err)
 	}

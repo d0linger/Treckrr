@@ -26,10 +26,16 @@ const backupWorkLeaseKey int64 = 472019260911
 
 // The advisory lock lives exactly as long as the session holding it. Admitted
 // work pings that session at this interval; a failed ping means the lock is
-// gone, so the work is canceled instead of running beside the next holder.
+// gone, so the work is canceled instead of running beside the next holder. The
+// timeout matches the application lease: pgx closes a connection whose ping
+// times out, so a short one would end the work whenever its own dump or a
+// checkpoint keeps the database busy for a few seconds.
 const (
 	workLeaseProbeInterval = 5 * time.Second
-	workLeaseProbeTimeout  = 5 * time.Second
+	workLeaseProbeTimeout  = 15 * time.Second
+	// workLeaseReleaseWait is how long the end of the work waits for a running
+	// ping. After that the session is closed, which also frees the lock.
+	workLeaseReleaseWait = 2 * time.Second
 )
 
 type workKey struct{}
@@ -103,7 +109,7 @@ func (s *Service) acquireClusterWork(ctx context.Context, lost func()) (func(), 
 	var dead atomic.Bool
 	// The probe runs until release, not until the caller's context ends:
 	// release still needs the session alive to unlock it.
-	probeBase := context.WithoutCancel(ctx)
+	probeBase, stopProbe := context.WithCancel(context.WithoutCancel(ctx))
 	go func() {
 		defer close(stopped)
 		ticker := time.NewTicker(workLeaseProbeInterval)
@@ -119,15 +125,22 @@ func (s *Service) acquireClusterWork(ctx context.Context, lost func()) (func(), 
 			cancel()
 			if err != nil {
 				dead.Store(true)
-				slog.Error("backup: cluster work lease lost, canceling the operation", "err", err)
-				lost()
+				select {
+				case <-stop: // the work has ended, there is nothing to cancel
+				default:
+					slog.Error("backup: cluster work lease lost, canceling the operation", "err", err)
+					lost()
+				}
 				return
 			}
 		}
 	}()
 	return func() {
 		close(stop)
+		hanging := time.AfterFunc(workLeaseReleaseWait, stopProbe)
 		<-stopped // the probe and the unlock must not share the connection
+		hanging.Stop()
+		stopProbe()
 		if dead.Load() {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			_ = conn.Close()

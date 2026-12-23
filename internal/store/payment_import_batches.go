@@ -427,7 +427,8 @@ func (s *Store) ReverseImportedPayment(ctx context.Context, rowID int64) (int64,
 	} else if err != nil {
 		return 0, 0, err
 	}
-	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
+	// Also after an erasure: the money still has to be booked back.
+	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, true)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -466,8 +467,8 @@ func (s *Store) ReverseImportedPayment(ctx context.Context, rowID int64) (int64,
 	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO payments
 		       (billing_year_id, neighbor_id, amount, paid_on, note, method, invoice_id, reversal_of_payment_id)
-		VALUES ($1,$2,$3,CURRENT_DATE,$4,'Korrektur',$5,$6)
-		RETURNING id`, yearID, neighborID, amount.Neg(), note, nullable(invoiceID.Int64), paymentID).Scan(&reversalID); err != nil {
+		VALUES ($1,$2,$3,$7,$4,'Korrektur',$5,$6)
+		RETURNING id`, yearID, neighborID, amount.Neg(), note, nullable(invoiceID.Int64), paymentID, time.Now()).Scan(&reversalID); err != nil {
 		return 0, batchID, err
 	}
 	if _, err := tx.ExecContext(ctx, `

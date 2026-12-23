@@ -12,3 +12,6 @@
 # credentials and never leave the isolated auth integration test.
 436602cd29a5760355c1b38de73b521ceb1c6329:internal/store/auth_hardening_integration_test.go:generic-api-key:96
 436602cd29a5760355c1b38de73b521ceb1c6329:internal/store/auth_hardening_integration_test.go:generic-api-key:107
+# Invented value of an isolated integration test in commit 18956ce; the constant
+# is renamed since.
+18956ceb0909da6f0eb7087505ec0a00465ac30e:internal/server/auth_hardening_integration_test.go:generic-api-key:507

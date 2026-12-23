@@ -90,6 +90,29 @@
 			flagged = true;
 		}).then(function () { return flagged; });
 	}
+	/**
+	 * Clears name, hours and rate of a helper whose ID was emptied ("ohne
+	 * Helfer"): the server refuses hours and a rate that belong to nobody.
+	 */
+	function dropRemovedHelpers(before, after) {
+		var parts = ["person_name", "person_hours", "person_rate"];
+		if (!after.__pairs) {
+			if (before.person_id && !after.person_id.trim()) {
+				parts.forEach(function (name) { if (after[name]) after[name] = ""; });
+			}
+			return;
+		}
+		var rows = function (data, name) { return data.__pairs.filter(function (p) { return p[0] === name; }); };
+		var kept = rows(after, "person_id");
+		rows(before, "person_id").forEach(function (old, i) {
+			if (!old[1] || kept[i][1].trim()) return;
+			parts.forEach(function (name) {
+				var pair = rows(after, name)[i];
+				if (pair) pair[1] = "";
+			});
+		});
+	}
+
 	function correctRejected(item, fields) {
 		return open().then(function (db) {
 			return new Promise(function (res, rej) {
@@ -106,6 +129,7 @@
 					} else {
 						fields.forEach(function (f) { current.data[f.key] = f.input.value; });
 					}
+					dropRemovedHelpers(item.data, current.data);
 					// Keep rejection: corrections require a deliberate "Jetzt senden".
 					// Scope, row count, saved rows and replay keys are never editable.
 					s.put(current);
@@ -513,6 +537,15 @@
 					if (result.saved !== true) throw new Error("unconfirmed booking");
 					f.dispatchEvent(new CustomEvent("treckrr:booking-saved"));
 					window.location.assign(accountURL(f));
+				});
+			}
+			// The login, the role or the page's token no longer allows the request.
+			// Nothing was checked or stored yet, so the booking waits in the queue;
+			// a booking the server rejected answers with a 303 and must not.
+			if (headers["X-Booking-Response"] && (r.status === 401 || r.status === 403 || r.status === 409)) {
+				return readReply(r).then(function (reply) {
+					return capture(f, path, r.status === 401 ? "Anmeldung abgelaufen – die Buchung wartet auf diesem Gerät und wird nach der Anmeldung gesendet." :
+						(reply.message || REDIRECT_MESSAGE) + " Die Buchung bleibt in der Warteschlange.", submission, unlock);
 				});
 			}
 			// Every outcome of a booking form is a 303 to the account page, whose

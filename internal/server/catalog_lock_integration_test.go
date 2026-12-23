@@ -5,7 +5,10 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -106,6 +109,30 @@ func TestCatalogWritesBoundToCheckedBaseIntegration(t *testing.T) {
 	}
 	if after := snapshot(); after != before {
 		t.Fatalf("store calls changed the locked basis:\nbefore %s\nafter  %s", before, after)
+	}
+	// The name of a locked base may change, the year its prices apply from may not.
+	if _, err := e.pool.ExecContext(ctx, `UPDATE price_bases SET year=2900 WHERE id=$1`, locked); err != nil {
+		t.Fatal(err)
+	}
+	base, err := e.st.GetBase(ctx, locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		year int
+		want string
+	}{{base.Year + 1, base.Name}, {base.Year, base.Name + " neu"}} {
+		page := e.post(fmt.Sprintf("/bases/%d/update", locked), url.Values{"name": {base.Name + " neu"}, "year": {strconv.Itoa(tc.year)}})
+		got, err := e.st.GetBase(ctx, locked)
+		if err != nil || got.Year != base.Year || got.Name != tc.want {
+			t.Errorf("rename with year %d stored %+v, %v, want year %d and name %q", tc.year, got, err, base.Year, tc.want)
+		}
+		if refused := strings.Contains(page, "Nur der Name kann geändert werden"); refused != (tc.year != base.Year) {
+			t.Errorf("rename with year %d: refusal shown = %v", tc.year, refused)
+		}
+	}
+	if err := e.st.UpdateBase(ctx, -1, base.Year, "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("update of a missing base = %v, want ErrNotFound", err)
 	}
 	// The unlocked base still accepts its own items.
 	if err := e.st.UpdateGespann(ctx, e.baseID64, e.gespannID, "IT-Gespann", &e.tractorID, &e.loadID, []int64{e.machineID}, 1); err != nil {

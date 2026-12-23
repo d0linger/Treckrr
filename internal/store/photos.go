@@ -104,9 +104,8 @@ func (s *Store) DeleteEntryPhoto(ctx context.Context, entryID, photoID int64) er
 	if err := lockUninvoicedEntry(ctx, tx, entryID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx,
-		`DELETE FROM entry_photos WHERE id=$1 AND entry_id=$2`, photoID, entryID)
-	if err != nil {
+	if err := matchedRow(tx.ExecContext(ctx,
+		`DELETE FROM entry_photos WHERE id=$1 AND entry_id=$2`, photoID, entryID)); err != nil {
 		return err
 	}
 	return tx.Commit()

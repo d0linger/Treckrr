@@ -122,7 +122,7 @@ func (s *Server) handleNeighborManageCreate(w http.ResponseWriter, r *http.Reque
 	}
 	id, err := s.store.CreateNeighbor(r.Context(), name, note)
 	if err != nil {
-		s.setFlash(w, r, "error", "Anlegen fehlgeschlagen (Name bereits vergeben?).")
+		s.flashFailure(w, r, "Anlegen fehlgeschlagen (Name bereits vergeben?).", err)
 	} else {
 		s.audit(r, "create", "neighbor", id, name)
 		s.setFlash(w, r, "success", "Nachbar angelegt.")
@@ -219,7 +219,7 @@ func (s *Server) handleNeighborArchive(w http.ResponseWriter, r *http.Request) {
 	archived := r.FormValue("archived") == "true"
 	name := s.neighborName(r, id)
 	if err := s.store.SetNeighborArchived(r.Context(), id, archived); err != nil {
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
 	} else if archived {
 		s.audit(r, "deactivate", "neighbor", id, name)
 		s.setFlash(w, r, "success", "Nachbar deaktiviert. Bestehende Buchungen bleiben erhalten.")

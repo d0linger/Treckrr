@@ -390,7 +390,7 @@ func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpdateBackupSettings(r.Context(), bs); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	} else {
 		s.audit(r, "backup_settings", "backup", 0,
 			fmt.Sprintf("Volume %q/behalte %d · S3 %q/behalte %d",
@@ -536,7 +536,9 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Backups sind nicht konfiguriert.")
 		return
 	}
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	ctx, cleanup, err := readBackupUpload(w, r)
+	defer cleanup()
+	if err != nil {
 		reply(false, "Upload fehlgeschlagen (Datei zu groß?).")
 		return
 	}
@@ -566,8 +568,6 @@ func (s *Server) handleBackupValidate(w http.ResponseWriter, r *http.Request) {
 		reply(false, "Entschlüsselung fehlgeschlagen — falscher Schlüssel oder beschädigte Datei.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
 	objects, err := s.backup.ValidateArchive(ctx, raw)
 	if err != nil {
 		reply(false, "Kein gültiges Backup-Archiv: "+sanitizeLog(err.Error()))
@@ -590,6 +590,21 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 	s.backupUpload(w, r, true)
 }
 
+// restoreStepTime limits each of the two steps of a restore: decrypting and
+// checking the file, and replacing the database.
+const restoreStepTime = 10 * time.Minute
+
+// readBackupUpload parses the upload. Only then, however long the upload took,
+// the time for the answer starts, and with it the first step, which ctx limits.
+// A restore whose answer is lost could be repeated and would then overwrite
+// newer work. The caller always runs cleanup.
+func readBackupUpload(w http.ResponseWriter, r *http.Request) (ctx context.Context, cleanup func(), err error) {
+	removeFiles, err := parseUpload(r)
+	extendWriteDeadline(w, 2*restoreStepTime+time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), restoreStepTime)
+	return ctx, func() { cancel(); removeFiles() }, err
+}
+
 // backupUpload is the shared upload+decrypt+validate flow. When doRestore is
 // true and the typed confirmation matches, it restores over the live DB.
 func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore bool) {
@@ -598,10 +613,9 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	// Reading a large upload, decrypting it and running pg_restore all happen
-	// inside this one response, well past the global 30s WriteTimeout.
-	extendWriteDeadline(w, 20*time.Minute)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	ctx, cleanup, err := readBackupUpload(w, r)
+	defer cleanup()
+	if err != nil {
 		s.setFlash(w, r, "error", "Upload fehlgeschlagen (Datei zu groß?).")
 		redirect(w, r, "/admin/backup")
 		return
@@ -651,8 +665,6 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 		redirect(w, r, "/admin/backup")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
 	if doRestore {
 		if strings.TrimSpace(r.FormValue("confirm")) != "RESTORE" {
 			s.setFlash(w, r, "error", "Zum Ausführen bitte RESTORE eintippen (Großschreibung beachten).")
@@ -694,14 +706,14 @@ func (s *Server) backupUpload(w http.ResponseWriter, r *http.Request, doRestore 
 	// A restore is destructive (drop + recreate). Detach from the request context
 	// so a client disconnect can't cancel pg_restore mid-way and leave the DB
 	// half-restored; give it its own fresh deadline.
-	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), restoreStepTime)
 	defer rcancel()
 	// [T-05] Enter maintenance mode for the whole restore + reconcile: other requests
 	// get a 503 so none can read/write a half-restored schema. This admin request
 	// already passed the gate. Reopen traffic only after verified reconciliation.
 	finish, err := s.beginRestore(rctx)
 	if err != nil {
-		s.setFlash(w, r, "error", "Wiederherstellung nicht möglich: andere App-Instanzen stoppen und erneut versuchen.")
+		s.flashFailure(w, r, "Wiederherstellung nicht möglich: andere App-Instanzen stoppen und erneut versuchen.", err)
 		redirect(w, r, "/admin/backup")
 		return
 	}

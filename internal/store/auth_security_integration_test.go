@@ -196,8 +196,18 @@ func TestDeactivatePreservesAuditAndRevokesAccessIntegration(t *testing.T) {
 	if err := st.AddWebauthnCredential(ctx, id, models.WebauthnCredential{CredentialID: []byte("credential"), PublicKey: []byte("test")}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.ExecContext(ctx, `INSERT INTO calendar_feeds(user_id,token_hash) VALUES ($1,'retired-feed')`, id); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteUserSafe(ctx, id); err != nil {
 		t.Fatal(err)
+	}
+	var feeds int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM calendar_feeds WHERE user_id=$1`, id).Scan(&feeds); err != nil || feeds != 0 {
+		t.Fatalf("calendar feeds left = %d, %v", feeds, err)
+	}
+	if _, err := st.CreateAccount(ctx, store.NewAccount{Username: "retired", Password: "retire-pass-456", Role: models.RoleEditor}); !errors.Is(err, store.ErrUsernameTaken) {
+		t.Fatalf("name of a retired account given away: %v", err)
 	}
 	user, err := st.GetUser(ctx, id)
 	if err != nil || !user.Disabled || user.CanWrite() || user.IsAdmin {

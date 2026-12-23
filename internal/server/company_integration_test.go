@@ -19,15 +19,6 @@ import (
 // controls back unchanged, including readonly inputs and collapsed sections.
 func TestCompanyUnchangedFormPreservesSettingsIntegration(t *testing.T) {
 	e := newItEnv(t)
-	original, err := e.st.GetCompany(e.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := e.st.UpdateCompany(e.ctx, original); err != nil {
-			t.Errorf("restore company fixture: %v", err)
-		}
-	})
 	company := models.Company{
 		Name: "Synthetic settings & preservation", Address: "Testweg 7\n4710 Testdorf",
 		TaxID: "ATU00000001", TaxNote: "Synthetic notice <unchanged>", TaxMode: "regel",
@@ -190,6 +181,32 @@ func TestCompanyDecimalLimitsIntegration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCompanyVATLimitIntegration: the limit applies to what was typed, not to
+// the value the database would round it to.
+func TestCompanyVATLimitIntegration(t *testing.T) {
+	e := newItEnv(t)
+	for typed, refused := range map[string]bool{"100": false, "100,004": true} {
+		page := e.post("/admin/company", url.Values{"name": {"Hof"}, "vat_rate": {typed}})
+		if strings.Contains(page, "höchstens 100 %") != refused {
+			t.Errorf("VAT rate %s: refused = %t, want %t", typed, !refused, refused)
+		}
+	}
+}
+
+// TestCompanyIBANIntegration: the grouping is printed as typed, anything else
+// about the spelling is normalized.
+func TestCompanyIBANIntegration(t *testing.T) {
+	e := newItEnv(t)
+	for typed, want := range map[string]string{
+		" at61 1904  3002\t3457 3201 ": "AT61 1904 3002 3457 3201", "AT611904300234573201": "AT611904300234573201", "": "",
+	} {
+		e.post("/admin/company", url.Values{"name": {"Hof"}, "tax_mode": {"pauschal"}, "iban": {typed}})
+		if got, err := e.st.GetCompany(e.ctx); err != nil || got.IBAN != want {
+			t.Errorf("IBAN %q stored as %q, %v, want %q", typed, got.IBAN, err, want)
+		}
 	}
 }
 

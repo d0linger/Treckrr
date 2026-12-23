@@ -9,7 +9,7 @@ import (
 
 // badFormRequest returns a plain-text reason to booking clients and renders the error page for native forms.
 func (s *Server) badFormRequest(w http.ResponseWriter, r *http.Request, message string) {
-	if isOfflineReplay(r) || r.Header.Get("X-Booking-Response") == "json" {
+	if isBookingClient(r) {
 		http.Error(w, message, http.StatusBadRequest)
 		return
 	}

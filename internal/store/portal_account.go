@@ -43,7 +43,7 @@ func (s *Store) ReadPortalAccount(ctx context.Context, neighborID int64) (Portal
 		return PortalAccount{}, fmt.Errorf("portal account: begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // read-only; no-op after Commit
-	company, err := readCompany(ctx, tx, false)
+	company, err := readCompany(ctx, tx, "")
 	if err != nil {
 		return PortalAccount{}, fmt.Errorf("portal account: company: %w", err)
 	}

@@ -228,6 +228,9 @@ func (e *itEnv) purge(uname string) {
 	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM neighbors WHERE name LIKE '%'||$1`, uname); err != nil {
 		e.t.Fatalf("purge neighbors: %v", err)
 	}
+	if _, err := e.pool.ExecContext(e.ctx, `DELETE FROM persons WHERE name LIKE '%'||$1`, uname); err != nil {
+		e.t.Fatalf("purge persons: %v", err)
+	}
 	// audit_log.user_id is ON DELETE SET NULL, i.e. an UPDATE — which 0036's
 	// append-only trigger forbids unconditionally. The only sanctioned removal is
 	// a DELETE under the treckrr.allow_audit_prune flag (the same opt-in the
@@ -628,6 +631,17 @@ func lockCompany(t *testing.T, ctx context.Context, pool *sql.DB) {
 	t.Cleanup(func() {
 		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, companyLockKey)
 		_ = conn.Close()
+	})
+	// The next package runs on the same database, so the row goes back as it was.
+	st := store.New(pool, "test-encryption-key-at-least-32-bytes!!")
+	original, err := st.GetCompany(ctx)
+	if err != nil {
+		t.Fatalf("read company: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := st.UpdateCompany(ctx, original); err != nil {
+			t.Errorf("restore company: %v", err)
+		}
 	})
 }
 

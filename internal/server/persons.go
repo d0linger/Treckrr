@@ -89,7 +89,7 @@ func (s *Server) handlePersonCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.store.CreatePerson(r.Context(), name, rate, note)
 	if err != nil {
-		s.setFlash(w, r, "error", "Anlegen fehlgeschlagen (Name bereits vergeben?).")
+		s.flashFailure(w, r, "Anlegen fehlgeschlagen (Name bereits vergeben?).", err)
 	} else {
 		s.audit(r, "create", "person", id, name+" · "+rate.StringFixed(2)+" €/h")
 		s.setFlash(w, r, "success", "Person angelegt.")
@@ -115,7 +115,7 @@ func (s *Server) handlePersonUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	before, _ := s.store.GetPerson(r.Context(), id)
 	if err := s.store.UpdatePerson(r.Context(), id, name, rate, note); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen (Name bereits vergeben?).")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen (Name bereits vergeben?).", err)
 	} else {
 		detail := name
 		if before != nil {
@@ -146,7 +146,7 @@ func (s *Server) handlePersonArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	archived := r.FormValue("archived") == "true"
 	if err := s.store.SetPersonArchived(r.Context(), id, archived); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	} else {
 		action := "reactivate"
 		msg := "Person reaktiviert."
@@ -174,7 +174,7 @@ func (s *Server) handlePersonDelete(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	case err != nil:
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	default:
 		s.audit(r, "delete", "person", id, name)
 		s.setFlash(w, r, "success", "Person gelöscht.")
@@ -291,9 +291,14 @@ func (s *Server) handleMannstundenAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
+	date, ok := s.formDay(w, r, "entry_date", msgBookingDate, false)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
 	cost := money.Amount(hours, rate)
 	s.bookExtra(w, r, neighborID, yearID, &models.Entry{
-		Date:      parsePaidOn(r.FormValue("entry_date")),
+		Date:      date,
 		TaskLabel: "Mannstunden " + person.Name,
 		Unit:      unitMannstunde,
 		Quantity:  hours,
@@ -351,7 +356,11 @@ func (s *Server) handleAnfahrtAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	date := parsePaidOn(r.FormValue("entry_date"))
+	date, ok := s.formDay(w, r, "entry_date", msgBookingDate, false)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
 	var e *models.Entry
 	var detail string
 	if strings.TrimSpace(r.FormValue("km")) != "" {

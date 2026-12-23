@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -110,6 +111,35 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 			`SELECT EXISTS(SELECT 1 FROM audit_log WHERE action=$1)`, action).Scan(&audited); err != nil || !audited {
 			t.Fatalf("no %s audit line (err=%v)", action, err)
 		}
+	}
+}
+
+// TestHeldMailExpiresIntegration: held mail is discarded unsent after 90 days,
+// without its content, and younger mail keeps waiting.
+func TestHeldMailExpiresIntegration(t *testing.T) {
+	ctx := t.Context()
+	st, pool := scratchStore(t)
+	young, old := seedOutbox(t, st, "young@example.invalid", "young"), seedOutbox(t, st, "old@example.invalid", "old")
+	for id, days := range map[int64]int{young: 89, old: 91} {
+		if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='held',
+			held_at=now() - make_interval(days => $2), created_at=now() - interval '1 year' WHERE id=$1`, id, days); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // the second run finds nothing to do
+		if err := st.PurgeSentMail(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[int64][2]string{young: {"held", "b"}, old: {"failed", ""}} {
+		var got [2]string
+		if err := pool.QueryRowContext(ctx, `SELECT status, body FROM mail_outbox WHERE id=$1`, id).Scan(&got[0], &got[1]); err != nil || got != want {
+			t.Errorf("mail %d = %q, %v, want %q", id, got, err, want)
+		}
+	}
+	var audited int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM audit_log WHERE action='mail_held_expired'`).Scan(&audited); err != nil || audited != 1 {
+		t.Errorf("audit entries = %d, %v, want one", audited, err)
 	}
 }
 

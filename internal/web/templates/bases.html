@@ -35,8 +35,9 @@
 						<label class="field"><span>Name</span>
 							<input class="input" name="name" value="{{$b.Name}}" required></label>
 						<label class="field"><span>Gültig ab (Jahr)</span>
-							<input class="input" type="number" name="year" value="{{$b.Year}}" required></label>
+							<input class="input" type="number" name="year" value="{{$b.Year}}" required{{if $b.Locked}} readonly{{end}}></label>
 					</div>
+					{{if $b.Locked}}<p class="muted small">Gesperrt: Der Name lässt sich ändern, Jahr und Preise nicht.</p>{{end}}
 					<div class="btnrow"><button class="btn btn--primary btn--sm" type="submit">Speichern</button></div>
 				</form>
 				{{if not $b.Locked}}

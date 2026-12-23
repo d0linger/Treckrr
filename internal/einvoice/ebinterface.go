@@ -184,9 +184,30 @@ func xmlParty(p models.InvoiceParty, recipient bool) party {
 	return x
 }
 
+// unitCode translates a unit into its UN/ECE Recommendation 20 code. Bales,
+// loads and flat rates have none and count as pieces (C62).
 func unitCode(unit string) string {
-	if unit == "h" || unit == "" {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "", "h", "std", "stunde", "stunden", "mannstunde", "mannstunden":
 		return "HUR"
+	case "ha", "hektar":
+		return "HAR"
+	case "ar":
+		return "ARE"
+	case "t", "to", "tonne", "tonnen":
+		return "TNE"
+	case "kg":
+		return "KGM"
+	case "m³", "m3", "kubikmeter":
+		return "MTQ"
+	case "m²", "m2", "quadratmeter":
+		return "MTK"
+	case "km", "kilometer":
+		return "KMT"
+	case "m", "meter":
+		return "MTR"
+	case "l", "liter":
+		return "LTR"
 	}
 	return "C62"
 }

@@ -47,6 +47,7 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	setFooter(pdf, m.IssuerName, m.IssuerAddress, "", m.IssuerIBAN)
 	pdf.AddPage()
 	right := pageW - marginR
 	y := 48.0
@@ -154,7 +155,6 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 		gtext(pdf, marginL, y, 9.5, false, "Betrag: "+money(total))
 	}
 
-	gfooter(pdf, m.IssuerName, m.IssuerAddress, "", m.IssuerIBAN)
 	var buf bytes.Buffer
 	if _, err := pdf.WriteTo(&buf); err != nil {
 		return nil, err

@@ -164,10 +164,12 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 						s.badFormRequest(w, r, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
 						return
 					}
-					if err := r.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+					cleanup, err := parseUpload(r)
+					if err != nil && !errors.Is(err, http.ErrNotMultipart) {
 						s.badFormRequest(w, r, "Die Anfrage konnte nicht verarbeitet werden — bitte die Seite neu laden und erneut versuchen.")
 						return
 					}
+					defer cleanup()
 					got = r.FormValue(csrfFieldName)
 				}
 				if !hmac.Equal([]byte(got), []byte(expected)) {

@@ -293,10 +293,15 @@ func TestEditKeepsOrphanedRigPriceIntegration(t *testing.T) {
 	e := newItEnv(t)
 	e.post("/entries", e.sharedBooking("2026-06-01", 0))
 	booked := e.bookings()[0]
-	if err := e.st.DeleteTractor(e.ctx, e.baseID64, e.tractorID); err != nil {
-		t.Fatal(err)
+	for part, id := range map[string]int64{"tractors": e.tractorID, "loadlevels": e.loadID, "machines": e.machineID} {
+		page := e.post(fmt.Sprintf("/prices/%s/%d/delete", part, id), url.Values{"base_id": {itoa64(e.baseID64)}})
+		if !strings.Contains(page, "Bitte zuerst dort ersetzen oder das Gespann löschen: IT-Gespann") {
+			t.Errorf("%s: no message that a rig still uses it", part)
+		}
 	}
-	if err := e.st.DeleteLoadLevel(e.ctx, e.baseID64, e.loadID); err != nil {
+	// Rigs from before that check may still miss their tractor.
+	if _, err := e.pool.ExecContext(e.ctx, `WITH gone AS (DELETE FROM load_levels WHERE id=$1)
+		DELETE FROM tractors WHERE id=$2`, e.loadID, e.tractorID); err != nil {
 		t.Fatal(err)
 	}
 	form := e.sharedBooking("2026-06-01", 0)

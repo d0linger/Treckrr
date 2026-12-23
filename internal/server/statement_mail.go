@@ -114,7 +114,6 @@ func (s *Server) handleNeighborOverviewEmail(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	s.audit(r, "statement_email", "neighbor", neighbor.ID, neighbor.Name+" · Kontoauszug an "+address)
 	switch status {
 	case store.MailStatusSent:
 		if created {

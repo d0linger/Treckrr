@@ -168,6 +168,7 @@ func invoicePage(pdf *gopdf.GoPdf, iv *models.Invoice) error {
 // invoicePageWithPaymentStatus keeps archival output on the unchanged nil path.
 func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *InvoicePaymentStatus) error {
 	c := iv.Content
+	setFooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
 	pdf.AddPage()
 	y := 48.0
 
@@ -244,13 +245,16 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 	colCost := pageW - marginR
 	pdf.SetLineWidth(0.6)
 	pdf.SetStrokeColor(120, 120, 120)
-	text(colDate, y, 9, true, "Datum · Leistung")
-	textR(colQty+18, y, 9, true, "Menge")
-	textR(colPrice+18, y, 9, true, "Einzel")
-	textR(colCost, y, 9, true, "Betrag")
-	y += 13
-	pdf.Line(marginL, y, pageW-marginR, y)
-	y += 8
+	tableHead := func() {
+		text(colDate, y, 9, true, "Datum · Leistung")
+		textR(colQty+18, y, 9, true, "Menge")
+		textR(colPrice+18, y, 9, true, "Einzel")
+		textR(colCost, y, 9, true, "Betrag")
+		y += 13
+		pdf.Line(marginL, y, pageW-marginR, y)
+		y += 8
+	}
+	tableHead()
 
 	for _, l := range c.Lines {
 		label := l.Label
@@ -269,6 +273,7 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		if y+12*float64(len(labelLines)-1) > 760 { // new page
 			pdf.AddPage()
 			y = 56
+			tableHead()
 		}
 		text(colDate, y, 9.5, false, date+labelLines[0])
 		textR(colQty+18, y, 9.5, false, quantity)
@@ -278,6 +283,7 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 			if y += 12; y > 760 { // an old label, longer than a page
 				pdf.AddPage()
 				y = 56
+				tableHead()
 			}
 			text(colDate+indent, y, 9.5, false, line)
 		}
@@ -313,16 +319,11 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		}
 	}
 	if status != nil {
-		if err := invoicePaymentBlock(pdf, iv, *status, y); err != nil {
-			return err
-		}
-		gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
-		return nil
+		return invoicePaymentBlock(pdf, iv, *status, y)
 	}
 	// A reversal or credit note asks for no payment: its amount is negative and
 	// the frozen terms belong to the invoice it refers to.
 	if iv.Kind == "storno" || iv.Kind == "gutschrift" {
-		gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
 		return nil
 	}
 	// Payment info, on a fresh page if a long tax note left no room above the footer.
@@ -356,8 +357,6 @@ func invoicePageWithPaymentStatus(pdf *gopdf.GoPdf, iv *models.Invoice, status *
 		text(marginL, y, 9.5, false,
 			"Bei Zahlung bis "+c.SkontoUntil.Format("02.01.2006")+": "+trimZeros(c.SkontoPct)+" % Skonto")
 	}
-
-	gfooter(pdf, c.Issuer.Name, c.Issuer.Address, c.Issuer.TaxID, c.Issuer.IBAN)
 	return nil
 }
 

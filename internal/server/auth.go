@@ -14,11 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/d0linger/treckrr/internal/auth"
 	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
-	"github.com/d0linger/treckrr/internal/totp"
 )
 
 const (
@@ -228,32 +226,33 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := s.store.GetUser(r.Context(), userID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, "login: user", err)
+		return
+	}
 	if err != nil || user.Disabled || !user.TotpEnabled {
 		s.clearPending2FA(w, r)
 		redirect(w, r, "/login")
 		return
 	}
-	secret, _ := s.store.GetTotpSecret(r.Context(), userID)
-
-	// Validate the TOTP code, then enforce replay protection: a matched code is
-	// only accepted if its time-step hasn't been consumed before (atomic
-	// compare-and-set), so an observed/echoed code cannot be reused within its
-	// ~30-90s window.
-	totpOK := false
-	if step, ok := totp.ValidateStep(secret, input); ok {
-		if accepted, err := s.store.AcceptTotpStep(r.Context(), userID, step); err == nil && accepted {
-			totpOK = true
-		}
+	factor, err := s.verifySecondFactor(r.Context(), userID, input)
+	if err != nil {
+		// The pending cookie stays, so the user can try the same step again.
+		s.serverError(w, "login: second factor", err)
+		return
 	}
-
-	switch {
-	case totpOK:
-		// authenticator code accepted
-	case auth.LooksLikeRecoveryCode(input) && s.consumeRecovery(r, userID, input):
-		// one-time recovery code accepted
-		remaining, _ := s.store.CountUnusedRecoveryCodes(r.Context(), userID)
-		s.auditLogin(r, user.Username, "login_recovery", itoa(remaining)+" Codes übrig")
-		s.setFlash(w, r, "info", "Mit Wiederherstellungscode angemeldet. Noch "+itoa(remaining)+" Code(s) übrig.")
+	switch factor {
+	case factorTOTP:
+	case factorRecovery:
+		left := "Verbleibende Codes bitte im Profil prüfen."
+		detail := "Anzahl übriger Codes nicht lesbar"
+		if remaining, err := s.store.CountUnusedRecoveryCodes(r.Context(), userID); err != nil {
+			slog.Error("count recovery codes failed", "user", userID, "err", sanitizeLog(err.Error()))
+		} else {
+			left, detail = "Noch "+itoa(remaining)+" Code(s) übrig.", itoa(remaining)+" Codes übrig"
+		}
+		s.auditLogin(r, user.Username, "login_recovery", detail)
+		s.setFlash(w, r, "info", "Mit Wiederherstellungscode angemeldet. "+left)
 	default:
 		s.auditLogin(r, user.Username, "login_2fa_failed", "")
 		s.setFlash(w, r, "error", "Code ungültig. Bitte erneut versuchen.")
@@ -269,13 +268,6 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 // longer exists, as opposed to a transient store error.
 func sessionGone(err error) bool {
 	return errors.Is(err, store.ErrNotFound)
-}
-
-// consumeRecovery reports whether the input matches (and consumes) an unused
-// recovery code for the user.
-func (s *Server) consumeRecovery(r *http.Request, userID int64, input string) bool {
-	ok, err := s.store.ConsumeRecoveryCode(r.Context(), userID, auth.HashRecoveryCode(input))
-	return err == nil && ok
 }
 
 // establishSession creates the login session cookie and finishes the login.

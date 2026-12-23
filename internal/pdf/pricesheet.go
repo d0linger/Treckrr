@@ -59,6 +59,7 @@ func RenderPriceSheet(p PriceSheet) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	setFooter(pdf, p.IssuerName, p.IssuerAddress, "", "")
 	pdf.AddPage()
 	right := pageW - marginR
 	y := 48.0
@@ -229,7 +230,6 @@ func RenderPriceSheet(p PriceSheet) ([]byte, error) {
 		}
 	}
 
-	gfooter(pdf, p.IssuerName, p.IssuerAddress, "", "")
 	var buf bytes.Buffer
 	if _, err := pdf.WriteTo(&buf); err != nil {
 		return nil, err

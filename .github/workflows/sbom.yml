@@ -17,6 +17,7 @@ jobs:
   source:
     name: Source dependency scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,6 +31,7 @@ jobs:
     name: Rescan existing image (${{ matrix.arch }}, ${{ matrix.target }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -84,10 +86,15 @@ jobs:
         if: steps.image.outputs.ref != ''
         run: bash .github/scripts/install-trivy.sh
       # TRIVY_PLATFORM (job env) selects the architecture inside the index.
+      # The official database image ships gosu, built upstream with an old Go
+      # release. It only drops root when the container starts and handles no
+      # outside input, and its findings cannot be fixed here. Skipping that one
+      # file keeps this scan able to report a real finding; the SBOM lists it.
       - name: Scan existing runtime image
         if: steps.image.outputs.ref != ''
         env:
           REF: ${{ steps.image.outputs.ref }}
+          TRIVY_SKIP_FILES: ${{ matrix.target == 'database' && 'usr/local/bin/gosu' || '' }}
         run: trivy image --image-src remote --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$REF"
       - name: Generate existing-image SBOM
         if: always() && steps.image.outputs.ref != ''

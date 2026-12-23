@@ -257,7 +257,7 @@ func (s *Server) handleAccountingProfileSave(w http.ResponseWriter, r *http.Requ
 	}
 	id, err := s.store.SaveAccountingExportProfile(r.Context(), p)
 	if err != nil {
-		s.setFlash(w, r, "error", "Exportprofil konnte nicht gespeichert werden (Name bereits vergeben?).")
+		s.flashFailure(w, r, "Exportprofil konnte nicht gespeichert werden (Name bereits vergeben?).", err)
 	} else {
 		action := "create"
 		if p.ID != 0 {
@@ -289,7 +289,7 @@ func (s *Server) handleAccountingProfileDelete(w http.ResponseWriter, r *http.Re
 	}
 	err = s.store.DeleteAccountingExportProfile(r.Context(), id)
 	if err != nil {
-		s.setFlash(w, r, "error", "Exportprofil konnte nicht gelöscht werden.")
+		s.flashFailure(w, r, "Exportprofil konnte nicht gelöscht werden.", err)
 	} else {
 		s.audit(r, "delete", "accounting_export_profile", id, "")
 		s.setFlash(w, r, "success", "Buchhaltungsprofil gelöscht.")
@@ -538,7 +538,8 @@ func (s *Server) kuIssueNote(r *http.Request, company models.Company, calYear in
 	}
 	sum, err := s.store.KUCalendarYearGross(r.Context(), calYear)
 	if err != nil {
-		return ""
+		slog.Error("small business limit check failed", "year", calYear, "err", sanitizeLog(err.Error()))
+		return " Die Kleinunternehmergrenze konnte nicht geprüft werden."
 	}
 	if sum.GreaterThan(company.SmallBusinessLimit) {
 		return fmt.Sprintf(" Achtung: Kleinunternehmergrenze überschritten (%s € von %s €, Kalenderjahr %d).",
@@ -599,7 +600,7 @@ func (s *Server) handleFreeGutschrift(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrGutschriftTooLarge):
 		s.setFlash(w, r, "error", "Gutschrift übersteigt den noch nicht gutgeschriebenen Rechnungsbetrag.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Gutschrift fehlgeschlagen.")
+		s.flashFailure(w, r, "Gutschrift fehlgeschlagen.", err)
 	default:
 		s.setFlash(w, r, "success", "Gutschrift "+gv.Number+" erstellt.")
 	}
@@ -660,13 +661,17 @@ func (s *Server) handleAnzahlungCreate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	av, err := s.store.CreateAnzahlung(r.Context(), yearID, neighborID, year.Year,
-		amount, label, parsePaidOn(r.FormValue("due_on")))
+	dueOn, ok := s.formDay(w, r, "due_on", msgDueDate, false)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
+	av, err := s.store.CreateAnzahlung(r.Context(), yearID, neighborID, year.Year, amount, label, dueOn)
 	switch {
 	case errors.Is(err, store.ErrAmountRequired):
 		s.setFlash(w, r, "error", "Bitte einen Betrag größer 0 eingeben.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Abschlag konnte nicht erstellt werden.")
+		s.flashFailure(w, r, "Abschlag konnte nicht erstellt werden.", err)
 	default:
 		s.setFlash(w, r, "success", "Abschlag "+av.Number+" erstellt.")
 	}
@@ -701,7 +706,7 @@ func (s *Server) handleDocumentStorno(w http.ResponseWriter, r *http.Request) {
 	}
 	back := fmt.Sprintf("/neighbors/%d/beleg?year=%d", sv.NeighborID, sv.BillingYearID)
 	if err != nil {
-		s.setFlash(w, r, "error", "Storno fehlgeschlagen.")
+		s.flashFailure(w, r, "Storno fehlgeschlagen.", err)
 		redirect(w, r, "/")
 		return
 	}
@@ -738,10 +743,16 @@ func (s *Server) handleJournalPDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(skipped) > 0 {
-		// Legacy rows without a reconstructible snapshot: say so rather than
-		// letting the operator believe the stack is complete.
+		// Legacy rows without a reconstructible snapshot: say so on the next page
+		// rather than letting the operator believe the stack is complete.
 		slog.Warn("sammel-pdf skipped documents without a snapshot",
 			"year", year.Year, "numbers", sanitizeLog(strings.Join(skipped, ",")))
+		const shown = 20 // the message travels in a cookie
+		numbers := strings.Join(skipped[:min(len(skipped), shown)], ", ")
+		if more := len(skipped) - shown; more > 0 {
+			numbers += fmt.Sprintf(" und %d weitere", more)
+		}
+		s.setFlash(w, r, "error", "Im Sammel-PDF fehlen Rechnungen ohne gespeicherten Inhalt: "+numbers+".")
 	}
 	s.auditExport(r, fmt.Sprintf("rechnungen-%d.pdf", year.Year), -1)
 	w.Header().Set("Content-Type", "application/pdf")

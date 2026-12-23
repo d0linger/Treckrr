@@ -1,10 +1,13 @@
 package server
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/d0linger/treckrr/internal/models"
+	"github.com/d0linger/treckrr/internal/store"
 )
 
 // baseView pairs a basis with whether a billing year references it.
@@ -73,7 +76,7 @@ func (s *Server) handleBaseCreate(w http.ResponseWriter, r *http.Request) {
 		newID, err = s.store.CreateEmptyBase(r.Context(), year, name)
 	}
 	if err != nil {
-		s.setFlash(w, r, "error", "Anlegen fehlgeschlagen (Jahr bereits vorhanden?).")
+		s.flashFailure(w, r, "Anlegen fehlgeschlagen (Jahr bereits vorhanden?).", err)
 	} else {
 		s.audit(r, "create", "base", newID, name)
 		s.setFlash(w, r, "success", "Bemessungsgrundlage angelegt. Vorjahreswerte bleiben unverändert.")
@@ -108,8 +111,13 @@ func (s *Server) handleBaseUpdate(w http.ResponseWriter, r *http.Request) {
 	// gate the diff on the ERROR, not on before != nil — otherwise a transient read
 	// failure would emit a bogus "— → …" diff. On error, fall back to the new name.
 	before, beforeErr := s.store.GetBase(r.Context(), id)
-	if err := s.store.UpdateBase(r.Context(), id, year, name); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen (Jahr bereits vergeben?).")
+	if err := s.store.UpdateBase(r.Context(), id, year, name); errors.Is(err, store.ErrBaseLocked) {
+		s.setFlash(w, r, "error", "Diese Bemessungsgrundlage ist gesperrt: Nur der Name kann geändert werden, nicht das Jahr.")
+	} else if errors.Is(err, store.ErrNotFound) {
+		s.setFlash(w, r, "error", "Diese Bemessungsgrundlage gibt es nicht mehr.")
+	} else if err != nil {
+		slog.Error("update base failed", "base", id, "err", sanitizeLog(err.Error()))
+		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
 	} else {
 		detail := name
 		if beforeErr == nil {
@@ -145,7 +153,7 @@ func (s *Server) handleBaseDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	before, _ := s.store.GetBase(r.Context(), id)
 	if err := s.store.DeleteBase(r.Context(), id); err != nil {
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	} else {
 		detail := ""
 		if before != nil {
@@ -178,7 +186,7 @@ func (s *Server) setBaseLock(w http.ResponseWriter, r *http.Request, locked bool
 		name = b.Name
 	}
 	if err := s.store.SetBaseLocked(r.Context(), id, locked); err != nil {
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
 	} else if locked {
 		s.audit(r, "lock", "base", id, name)
 		s.setFlash(w, r, "success", "Bemessungsgrundlage gesperrt.")

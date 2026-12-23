@@ -129,11 +129,12 @@ func (s *Server) buildBelegView(r *http.Request, neighbor *models.Neighbor, year
 	cost, hours := account.Cost, account.Hours
 	ledger, ledgerSum := account.Ledger, account.LedgerSum
 
-	// Basis items (ordered lists + id lookups) for the Kostengrundlage. Errors
-	// are tolerated: without them the appendix simply stays empty.
-	tractorList, _ := s.store.ListTractors(r.Context(), year.BaseID)
-	loadList, _ := s.store.ListLoadLevels(r.Context(), year.BaseID)
-	machineList, _ := s.store.ListMachines(r.Context(), year.BaseID)
+	// Basis items (ordered lists + id lookups) for the Kostengrundlage.
+	catalog, err := s.loadPriceCatalog(r.Context(), year.BaseID, false)
+	if err != nil {
+		return belegView{}, err
+	}
+	tractorList, loadList, machineList := catalog.Tractors, catalog.Loads, catalog.Machines
 	tractorByID := map[int64]models.Tractor{}
 	for _, t := range tractorList {
 		tractorByID[t.ID] = t
@@ -190,8 +191,10 @@ func (s *Server) buildBelegView(r *http.Request, neighbor *models.Neighbor, year
 		return collected
 	}
 	// One batched lookup of every booking's machines (avoids a per-entry query).
-	// Best-effort: on error the appendix simply omits the machine links.
-	machineIDsByEntry, _ := s.store.EntryMachineIDsByNeighborYear(r.Context(), neighbor.ID, year.ID)
+	machineIDsByEntry, err := s.store.EntryMachineIDsByNeighborYear(r.Context(), neighbor.ID, year.ID)
+	if err != nil {
+		return belegView{}, err
+	}
 	bookings := 0
 	for _, e := range entries {
 		if e.Voided {
@@ -332,7 +335,10 @@ func (s *Server) buildBelegView(r *http.Request, neighbor *models.Neighbor, year
 	paid := remaining.IsZero() // fully settled; a negative rest is a Guthaben I owe
 
 	// Invoice (Rechnung) mode: sender settings + the issued number (if any).
-	company, _ := s.store.GetCompany(r.Context())
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		return belegView{}, err
+	}
 	// Annual account data never masquerades as a frozen invoice.
 	var invoice models.Invoice
 	hasInvoice := false
@@ -557,7 +563,10 @@ func (s *Server) handleNeighborBeleg(w http.ResponseWriter, r *http.Request) {
 	}
 	data["MailEnabled"] = s.cfg.MailEnabled()
 	data["NeighborEmail"] = neighbor.Email
-	data["Feedback"], _ = s.store.ListBelegFeedback(r.Context(), neighbor.ID, year.ID)
+	if data["Feedback"], err = s.store.ListBelegFeedback(r.Context(), neighbor.ID, year.ID); err != nil {
+		s.serverError(w, "beleg: feedback", err)
+		return
+	}
 	// A freshly minted share link arrives via the one-time cookie (never a URL)
 	// and is shown exactly once, on the page of the account it belongs to.
 	token, err := s.onceCookieToken(w, r, shareOnceCookie, func(token string) (bool, error) {
@@ -577,7 +586,10 @@ func (s *Server) handleNeighborBeleg(w http.ResponseWriter, r *http.Request) {
 	}
 	// Self-service: list the Beleg's active public links (manage/revoke).
 	if view.HasInvoice {
-		data["Shares"], _ = s.store.ListBelegShares(r.Context(), neighbor.ID, year.ID) // best-effort
+		if data["Shares"], err = s.store.ListBelegShares(r.Context(), neighbor.ID, year.ID); err != nil {
+			s.serverError(w, "beleg: shares", err)
+			return
+		}
 		data["ShareDayOptions"] = belegShareDayOptions
 		data["ShareDefaultDays"] = belegShareDefaultDays
 	}
@@ -879,7 +891,11 @@ func (s *Server) handleBelegEmail(w http.ResponseWriter, r *http.Request) {
 	// PDF render, the intent write and one bounded SMTP attempt must all fit
 	// before the redirect; the global 30s WriteTimeout is shorter than that.
 	extendWriteDeadline(w, 2*store.MailDeliveryBudget)
-	company, _ := s.store.GetCompany(r.Context())
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		s.serverError(w, "beleg email: company", err)
+		return
+	}
 	view, err := s.loadInvoiceDocumentView(r.Context(), iv)
 	if err != nil {
 		s.invoiceRequestError(w, r, err)
@@ -995,7 +1011,7 @@ func (s *Server) handleBelegUnsend(w http.ResponseWriter, r *http.Request) {
 	undone, err := s.store.DeleteLatestManualInvoiceBelegSend(r.Context(), year.ID, neighbor.ID, invoice.ID)
 	switch {
 	case err != nil:
-		s.setFlash(w, r, "error", "Rückgängig machen fehlgeschlagen.")
+		s.flashFailure(w, r, "Rückgängig machen fehlgeschlagen.", err)
 	case undone:
 		s.audit(r, "beleg_unsent", "neighbor", neighbor.ID, neighbor.Name+" · "+s.yearLabel(r, year.ID)+" (manuell)")
 		s.setFlash(w, r, "success", "Versendet-Markierung entfernt.")
@@ -1188,7 +1204,7 @@ func (s *Server) handleInvoiceStorno(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		s.setFlash(w, r, "error", "Keine aktive Rechnung zum Stornieren.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Storno fehlgeschlagen.")
+		s.flashFailure(w, r, "Storno fehlgeschlagen.", err)
 	default:
 		// Attached credit notes were reversed by their own storno documents in
 		// the same transaction; name them so the operator knows what to hand over.
@@ -1296,7 +1312,7 @@ func (s *Server) handleInvoiceGutschrift(w http.ResponseWriter, r *http.Request)
 	case errors.Is(err, store.ErrGutschriftTooLarge):
 		s.setFlash(w, r, "error", "Die Gutschrift übersteigt den offenen Rechnungsbetrag.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Gutschrift fehlgeschlagen – bitte einen Betrag größer 0 angeben.")
+		s.flashFailure(w, r, "Gutschrift fehlgeschlagen – bitte einen Betrag größer 0 angeben.", err)
 	default:
 		s.setFlash(w, r, "success", "Gutschrift "+gv.Number+" erstellt.")
 	}

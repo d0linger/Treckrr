@@ -1,7 +1,9 @@
 package server
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/shopspring/decimal"
@@ -41,25 +43,21 @@ func makeDiff(label string, a, b decimal.Decimal) diffRow {
 }
 
 // gespannRates returns name -> hourly rate for all gespanne of a base.
-func (s *Server) gespannRates(r *http.Request, baseID int64) map[string]decimal.Decimal {
+func gespannRates(c priceCatalog) map[string]decimal.Decimal {
 	out := map[string]decimal.Decimal{}
-	gespanne, _ := s.store.ListGespanne(r.Context(), baseID)
-	tractors, _ := s.store.ListTractors(r.Context(), baseID)
-	loads, _ := s.store.ListLoadLevels(r.Context(), baseID)
-	machines, _ := s.store.ListMachines(r.Context(), baseID)
 	tById := map[int64]models.Tractor{}
-	for _, t := range tractors {
+	for _, t := range c.Tractors {
 		tById[t.ID] = t
 	}
 	lById := map[int64]models.LoadLevel{}
-	for _, l := range loads {
+	for _, l := range c.Loads {
 		lById[l.ID] = l
 	}
 	mById := map[int64]models.Machine{}
-	for _, m := range machines {
+	for _, m := range c.Machines {
 		mById[m.ID] = m
 	}
-	for _, g := range gespanne {
+	for _, g := range c.Gespanne {
 		// A machines-only rig has a real price and must be comparable across bases
 		// like any other. A HALF-SET pair has no price at all — TractorRate needs
 		// both halves — so it is skipped rather than compared at its machine sum,
@@ -120,40 +118,44 @@ func (s *Server) handlePriceCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	data["Against"] = against
 
+	catalogA, err := s.loadPriceCatalog(r.Context(), base.ID, false)
+	if err != nil {
+		s.serverError(w, "compare: catalog", err)
+		return
+	}
+	catalogB, err := s.loadPriceCatalog(r.Context(), against.ID, false)
+	if err != nil {
+		s.serverError(w, "compare: other catalog", err)
+		return
+	}
+
 	// Load levels (cost per PS).
-	loadsA, _ := s.store.ListLoadLevels(r.Context(), base.ID)
 	loadsB := map[string]decimal.Decimal{}
-	if lb, err := s.store.ListLoadLevels(r.Context(), against.ID); err == nil {
-		for _, l := range lb {
-			loadsB[l.Name] = l.CostPerPS
-		}
+	for _, l := range catalogB.Loads {
+		loadsB[l.Name] = l.CostPerPS
 	}
 	var loadDiffs []diffRow
-	for _, l := range loadsA {
+	for _, l := range catalogA.Loads {
 		loadDiffs = append(loadDiffs, makeDiff(l.Name, l.CostPerPS, loadsB[l.Name]))
 	}
 	data["LoadDiffs"] = loadDiffs
 
 	// Machines (hourly rate), matched by name.
-	machA, _ := s.store.ListMachines(r.Context(), base.ID)
 	machB := map[string]decimal.Decimal{}
-	if mb, err := s.store.ListMachines(r.Context(), against.ID); err == nil {
-		for _, m := range mb {
-			machB[m.Name] = calc.MachineRate(m)
-		}
+	for _, m := range catalogB.Machines {
+		machB[m.Name] = calc.MachineRate(m)
 	}
 	var machDiffs []diffRow
-	for _, m := range machA {
+	for _, m := range catalogA.Machines {
 		machDiffs = append(machDiffs, makeDiff(m.Name, calc.MachineRate(m), machB[m.Name]))
 	}
 	data["MachineDiffs"] = machDiffs
 
-	// Gespanne (hourly rate), matched by name.
-	gA := s.gespannRates(r, base.ID)
-	gB := s.gespannRates(r, against.ID)
+	// Gespanne (hourly rate), matched and listed by name.
+	gA, gB := gespannRates(catalogA), gespannRates(catalogB)
 	var gDiffs []diffRow
-	for name, rate := range gA {
-		gDiffs = append(gDiffs, makeDiff(name, rate, gB[name]))
+	for _, name := range slices.Sorted(maps.Keys(gA)) {
+		gDiffs = append(gDiffs, makeDiff(name, gA[name], gB[name]))
 	}
 	data["GespannDiffs"] = gDiffs
 

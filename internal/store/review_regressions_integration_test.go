@@ -33,7 +33,7 @@ func TestConcurrentRemovalKeepsRequiredFactorIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.UpdateSecurityPolicy(ctx, false, true, 0); err != nil {
+	if _, _, err := st.UpdateSecurityPolicy(ctx, false, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	creds, err := st.ListWebauthnCredentials(ctx, id)

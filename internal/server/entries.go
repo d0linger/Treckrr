@@ -63,10 +63,12 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Only active tractors/machines can be booked; inactive ones remain only
 	// on historical entries.
-	tractors, _ := s.store.ListActiveTractors(r.Context(), base.ID)
-	loads, _ := s.store.ListLoadLevels(r.Context(), base.ID)
-	machines, _ := s.store.ListActiveMachines(r.Context(), base.ID)
-	gespanne, _ := s.store.ListGespanne(r.Context(), base.ID)
+	catalog, err := s.loadPriceCatalog(r.Context(), base.ID, true)
+	if err != nil {
+		s.serverError(w, "neighbor: catalog", err)
+		return
+	}
+	tractors, loads, machines, gespanne := catalog.Tractors, catalog.Loads, catalog.Machines, catalog.Gespanne
 
 	data := s.newPage(w, r, neighbor.Name, "dashboard")
 	if err := s.withYearSelector(r, data, year); err != nil {
@@ -365,7 +367,11 @@ func (s *Server) handleNeighborOverview(w http.ResponseWriter, r *http.Request) 
 		totalHours = totalHours.Add(h.Hours)
 		totalRemaining = totalRemaining.Add(h.Remaining)
 	}
-	company, _ := s.store.GetCompany(r.Context())
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		s.serverError(w, "history: company", err)
+		return
+	}
 	// The heading promised a Zahlungshistorie and rendered only year tiles
 	// (Ausbaukarte 79) — here are the payments themselves, across all years.
 	payments := statement.Payments
@@ -433,7 +439,11 @@ func (s *Server) handleNeighborOverviewPDF(w http.ResponseWriter, r *http.Reques
 		s.notFound(w, r)
 		return
 	}
-	company, _ := s.store.GetCompany(r.Context())
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		s.serverError(w, "overview pdf: company", err)
+		return
+	}
 	blob, err := s.statementPDF(r.Context(), neighbor, company, time.Now())
 	if err != nil {
 		s.serverError(w, "overview pdf", err)
@@ -499,11 +509,17 @@ func (s *Server) handlePricingAPI(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
-	tractors, _ := s.store.ListActiveTractors(r.Context(), id)
-	loads, _ := s.store.ListLoadLevels(r.Context(), id)
-	machines, _ := s.store.ListActiveMachines(r.Context(), id)
-	gespanne, _ := s.store.ListGespanne(r.Context(), id)
-	adjustments, _ := s.store.ListFuelAdjustments(r.Context(), id)
+	catalog, err := s.loadPriceCatalog(r.Context(), id, true)
+	if err != nil {
+		s.serverError(w, "pricing api: catalog", err)
+		return
+	}
+	tractors, loads, machines, gespanne := catalog.Tractors, catalog.Loads, catalog.Machines, catalog.Gespanne
+	adjustments, err := s.store.ListFuelAdjustments(r.Context(), id)
+	if err != nil {
+		s.serverError(w, "pricing api: fuel adjustments", err)
+		return
+	}
 
 	// Names and the factors behind each rate let the booking form show how a
 	// rate is composed; the rate itself stays the server-computed value.
@@ -1099,7 +1115,7 @@ func (s *Server) handleEntryVoid(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrVoidUnchanged):
 		s.setFlash(w, r, "success", "Die Buchung ist bereits aktiv.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
 	case void:
 		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung storniert.",
 			"Buchung und verknüpfte Buchung storniert.", "Buchung und %d verknüpfte Buchungen storniert."))
@@ -1142,7 +1158,7 @@ func ledgerFormValues(r *http.Request) (amount decimal.Decimal, description stri
 func (s *Server) ledgerYearOpen(w http.ResponseWriter, r *http.Request, yearID, neighborID int64) bool {
 	year, err := s.store.GetBillingYear(r.Context(), yearID)
 	if err != nil {
-		s.setFlash(w, r, "error", "Abrechnungsjahr konnte nicht geladen werden.")
+		s.flashFailure(w, r, "Abrechnungsjahr konnte nicht geladen werden.", err)
 		redirect(w, r, neighborURL(neighborID, yearID))
 		return false
 	}
@@ -1161,14 +1177,14 @@ func (s *Server) ledgerYearOpen(w http.ResponseWriter, r *http.Request, yearID, 
 func (s *Server) transferYearsOpen(w http.ResponseWriter, r *http.Request, transferID string, neighborID, yearID int64) bool {
 	ids, err := s.store.LedgerTransferYearIDs(r.Context(), transferID)
 	if err != nil {
-		s.setFlash(w, r, "error", "Übertrag konnte nicht geladen werden.")
+		s.flashFailure(w, r, "Übertrag konnte nicht geladen werden.", err)
 		redirect(w, r, neighborURL(neighborID, yearID))
 		return false
 	}
 	for _, id := range ids {
 		year, err := s.store.GetBillingYear(r.Context(), id)
 		if err != nil {
-			s.setFlash(w, r, "error", "Abrechnungsjahr konnte nicht geladen werden.")
+			s.flashFailure(w, r, "Abrechnungsjahr konnte nicht geladen werden.", err)
 			redirect(w, r, neighborURL(neighborID, yearID))
 			return false
 		}
@@ -1187,7 +1203,7 @@ func (s *Server) transferYearsOpen(w http.ResponseWriter, r *http.Request, trans
 func (s *Server) entryYearOpen(w http.ResponseWriter, r *http.Request, e *models.Entry, blockedMsg string) bool {
 	year, err := s.store.GetBillingYear(r.Context(), e.BillingYearID)
 	if err != nil {
-		s.setFlash(w, r, "error", "Abrechnungsjahr konnte nicht geladen werden.")
+		s.flashFailure(w, r, "Abrechnungsjahr konnte nicht geladen werden.", err)
 		redirect(w, r, neighborURL(e.NeighborID, e.BillingYearID))
 		return false
 	}
@@ -1245,7 +1261,7 @@ func (s *Server) handleLedgerAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.store.AddNeighborLedger(r.Context(), yearID, neighborID, amount, description, date); err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	} else {
 		s.setFlash(w, r, "success", "Position hinzugefügt.")
 	}
@@ -1360,7 +1376,7 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateNeighborLedger(r.Context(), id, amount, description, date); errors.Is(err, store.ErrLedgerTransfer) {
 		s.setFlash(w, r, "error", msgLedgerTransferEdit)
 	} else if err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	} else {
 		s.setFlash(w, r, "success", "Position aktualisiert.")
 	}
@@ -1400,7 +1416,7 @@ func (s *Server) handleLedgerVoid(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.SetLedgerVoidedTransfer(r.Context(), e.TransferID, void, reason); err != nil {
-			s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+			s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
 		} else if void {
 			s.setFlash(w, r, "success", "Übertrag storniert — beide Seiten aufgehoben.")
 		} else {
@@ -1412,7 +1428,7 @@ func (s *Server) handleLedgerVoid(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SetLedgerVoided(r.Context(), id, void, reason); errors.Is(err, store.ErrLedgerTransfer) {
 		s.setFlash(w, r, "error", msgLedgerTransferEdit)
 	} else if err != nil {
-		s.setFlash(w, r, "error", "Aktion fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktion fehlgeschlagen.", err)
 	} else if void {
 		s.setFlash(w, r, "success", "Position storniert.")
 	} else {
@@ -1443,7 +1459,7 @@ func (s *Server) handleLedgerDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.DeleteLedgerTransfer(r.Context(), e.TransferID); err != nil {
-			s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+			s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 		} else {
 			s.setFlash(w, r, "success", "Übertrag rückgängig gemacht — der Rest ist im anderen Jahr wieder offen.")
 		}
@@ -1453,7 +1469,7 @@ func (s *Server) handleLedgerDelete(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteNeighborLedger(r.Context(), id); errors.Is(err, store.ErrLedgerTransfer) {
 		s.setFlash(w, r, "error", msgLedgerTransferEdit)
 	} else if err != nil {
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	} else {
 		s.setFlash(w, r, "success", "Position entfernt.")
 	}
@@ -1495,32 +1511,25 @@ func (s *Server) handleEntryEditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := year.Base
-	tractors, _ := s.store.ListTractors(r.Context(), base.ID)
-	loads, _ := s.store.ListLoadLevels(r.Context(), base.ID)
-	machines, _ := s.store.ListMachines(r.Context(), base.ID)
-	gespanne, _ := s.store.ListGespanne(r.Context(), base.ID)
-	selMachines, _ := s.store.EntryMachineIDs(r.Context(), id)
-
-	photos, _ := s.store.ListEntryPhotos(r.Context(), id)
+	catalog, err := s.loadPriceCatalog(r.Context(), base.ID, false)
+	if err != nil {
+		s.serverError(w, "entry edit: catalog", err)
+		return
+	}
+	photos, err := s.store.ListEntryPhotos(r.Context(), id)
+	if err != nil {
+		s.serverError(w, "entry edit: photos", err)
+		return
+	}
 	data := s.newPage(w, r, "Buchung bearbeiten", "dashboard")
 	data["Entry"] = entry
 	data["Neighbor"] = neighbor
 	data["Year"] = year
 	data["Base"] = base
-	data["Tractors"] = tractors
-	data["Loads"] = loads
-	data["Machines"] = machines
-	data["Gespanne"] = gespanne
-	data["SelectedMachineIDs"] = selMachines
+	catalog.bind(data)
 	data["Photos"] = photos
 	data["UnitIsCustom"] = unitIsCustom(entry.Unit)
 	data["IsQtyEntry"] = entry.Unit != "" && entry.Unit != "h"
-	persons, err := s.store.ListPersons(r.Context())
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	data["Persons"] = persons
 	data["NextWeek"] = time.Now().AddDate(0, 0, 7).Format("2006-01-02")
 	// Linked pair: name the partner so the form can offer to mirror edited hours.
 	if pid, err := s.store.LinkedPartnerID(r.Context(), id); err == nil && pid != 0 {
@@ -1582,30 +1591,20 @@ func (s *Server) handleEntryCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	entry.Date = time.Now() // a copy is a fresh booking for today
 	base := year.Base
-	tractors, _ := s.store.ListTractors(r.Context(), base.ID)
-	loads, _ := s.store.ListLoadLevels(r.Context(), base.ID)
-	machines, _ := s.store.ListMachines(r.Context(), base.ID)
-	gespanne, _ := s.store.ListGespanne(r.Context(), base.ID)
-	selMachines, _ := s.store.EntryMachineIDs(r.Context(), id)
+	catalog, err := s.loadPriceCatalog(r.Context(), base.ID, false)
+	if err != nil {
+		s.serverError(w, "entry copy: catalog", err)
+		return
+	}
 
 	data := s.newPage(w, r, "Buchung kopieren", "dashboard")
 	data["Entry"] = entry
 	data["Neighbor"] = neighbor
 	data["Year"] = year
 	data["Base"] = base
-	data["Tractors"] = tractors
-	data["Loads"] = loads
-	data["Machines"] = machines
-	data["Gespanne"] = gespanne
-	data["SelectedMachineIDs"] = selMachines
+	catalog.bind(data)
 	data["UnitIsCustom"] = unitIsCustom(entry.Unit)
 	data["IsQtyEntry"] = entry.Unit != "" && entry.Unit != "h"
-	persons, err := s.store.ListPersons(r.Context())
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	data["Persons"] = persons
 	data["Copy"] = true
 	if err := s.setEntryBookingForm(r, data, entry, true); err != nil {
 		s.serverError(w, r.URL.Path, err)
@@ -2150,7 +2149,7 @@ func (s *Server) handleEntryDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrEntryGroupChanged):
 		s.setFlash(w, r, "error", msgLinkedChanged)
 	case err != nil:
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	default:
 		s.setFlash(w, r, "success", linkedMessage(len(linked), "Buchung gelöscht.",
 			"Buchung und verknüpfte Buchung gelöscht.", "Buchung und %d verknüpfte Buchungen gelöscht."))

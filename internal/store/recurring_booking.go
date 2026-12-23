@@ -215,7 +215,7 @@ func (s recurringSchedule) args() []any {
 var errRecurringChanged = errors.New("recurring rule changed since it was selected")
 
 // recurringRunKey carries the rule an occurrence is booked for into the
-// booking transaction (see confirmRecurringRun).
+// booking transaction (see confirmRecurringRun and existingEntryForReplay).
 type recurringRunKey struct{}
 
 type recurringRun struct {
@@ -248,6 +248,54 @@ func confirmRecurringRun(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// withoutDeletedEquipment drops the references to a rig, tractor, load level or
+// machine that no longer exists. The template keeps its price and labels, but
+// entries has foreign keys: a dead ID would fail every run of the rule, and the
+// work would silently never be booked.
+func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTemplate) (models.RecurTemplate, error) {
+	if t.GespannID == nil && t.TractorID == nil && t.LoadLevelID == nil && len(t.MachineIDs) == 0 {
+		return t, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT 'rig', id FROM gespanne WHERE id=$1
+		UNION ALL SELECT 'tractor', id FROM tractors WHERE id=$2
+		UNION ALL SELECT 'load', id FROM load_levels WHERE id=$3
+		UNION ALL SELECT 'machine', id FROM machines WHERE id=ANY($4)`,
+		nullInt(t.GespannID), nullInt(t.TractorID), nullInt(t.LoadLevelID), t.MachineIDs)
+	if err != nil {
+		return t, err
+	}
+	defer rows.Close()
+	type item struct {
+		kind string
+		id   int64
+	}
+	live := map[item]bool{}
+	for rows.Next() {
+		var i item
+		if err := rows.Scan(&i.kind, &i.id); err != nil {
+			return t, err
+		}
+		live[i] = true
+	}
+	if err := rows.Err(); err != nil {
+		return t, err
+	}
+	for kind, id := range map[string]**int64{"rig": &t.GespannID, "tractor": &t.TractorID, "load": &t.LoadLevelID} {
+		if *id != nil && !live[item{kind, **id}] {
+			*id = nil
+		}
+	}
+	machines := make([]int64, 0, len(t.MachineIDs))
+	for _, id := range t.MachineIDs {
+		if live[item{"machine", id}] {
+			machines = append(machines, id)
+		}
+	}
+	t.MachineIDs = machines
+	return t, nil
+}
+
 // materializeRecurring preserves accounting direction and per-occurrence retries.
 func (s *Store) materializeRecurring(ctx context.Context, occurrence recurringOccurrence) (int64, error) {
 	ctx = context.WithValue(ctx, recurringRunKey{}, recurringRun{
@@ -262,6 +310,10 @@ func (s *Store) materializeRecurring(ctx context.Context, occurrence recurringOc
 		}
 		result, err := s.CreateBooking(ctx, BookingCommand{Ledger: ledger})
 		return result.MainID, err
+	}
+	tmpl, err := s.withoutDeletedEquipment(ctx, tmpl)
+	if err != nil {
+		return 0, err
 	}
 	entry := entryFromTemplate(tmpl)
 	entry.PersonID = occurrence.PersonID

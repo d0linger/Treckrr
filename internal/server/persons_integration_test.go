@@ -163,10 +163,4 @@ func TestPersonsAndSurchargesIntegration(t *testing.T) {
 			t.Errorf("the archived person is still offered for booking")
 		}
 	}
-	// Restore the company defaults so parallel expectations stay untouched.
-	e.post("/admin/company", url.Values{
-		"name": {"IT-Betrieb"}, "address": {"Hofstraße 2, 4710 Testdorf"},
-		"tax_id": {"ATU00000000"}, "tax_mode": {"pauschal"}, "vat_rate": {"13"},
-		"payment_term_days": {"14"},
-	})
 }

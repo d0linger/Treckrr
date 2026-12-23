@@ -391,7 +391,15 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	}
 	entriesBefore := e.countEntries("neighbor_id=$1", nid)
 
+	for name, parts := range map[string][2]*int64{"Halb ohne Belastung": {&e.tractorID, nil}, "Halb ohne Traktor": {nil, &e.loadID}} {
+		if _, err := e.st.CreateGespann(e.ctx, e.baseID64, name, parts[0], parts[1], []int64{e.machineID}, 9); err != nil {
+			t.Fatal(err)
+		}
+	}
 	status, form := public.get(base + "/anfrage")
+	if strings.Contains(form, "Halb ohne") {
+		t.Error("a rig without tractor or load level is offered at the price of its machines")
+	}
 	if status != http.StatusOK || !strings.Contains(form, "IT-Gespann") || !strings.Contains(form, `value="g:`+itoa64(e.gespannID)+`"`) || !strings.Contains(form, "Sonstige Arbeit") {
 		t.Fatalf("job form: status %d", status)
 	}

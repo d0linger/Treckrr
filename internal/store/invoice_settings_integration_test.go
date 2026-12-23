@@ -52,6 +52,38 @@ func TestInvoiceNumberSettingsAndDate(t *testing.T) {
 		got.EInvoiceStreet != "Feldweg 3" || got.EInvoiceZIP != "4780" || got.EInvoiceTown != "Sch\u00e4rding" || got.EInvoiceCountryCode != "AT" {
 		t.Fatalf("legacy update: company=%+v err=%v, want preserved invoice settings and updated name", got, err)
 	}
+	// A save that waits for another one compares with what that one stored.
+	other, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback() }()
+	var otherPID int
+	if err := other.QueryRowContext(ctx, `UPDATE company SET skonto_pct=5 WHERE id=1 RETURNING pg_backend_pid()`).Scan(&otherPID); err != nil {
+		t.Fatal(err)
+	}
+	company.SkontoPct = dec("2.54")
+	changed := make(chan error, 1)
+	go func() {
+		before, after, err := st.ChangeCompany(ctx, company)
+		if err == nil && (!before.SkontoPct.Equal(dec("5")) || !after.SkontoPct.Equal(dec("2.5"))) {
+			err = fmt.Errorf("skonto %s → %s, want 5 → 2.5", before.SkontoPct, after.SkontoPct)
+		}
+		changed <- err
+	}()
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	waitForDatabaseBlock(t, waitCtx, pool, otherPID)
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	company.SkontoPct = dec("0")
+	if err := st.UpdateCompany(ctx, company); err != nil {
+		t.Fatal(err)
+	}
 	neighbor := func(i int) int64 {
 		nid, err := st.CreateNeighbor(ctx, fmt.Sprintf("Settings-Nachbar %d", i), "")
 		if err != nil {

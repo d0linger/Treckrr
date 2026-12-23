@@ -516,10 +516,11 @@ func safeMailError(err error) string {
 	return value
 }
 
-// PurgeSentMail removes delivered rows and redacts message bodies and attachment
-// bytes from terminal failed/ambiguous rows older than the same approved
-// retention cutoff. Recipient, subject, timestamps, error, delivery identity,
-// and structured document metadata remain as the minimal failure ledger.
+// PurgeSentMail removes delivered rows, discards held ones that nobody released
+// in time, and redacts message bodies and attachment bytes from terminal
+// failed/ambiguous rows older than the same approved retention cutoff.
+// Recipient, subject, timestamps, error, delivery identity, and structured
+// document metadata remain as the minimal failure ledger.
 func (s *Store) PurgeSentMail(ctx context.Context, olderThan time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -528,6 +529,9 @@ func (s *Store) PurgeSentMail(ctx context.Context, olderThan time.Time) error {
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM mail_outbox WHERE status='sent' AND sent_at < $1`, olderThan); err != nil {
+		return err
+	}
+	if err := expireHeldMailTx(ctx, tx, time.Now()); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `

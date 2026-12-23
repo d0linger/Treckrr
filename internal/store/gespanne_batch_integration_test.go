@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -26,6 +27,43 @@ func (c *rigQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 }
 
 func (*rigQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestDeletePartWhileRigIsSavedIntegration: a rig saved at the same moment keeps
+// its tractor; the delete waits for it and is refused.
+func TestDeletePartWhileRigIsSavedIntegration(t *testing.T) {
+	ctx := t.Context()
+	st, pool := scratchStore(t)
+	baseID, err := st.CreateEmptyBase(ctx, 2026, "Rig race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tractorID int64
+	if err := pool.QueryRowContext(ctx, `INSERT INTO tractors (base_id,ident,name,ps) VALUES ($1,'T1','T',100) RETURNING id`, baseID).Scan(&tractorID); err != nil {
+		t.Fatal(err)
+	}
+	saving, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saving.Rollback() //nolint:errcheck
+	var pid int
+	if err := saving.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saving.ExecContext(ctx, `INSERT INTO gespanne (base_id,name,tractor_id) VALUES ($1,'Neu',$2)`, baseID, tractorID); err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- st.DeleteTractor(ctx, baseID, tractorID) }()
+	waitForDatabaseBlock(t, ctx, pool, pid)
+	if err := saving.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var used *store.RigPartError
+	if err := <-deleted; !errors.As(err, &used) || !reflect.DeepEqual(used.Rigs, []string{"Neu"}) {
+		t.Fatalf("delete = %v, want the new rig's name", err)
+	}
+}
 
 func TestListGespanneBatchIntegration(t *testing.T) {
 	st, pool := scratchStore(t)
@@ -90,7 +128,11 @@ func TestListGespanneBatchIntegration(t *testing.T) {
 			t.Fatalf("rig %s machine ids = %v", rig.Name, rig.MachineIDs)
 		}
 	}
-	if err := st.DeleteMachine(ctx, baseID, machineIDs[2]); err != nil {
+	var used *store.RigPartError
+	if err := st.DeleteMachine(ctx, baseID, machineIDs[2]); !errors.As(err, &used) || !reflect.DeepEqual(used.Rigs, []string{"A", "B", "C"}) {
+		t.Fatalf("delete of a machine three rigs use = %v, want their names", err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM machines WHERE id=$1`, machineIDs[2]); err != nil {
 		t.Fatal(err)
 	}
 	counter.queries.Store(0)

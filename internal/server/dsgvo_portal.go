@@ -85,7 +85,7 @@ func (s *Server) dsgvoPortalExport(ctx context.Context, neighborID int64) (*dsgv
 	out := &dsgvoPortal{}
 	for _, l := range links {
 		out.Links = append(out.Links, dsgvoPortalLink{
-			CreatedAt: l.CreatedAt, ExpiresAt: l.ExpiresAt, CreatedBy: l.CreatedBy, LastUsedAt: l.LastUsedAt,
+			CreatedAt: l.CreatedAt, ExpiresAt: l.ExpiresAt, CreatedBy: exportActor(l.CreatedBy), LastUsedAt: l.LastUsedAt,
 			AllowJobs: l.Jobs, AllowContact: l.Contact, AllowUsage: l.Usage,
 		})
 	}
@@ -100,7 +100,7 @@ func (s *Server) dsgvoPortalExport(ctx context.Context, neighborID int64) (*dsgv
 			MeterStart: nullDecimalPtr(r.MeterStart), MeterEnd: nullDecimalPtr(r.MeterEnd),
 			NewEmail: r.NewEmail, NewAddress: r.NewAddress, Note: r.Note,
 			OperatorNote: r.OperatorNote, NeighborReply: r.NeighborReply, ProposedAt: r.ProposedAt,
-			AppliedFields: r.AppliedFields, EntryID: r.EntryID, DecidedBy: r.DecidedBy, DecidedAt: r.DecidedAt,
+			AppliedFields: r.AppliedFields, EntryID: r.EntryID, DecidedBy: exportActor(r.DecidedBy), DecidedAt: r.DecidedAt,
 		})
 	}
 	return out, nil

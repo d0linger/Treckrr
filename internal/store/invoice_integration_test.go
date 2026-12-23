@@ -42,7 +42,7 @@ func TestInvoiceSnapshotIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(func() { _ = pool.Close() })
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -452,5 +452,16 @@ func lockCompanyRow(t *testing.T, ctx context.Context, pool *sql.DB) {
 	t.Cleanup(func() {
 		_, _ = conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, companyRowLockKey)
 		_ = conn.Close()
+	})
+	// Other tests use the same database, so the row goes back as it was.
+	st := store.New(pool, "test-encryption-secret")
+	original, err := st.GetCompany(ctx)
+	if err != nil {
+		t.Fatalf("read company: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := st.UpdateCompany(ctx, original); err != nil {
+			t.Errorf("restore company: %v", err)
+		}
 	})
 }

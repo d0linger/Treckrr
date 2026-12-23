@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -28,9 +29,12 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	loads, _ := s.store.ListLoadLevels(r.Context(), base.ID)
-	tractors, _ := s.store.ListTractors(r.Context(), base.ID)
-	machines, _ := s.store.ListMachines(r.Context(), base.ID)
+	catalog, err := s.loadPriceCatalog(r.Context(), base.ID, false)
+	if err != nil {
+		s.serverError(w, "prices: catalog", err)
+		return
+	}
+	loads, tractors, machines := catalog.Loads, catalog.Tractors, catalog.Machines
 	adjustments, err := s.store.ListFuelAdjustments(r.Context(), base.ID)
 	if err != nil {
 		s.serverError(w, "prices: fuel adjustments", err)
@@ -69,7 +73,11 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	cats, _ := s.store.MachineCategories(r.Context(), base.ID)
+	cats, err := s.store.MachineCategories(r.Context(), base.ID)
+	if err != nil {
+		s.serverError(w, "prices: categories", err)
+		return
+	}
 
 	data := s.newPage(w, r, "Kosten verwalten", "prices")
 	data["Base"] = base
@@ -144,7 +152,7 @@ func (s *Server) handleFuelAdjustmentSave(w http.ResponseWriter, r *http.Request
 		Label: label, AmountPerH: amount,
 	}
 	if err := s.store.SaveFuelAdjustment(r.Context(), adjustment); err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Anpassung konnte nicht gespeichert werden. Pro Stichtag ist nur eine Version möglich."))
+		s.catalogFailure(w, r, err, "Anpassung konnte nicht gespeichert werden. Pro Stichtag ist nur eine Version möglich.")
 		redirect(w, r, back)
 		return
 	}
@@ -234,7 +242,7 @@ func (s *Server) handleMachineCostModel(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if err := s.store.UpdateMachineCostModel(r.Context(), baseID, machine, apply); err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Kostenmodell konnte nicht gespeichert werden."))
+		s.catalogFailure(w, r, err, "Kostenmodell konnte nicht gespeichert werden.")
 	} else if apply {
 		proposal, _ := machine.CalculatedSelfCost()
 		s.audit(r, "apply_cost_model", "machine", id, "Selbstkosten "+proposal.StringFixed(2)+" €/h")
@@ -401,7 +409,7 @@ func (s *Server) handleTractorToggle(w http.ResponseWriter, r *http.Request) {
 	active := r.FormValue("active") == "true"
 	label := s.tractorLabel(r, &id)
 	if err := s.store.SetTractorActive(r.Context(), baseID, id, active); err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Aktion fehlgeschlagen."))
+		s.catalogFailure(w, r, err, "Aktion fehlgeschlagen.")
 	} else if active {
 		s.audit(r, "activate", "tractor", id, label)
 		s.setFlash(w, r, "success", "Traktor aktiviert.")
@@ -530,7 +538,7 @@ func (s *Server) handleMachineToggle(w http.ResponseWriter, r *http.Request) {
 	active := r.FormValue("active") == "true"
 	name := s.machineNames(r, []int64{id})
 	if err := s.store.SetMachineActive(r.Context(), baseID, id, active); err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Aktion fehlgeschlagen."))
+		s.catalogFailure(w, r, err, "Aktion fehlgeschlagen.")
 	} else if active {
 		s.audit(r, "activate", "machine", id, name)
 		s.setFlash(w, r, "success", "Maschine aktiviert.")
@@ -569,7 +577,7 @@ func (s *Server) handleMachineDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) flashSaved(w http.ResponseWriter, r *http.Request, err error) {
 	if err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Speichern fehlgeschlagen (evtl. Name bereits vergeben)."))
+		s.catalogFailure(w, r, err, "Speichern fehlgeschlagen (evtl. Name bereits vergeben).")
 		return
 	}
 	s.setFlash(w, r, "success", "Gespeichert.")
@@ -577,21 +585,25 @@ func (s *Server) flashSaved(w http.ResponseWriter, r *http.Request, err error) {
 
 func (s *Server) flashDeleted(w http.ResponseWriter, r *http.Request, err error) {
 	if err != nil {
-		s.setFlash(w, r, "error", catalogFailure(err, "Löschen fehlgeschlagen (evtl. noch in Verwendung)."))
+		s.catalogFailure(w, r, err, "Löschen fehlgeschlagen (evtl. noch in Verwendung).")
 		return
 	}
 	s.setFlash(w, r, "success", "Gelöscht.")
 }
 
-// catalogFailure names the two refusals the store makes for every catalog
-// write: the basis was locked meanwhile, or the item is not part of the basis
-// the form was submitted for.
-func catalogFailure(err error, fallback string) string {
+// catalogFailure names the refusals the store makes for catalog writes: the
+// basis was locked meanwhile, the item is not part of the basis the form was
+// submitted for, or a rig still uses it. Any other error gets the fallback.
+func (s *Server) catalogFailure(w http.ResponseWriter, r *http.Request, err error, fallback string) {
+	var used *store.RigPartError
 	switch {
+	case errors.As(err, &used):
+		s.setFlash(w, r, "error", "Wird noch in einem Gespann verwendet. Bitte zuerst dort ersetzen oder das Gespann löschen: "+strings.Join(used.Rigs, ", "))
 	case errors.Is(err, store.ErrBaseLocked):
-		return msgBaseLocked
+		s.setFlash(w, r, "error", msgBaseLocked)
 	case errors.Is(err, store.ErrNotFound):
-		return "Eintrag nicht gefunden – er gehört nicht (mehr) zu dieser Bemessungsgrundlage."
+		s.setFlash(w, r, "error", "Eintrag nicht gefunden – er gehört nicht (mehr) zu dieser Bemessungsgrundlage.")
+	default:
+		s.flashFailure(w, r, fallback, err)
 	}
-	return fallback
 }

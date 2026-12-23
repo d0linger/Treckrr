@@ -221,7 +221,7 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 		// treat it as success and don't write an audit line for a no-op delete.
 		s.setFlash(w, r, "success", "Passkey entfernt.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Passkey konnte nicht entfernt werden.")
+		s.flashFailure(w, r, "Passkey konnte nicht entfernt werden.", err)
 	default:
 		s.notifySecurity(r, user, securityEvent{Key: "passkey-remove", Title: "Passkey entfernt", Mail: true})
 		s.setFlash(w, r, "success", "Passkey entfernt.")
@@ -272,15 +272,26 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 		denied = "Passwort oder Zwei‑Faktor‑Code falsch."
 	}
 	verified, proof, err := s.store.VerifyLogin(r.Context(), user.Username, body.Password)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, "passkey: password", err)
+		return
+	}
 	if err != nil || verified.ID != user.ID {
 		s.audit(r, "passkey_add_denied", "user", user.ID, "Passwort falsch")
 		http.Error(w, denied, http.StatusForbidden)
 		return
 	}
-	if verified.TotpEnabled && !s.verifySecondFactor(r, user.ID, strings.TrimSpace(body.Code)) {
-		s.audit(r, "passkey_add_denied", "user", user.ID, "Zwei-Faktor-Code falsch")
-		http.Error(w, denied, http.StatusForbidden)
-		return
+	if verified.TotpEnabled {
+		factor, err := s.verifySecondFactor(r.Context(), user.ID, strings.TrimSpace(body.Code))
+		if err != nil {
+			s.serverError(w, "passkey: second factor", err)
+			return
+		}
+		if factor == factorNone {
+			s.audit(r, "passkey_add_denied", "user", user.ID, "Zwei-Faktor-Code falsch")
+			http.Error(w, denied, http.StatusForbidden)
+			return
+		}
 	}
 	s.sensitiveReset(r, user.ID)
 	wu, err := s.webauthnUserFor(r, user)

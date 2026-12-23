@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -29,6 +31,55 @@ func TestLoadRejectsPlaceholders(t *testing.T) {
 			}
 			if cfg.ProxySetsHSTS != (owner == "true") {
 				t.Fatalf("unexpected HSTS owner for PROXY_SETS_HSTS=%q", owner)
+			}
+		}
+	})
+
+	for _, key := range []string{
+		"COOKIE_SECURE", "TRUST_PROXY", "PROXY_SETS_HSTS", "ALLOW_INSECURE_HTTP",
+		"ADMIN_PASSWORD_RESET", "DEMO_MODE", "UPDATE_CHECK",
+	} {
+		t.Run(key+" refuses an unclear value", func(t *testing.T) {
+			setValid(t)
+			t.Setenv(key, "ture")
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("unclear value accepted: %v", err)
+			}
+		})
+	}
+
+	t.Run("switch spellings", func(t *testing.T) {
+		setValid(t)
+		for value, want := range map[string]bool{
+			"": false, "false": false, "0": false, "No": false, "off": false,
+			"true": true, " TRUE ": true, "1": true, "yes": true, "On": true,
+		} {
+			t.Setenv("UPDATE_CHECK", value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.UpdateCheck != want {
+				t.Errorf("UPDATE_CHECK=%q gives %t", value, cfg.UpdateCheck)
+			}
+		}
+	})
+
+	t.Run("localhost origin behind a proxy is reported", func(t *testing.T) {
+		setValid(t)
+		t.Setenv("TRUST_PROXY", "true")
+		t.Setenv("TRUSTED_PROXIES", "10.0.0.5/32")
+		previous := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		for origin, want := range map[string]bool{"": true, "https://treckrr.example": false} {
+			var log bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			t.Setenv("RP_ORIGIN", origin)
+			if _, err := Load(); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(log.String(), "RP_ORIGIN"); got != want {
+				t.Errorf("RP_ORIGIN=%q warned=%t, want %t", origin, got, want)
 			}
 		}
 	})

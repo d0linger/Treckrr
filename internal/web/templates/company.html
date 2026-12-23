@@ -32,7 +32,7 @@
 				<option value="regel" {{if eq .TaxMode "regel"}}selected{{end}}>Regelbesteuert – USt-Ausweis</option>
 			</select></label>
 		<label class="field"><span>USt-Satz % (bei Pauschaliert/Regelbesteuert)</span>
-			<input class="input" type="number" step="0.01" min="0" name="vat_rate" value="{{.VATRate}}"></label>
+			<input class="input" type="number" step="0.01" min="0" max="100" name="vat_rate" value="{{.VATRate}}"></label>
 		<label class="field"><span>Kleinunternehmergrenze (€/Kalenderjahr, 0 = keine Überwachung)</span>
 			<input class="input" name="small_business_limit" inputmode="decimal" value="{{numInput .SmallBusinessLimit}}"></label>
 		<label class="field"><span>Steuerhinweis auf der Rechnung</span>

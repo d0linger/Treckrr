@@ -131,7 +131,12 @@ func (s *Server) handleBatchIssueCommit(w http.ResponseWriter, r *http.Request) 
 	if !s.requireOpenYear(w, r, yearID, dashboardURL(yearID)) {
 		return
 	}
-	if company, err := s.store.GetCompany(r.Context()); err != nil || strings.TrimSpace(company.Name) == "" {
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		s.serverError(w, "batch issue: company", err)
+		return
+	}
+	if strings.TrimSpace(company.Name) == "" {
 		s.setFlash(w, r, "error", "Bitte zuerst die Betriebsdaten (Absender) ausfüllen.")
 		redirect(w, r, dashboardURL(yearID))
 		return
@@ -167,6 +172,13 @@ func (s *Server) handleBatchIssueCommit(w http.ResponseWriter, r *http.Request) 
 	// fresh preview; the others still go through.
 	issued, skipped := 0, 0
 	var changed []string
+	var issuedOn time.Time
+	limitNote := func() string { // the same warning a single invoice shows
+		if issued == 0 {
+			return ""
+		}
+		return s.kuIssueNote(r, company, issuedOn.Year())
+	}
 	for _, row := range rows {
 		if !row.Issuable || row.AlreadyInvoiced || !selected[row.Neighbor.ID] {
 			skipped++
@@ -177,7 +189,7 @@ func (s *Server) handleBatchIssueCommit(w http.ResponseWriter, r *http.Request) 
 			changed = append(changed, row.Neighbor.Name)
 			continue
 		}
-		_, err := s.store.IssueInvoiceConfirmed(r.Context(), yearID, row.Neighbor.ID, year.Year, time.Time{}, confirmed)
+		iv, err := s.store.IssueInvoiceConfirmed(r.Context(), yearID, row.Neighbor.ID, year.Year, time.Time{}, confirmed)
 		if errors.Is(err, store.ErrInvoiceContentChanged) || errors.Is(err, store.ErrNoPendingEntries) {
 			changed = append(changed, row.Neighbor.Name)
 			continue
@@ -186,20 +198,21 @@ func (s *Server) handleBatchIssueCommit(w http.ResponseWriter, r *http.Request) 
 			// One failure doesn't roll back the others (each invoice is its own
 			// festgeschriebenes document); report progress and stop.
 			s.audit(r, "invoice_issue_batch", "year", yearID, fmt.Sprintf("Abbruch nach %d Rechnung(en): %s", issued, row.Neighbor.Name))
-			s.setFlash(w, r, "error", fmt.Sprintf("%d Rechnung(en) ausgestellt, dann Fehler bei %s. Bitte prüfen.", issued, row.Neighbor.Name))
+			s.setFlash(w, r, "error", fmt.Sprintf("%d Rechnung(en) ausgestellt, dann Fehler bei %s. Bitte prüfen.", issued, row.Neighbor.Name)+limitNote())
 			redirect(w, r, dashboardURL(yearID))
 			return
 		}
 		issued++
+		issuedOn = iv.IssuedOn
 	}
 	if len(changed) > 0 {
 		s.audit(r, "invoice_issue_batch", "year", yearID, fmt.Sprintf("%d ausgestellt, %d übersprungen, %d seit der Vorschau geändert", issued, skipped, len(changed)))
 		s.setFlash(w, r, "error", fmt.Sprintf("%d Rechnung(en) festgeschrieben (%d übersprungen). Die Buchungen haben sich seit der Vorschau geändert bei: %s — bitte die aktualisierte Vorschau prüfen und erneut festschreiben.",
-			issued, skipped, strings.Join(changed, ", ")))
+			issued, skipped, strings.Join(changed, ", "))+limitNote())
 		redirect(w, r, fmt.Sprintf("/years/%d/issue-all", yearID))
 		return
 	}
 	s.audit(r, "invoice_issue_batch", "year", yearID, fmt.Sprintf("%d ausgestellt, %d übersprungen", issued, skipped))
-	s.setFlash(w, r, "success", fmt.Sprintf("%d Rechnung(en) festgeschrieben (%d übersprungen).", issued, skipped))
+	s.setFlash(w, r, "success", fmt.Sprintf("%d Rechnung(en) festgeschrieben (%d übersprungen).", issued, skipped)+limitNote())
 	redirect(w, r, dashboardURL(yearID))
 }

@@ -83,6 +83,13 @@ func (s *Server) serverError(w http.ResponseWriter, what string, err error) {
 		"Es ist ein unerwarteter Fehler aufgetreten. Bitte versuche es erneut.")
 }
 
+// flashFailure tells the operator on the next page that an action failed and
+// logs the cause, which the message leaves out.
+func (s *Server) flashFailure(w http.ResponseWriter, r *http.Request, message string, err error) {
+	slog.Error("action failed", "method", r.Method, "path", sanitizeLog(r.URL.Path), "err", sanitizeLog(err.Error()))
+	s.setFlash(w, r, "error", message)
+}
+
 // handleNotFound is the mux fallback for any path that no route matches; it
 // renders the branded 404 instead of net/http's plain-text default.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
@@ -200,6 +207,28 @@ func (s *Server) signFlash(payload string) string {
 // drive needless base64 decoding and HMAC work on every page render.
 const maxFlashCookieLen = 2048
 
+// maxFlashPayload is what fits into such a cookie: base64 adds a third, a dot and
+// the signature in hex follow.
+const maxFlashPayload = (maxFlashCookieLen - 1 - 2*sha256.Size) * 3 / 4
+
+// fitFlash escapes msg and shortens it to room bytes. readFlash drops a cookie
+// that is too long, and the user would see no message at all.
+func fitFlash(msg string, room int) string {
+	if escaped := url.QueryEscape(msg); len(escaped) <= room {
+		return escaped
+	}
+	const dots = "%E2%80%A6" // an ellipsis
+	var b strings.Builder
+	for _, c := range msg {
+		escaped := url.QueryEscape(string(c))
+		if b.Len()+len(escaped)+len(dots) > room {
+			break
+		}
+		b.WriteString(escaped)
+	}
+	return b.String() + dots
+}
+
 func (s *Server) setFlash(w http.ResponseWriter, r *http.Request, kind, msg string) {
 	s.setFlashUndo(w, r, kind, msg, "")
 }
@@ -207,11 +236,12 @@ func (s *Server) setFlash(w http.ResponseWriter, r *http.Request, kind, msg stri
 // setFlashUndo is setFlash with an optional undo action: the toast renders a
 // "Rückgängig" POST button targeting undoURL (only same-origin absolute paths).
 func (s *Server) setFlashUndo(w http.ResponseWriter, r *http.Request, kind, msg, undoURL string) {
-	payload := strconv.FormatInt(time.Now().Add(flashTTL).Unix(), 10) +
-		"|" + kind + "|" + url.QueryEscape(msg)
+	head := strconv.FormatInt(time.Now().Add(flashTTL).Unix(), 10) + "|" + kind + "|"
+	tail := ""
 	if undoURL != "" {
-		payload += "|" + url.QueryEscape(undoURL)
+		tail = "|" + url.QueryEscape(undoURL)
 	}
+	payload := head + fitFlash(msg, maxFlashPayload-len(head)-len(tail)) + tail
 	s.setCookie(w, r, &http.Cookie{
 		Name:   flashCookie,
 		Value:  s.signFlash(payload),

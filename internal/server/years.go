@@ -139,7 +139,7 @@ func (s *Server) handleYearCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.store.CreateBillingYear(r.Context(), year, baseID, label)
 	if err != nil {
-		s.setFlash(w, r, "error", "Anlegen fehlgeschlagen (Jahr bereits vorhanden?).")
+		s.flashFailure(w, r, "Anlegen fehlgeschlagen (Jahr bereits vorhanden?).", err)
 		redirect(w, r, "/years")
 		return
 	}
@@ -195,7 +195,7 @@ func (s *Server) handleYearUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.UpdateBillingYear(r.Context(), id, baseID, label); err != nil {
-		s.setFlash(w, r, "error", "Aktualisierung fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktualisierung fehlgeschlagen.", err)
 	} else {
 		// A basis switch is the most consequential change here (it shifts the whole
 		// year's price basis), so decide it on the id — base names are NOT unique, so
@@ -264,7 +264,7 @@ func (s *Server) handleYearStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SetYearStatus(r.Context(), id, status); err != nil {
-		s.setFlash(w, r, "error", "Statuswechsel fehlgeschlagen.")
+		s.flashFailure(w, r, "Statuswechsel fehlgeschlagen.", err)
 	} else if status == models.YearCompleted {
 		// Keep the retired compatibility flag in its historic reset state. Real
 		// payment rows remain intact and determine Bezahlt, Offen, or Guthaben.
@@ -317,7 +317,7 @@ func (s *Server) handleYearDelete(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "error", "Jahr enthält inzwischen Buchungen oder Zahlungen "+
 			"und kann nicht gelöscht werden.")
 	} else if err != nil {
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	} else {
 		s.audit(r, "delete", "year", id, "Jahr "+label)
 		s.setFlash(w, r, "success", "Abrechnungsjahr gelöscht.")
@@ -343,7 +343,7 @@ func (s *Server) handleYearDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireOpenYear(w http.ResponseWriter, r *http.Request, yearID int64, back string) bool {
 	year, err := s.store.GetBillingYear(r.Context(), yearID)
 	if err != nil {
-		s.setFlash(w, r, "error", "Abrechnungsjahr konnte nicht geladen werden.")
+		s.flashFailure(w, r, "Abrechnungsjahr konnte nicht geladen werden.", err)
 		redirect(w, r, back)
 		return false
 	}

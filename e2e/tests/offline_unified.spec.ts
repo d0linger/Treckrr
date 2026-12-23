@@ -173,3 +173,45 @@ test("legacy object-shaped bookings still display and replay unchanged", async (
   submissions[0].delete("csrf_token");
   expect(Object.fromEntries(submissions[0])).toEqual(legacy.data);
 });
+
+/** Emptying the ID removes the helper; their hours and rate would be refused. */
+test("a correction without a helper ID clears that helper only", async ({ page, context }) => {
+  await page.route("**/entries", route => route.fulfill({ status: 422, body: "Person prüfen." }));
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await expect.poll(async () => (await queue(page)).length).toBe(1);
+  await context.setOffline(false);
+  await expect.poll(async () => (await queue(page))[0]?.rejection?.status).toBe(422);
+  await page.locator("[data-offline-badge]").click();
+  await page.getByText("Buchungsdaten korrigieren", { exact: true }).click();
+  await page.getByLabel("Person-ID (leer = ohne Helfer)", { exact: true }).first().fill("");
+  await page.getByRole("button", { name: "Korrektur speichern", exact: true }).click();
+  await expect.poll(async () => (await queue(page))[0]?.originalData).toBeTruthy();
+  const corrected = new URLSearchParams((await queue(page))[0].data.__pairs);
+  expect(corrected.getAll("person_id")).toEqual(["", ""]);
+  expect(corrected.getAll("person_name")).toEqual(["", "Franz"]);
+  expect(corrected.getAll("person_hours")).toEqual(["", "0,75"]);
+  expect(corrected.getAll("person_rate")).toEqual(["", "20"]);
+});
+
+/** A lost login must not lose the booking; one the server rejected must not be queued. */
+for (const { status, message } of [
+  { status: 401, message: "Anmeldung abgelaufen" }, { status: 403, message: "Nur-Lese-Konto" }, { status: 409, message: "Passwort ändern" },
+]) {
+  test(`an online booking answered with ${status} waits in the queue under its key`, async ({ page }) => {
+    const submissions: URLSearchParams[] = [];
+    await page.route("**/entries", route => {
+      submissions.push(new URLSearchParams(route.request().postData()!));
+      expect(route.request().headers()["x-booking-response"]).toBe("json");
+      return route.fulfill({ status, contentType: "text/plain; charset=utf-8", body: message });
+    });
+    await page.locator("[data-entry-form]").evaluate(form => form.setAttribute("data-unified-booking", ""));
+    await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+    await expect.poll(async () => (await queue(page)).length).toBe(1);
+    await expect(page.locator(".toast")).toContainText(message);
+    const item = (await queue(page))[0], queued = new URLSearchParams(item.data.__pairs);
+    expect(item.rejection).toBeUndefined();
+    expect(queued.get("idempotency_key")).toBe(submissions[0].get("idempotency_key"));
+    expect(queued.get("task_label")).toBe("Mähen");
+  });
+}

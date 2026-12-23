@@ -20,12 +20,20 @@ func (s *Server) neighborRemaining(ctx context.Context, yearID, neighborID int64
 	return s.settlements().PayableRemaining(ctx, yearID, neighborID)
 }
 
-// parsePaidOn parses the yyyy-mm-dd payment date, defaulting to today.
-func parsePaidOn(v string) time.Time {
-	if d, err := time.Parse("2006-01-02", strings.TrimSpace(v)); err == nil {
-		return d
+// formDay reads a yyyy-mm-dd field and flashes msg for anything else, so that a
+// mistyped date is not recorded as today. An empty field means today unless
+// required: when editing, it would replace the date already recorded.
+func (s *Server) formDay(w http.ResponseWriter, r *http.Request, name, msg string, required bool) (time.Time, bool) {
+	raw := trimmed(r, name)
+	if raw == "" && !required {
+		return time.Now(), true
 	}
-	return time.Now()
+	day, err := time.Parse(time.DateOnly, raw)
+	if err != nil || day.IsZero() {
+		s.setFlash(w, r, "error", msg)
+		return time.Time{}, false
+	}
+	return day, true
 }
 
 // handlePaymentAdd records a dated payment. Unlike ledger postings, payments are
@@ -105,13 +113,18 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
 		return
 	}
+	paidOn, ok := s.formDay(w, r, "paid_on", msgPaymentDate, false)
+	if !ok {
+		redirect(w, r, neighborPaymentsURL(neighborID, yearID))
+		return
+	}
 	// Payment and optional Skonto (§ 16 UStG: a percentage of the issued
 	// invoice's gross, booked as a credit note with net + USt split) are one
 	// transaction: either both are recorded or neither. No active invoice means
 	// the Skonto has nothing to reduce and is ignored, as before.
 	res, err := s.store.RecordPayment(r.Context(), store.PaymentInput{
 		YearID: yearID, NeighborID: neighborID, Amount: amount,
-		PaidOn: parsePaidOn(r.FormValue("paid_on")), Note: note, Method: paymentMethod(r),
+		PaidOn: paidOn, Note: note, Method: paymentMethod(r),
 		SkontoPct: skonto, IdempotencyKey: key, InvoiceID: invoiceID,
 	})
 	switch {
@@ -128,7 +141,7 @@ func (s *Server) handlePaymentAdd(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrGutschriftTooLarge):
 		s.setFlash(w, r, "error", "Das Skonto übersteigt den noch nicht gutgeschriebenen Rechnungsbetrag. Nichts gespeichert.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 	case res.Duplicate:
 		// A resubmitted form (lost redirect, browser retry): the payment is
 		// already there, and it must not be booked a second time.
@@ -148,6 +161,8 @@ const (
 	// note. Shared statements recognize it as automatic (publicPaymentNote).
 	noteBalanceSettled    = "Restbetrag beglichen"
 	msgPaymentDate        = "Bitte ein gültiges Zahlungsdatum eingeben."
+	msgDueDate            = "Bitte ein gültiges Fälligkeitsdatum eingeben."
+	msgBookingDate        = "Bitte ein gültiges Datum eingeben."
 	msgMoneyCents         = "Bitte einen Betrag mit höchstens zwei Nachkommastellen eingeben."
 	msgFormKeyConflict    = "Dieses Formular wurde bereits mit anderen Angaben gespeichert — bitte die Seite neu laden und erneut erfassen."
 	msgLedgerTransferEdit = "Ein Übertrag kann nicht einseitig geändert werden — bitte den Übertrag als Ganzes stornieren oder rückgängig machen und neu übernehmen."
@@ -170,7 +185,7 @@ func (s *Server) handlePaymentDelete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrImportedPaymentImmutable):
 		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	case deleted:
 		s.setFlashUndo(w, r, "success", "Zahlung gelöscht.", "/payments/"+itoa64(id)+"/restore")
 	default: // already deleted (e.g. a double-submit): no state change, no audit
@@ -194,7 +209,7 @@ func (s *Server) handlePaymentRestore(w http.ResponseWriter, r *http.Request) {
 	restored, err := s.store.RestorePayment(r.Context(), id)
 	switch {
 	case err != nil:
-		s.setFlash(w, r, "error", "Wiederherstellen fehlgeschlagen.")
+		s.flashFailure(w, r, "Wiederherstellen fehlgeschlagen.", err)
 	case restored:
 		s.setFlash(w, r, "success", "Zahlung wiederhergestellt.")
 	default: // already active (e.g. a double-submit): no state change, no audit
@@ -246,7 +261,7 @@ func (s *Server) handleNeighborSettle(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPaymentDate):
 		s.setFlash(w, r, "error", msgPaymentDate)
 	case err != nil:
-		s.setFlash(w, r, "error", "Zahlung konnte nicht verbucht werden.")
+		s.flashFailure(w, r, "Zahlung konnte nicht verbucht werden.", err)
 	case booked.IsZero():
 		s.setFlash(w, r, "info", "Konto ist bereits ausgeglichen.")
 	default:
@@ -332,7 +347,7 @@ func (s *Server) handleNeighborCarryForward(w http.ResponseWriter, r *http.Reque
 	case errors.Is(err, store.ErrCarryTargetCompleted):
 		s.setFlash(w, r, "error", "Das Folgejahr "+itoa(year.Year+1)+" ist bereits abgeschlossen — ein Übertrag dorthin ist nicht möglich.")
 	case err != nil:
-		s.setFlash(w, r, "error", "Übernahme fehlgeschlagen.")
+		s.flashFailure(w, r, "Übernahme fehlgeschlagen.", err)
 	case moved.IsZero():
 		s.setFlash(w, r, "info", "Kein offener Rest zum Übernehmen.")
 	default:
@@ -439,7 +454,12 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	updated, err := s.store.UpdatePayment(r.Context(), id, amount, parsePaidOn(r.FormValue("paid_on")), note, paymentMethod(r))
+	paidOn, ok := s.formDay(w, r, "paid_on", msgPaymentDate, true)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
+	updated, err := s.store.UpdatePayment(r.Context(), id, amount, paidOn, note, paymentMethod(r))
 	if errors.Is(err, store.ErrImportedPaymentImmutable) {
 		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
 		redirect(w, r, back)
@@ -451,7 +471,7 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 		redirect(w, r, back)
 		return
 	}
@@ -550,15 +570,19 @@ func (s *Server) handleInstallmentAdd(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, back)
 		return
 	}
-	_, duplicate, err := s.store.AddInstallmentOnce(r.Context(), yearID, neighborID, amount,
-		parsePaidOn(r.FormValue("due_on")), note, key)
+	dueOn, ok := s.formDay(w, r, "due_on", msgDueDate, true)
+	if !ok {
+		redirect(w, r, back)
+		return
+	}
+	_, duplicate, err := s.store.AddInstallmentOnce(r.Context(), yearID, neighborID, amount, dueOn, note, key)
 	switch {
 	case errors.Is(err, store.ErrIdempotencyConflict):
 		s.setFlash(w, r, "error", msgFormKeyConflict)
 		redirect(w, r, back)
 		return
 	case err != nil:
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 		redirect(w, r, back)
 		return
 	case duplicate:
@@ -623,7 +647,7 @@ func (s *Server) handleCreditPayout(w http.ResponseWriter, r *http.Request) {
 	// pay the same credit out twice (see store.PayoutCredit).
 	amount, err := s.store.PayoutCredit(r.Context(), yearID, neighborID, time.Now(), "Guthaben ausbezahlt")
 	if err != nil {
-		s.setFlash(w, r, "error", "Speichern fehlgeschlagen.")
+		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
 		redirect(w, r, back)
 		return
 	}

@@ -90,16 +90,9 @@ func (s *Store) DeleteLedgerPhoto(ctx context.Context, ledgerID, photoID int64) 
 	if err := lockLedgerPhotoBooking(ctx, tx, ledgerID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM ledger_photos WHERE ledger_id=$1 AND id=$2`, ledgerID, photoID)
-	if err != nil {
+	if err := matchedRow(tx.ExecContext(ctx,
+		`DELETE FROM ledger_photos WHERE ledger_id=$1 AND id=$2`, ledgerID, photoID)); err != nil {
 		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
 	}
 	return tx.Commit()
 }

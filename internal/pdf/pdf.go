@@ -99,6 +99,11 @@ func gaccent(pdf *gopdf.GoPdf, x, y float64) {
 	pdf.SetStrokeColor(120, 120, 120) // reset to the neutral table stroke
 }
 
+// setFooter puts gfooter on every page added from now on.
+func setFooter(pdf *gopdf.GoPdf, name, address, taxID, iban string) {
+	pdf.AddFooter(func() { gfooter(pdf, name, address, taxID, iban) })
+}
+
 // gfooter draws a thin rule + a small-print issuer line at the A4 bottom.
 func gfooter(pdf *gopdf.GoPdf, name, address, taxID, iban string) {
 	y := 806.0
@@ -121,6 +126,8 @@ func gfooter(pdf *gopdf.GoPdf, name, address, taxID, iban string) {
 	pdf.SetTextColor(120, 120, 120)
 	gtext(pdf, marginL, y+6, 7.5, false, strings.Join(parts, "  ·  "))
 	pdf.SetTextColor(0, 0, 0)
+	pdf.SetLineWidth(0.6)
+	pdf.SetStrokeColor(120, 120, 120) // reset to the neutral table stroke
 }
 
 // selfTest renders a page with German glyphs + € and returns the bytes; used by the

@@ -110,6 +110,10 @@ func (s *Server) loadDataQuality(r *http.Request, year *models.BillingYear, deta
 		if !company.VATRate.IsPositive() {
 			addCompany("high", "Umsatzsteuersatz fehlt", "Regelbesteuerung benötigt einen positiven Steuersatz.")
 		}
+		// Flat-rate farmers need none: their note about the average rate replaces it.
+		if strings.TrimSpace(company.TaxID) == "" {
+			addCompany("medium", "Eigene UID fehlt", "Rechnungen mit Umsatzsteuer über mehr als 400 € brutto benötigen die UID des Ausstellers.")
+		}
 	case "pauschal":
 		if strings.TrimSpace(company.TaxNote) == "" {
 			addCompany("high", "Steuerhinweis fehlt", "Pauschalierung benötigt den Hinweistext am Beleg.")

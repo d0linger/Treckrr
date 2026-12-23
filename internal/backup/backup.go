@@ -995,8 +995,9 @@ func (st *Status) setS3Result(ok bool, now time.Time) {
 
 // verifyMirroredCopy re-checks an object this installation already uploaded:
 // the local archive must pass the full drill, and the stored bytes must be
-// identical to it. A mismatch (corrupt or truncated remote) is repaired by
-// replacing the owned object with the verified local archive.
+// identical to it. A proven mismatch (corrupt or truncated remote) is repaired
+// by replacing the owned object with the verified local archive. An object that
+// could not be read may be intact, so it is only reported.
 func (s *Service) verifyMirroredCopy(ctx context.Context, name string) error {
 	data, err := s.OpenContext(ctx, name)
 	if err != nil {
@@ -1006,8 +1007,8 @@ func (s *Service) verifyMirroredCopy(ctx context.Context, name string) error {
 		return fmt.Errorf("local dump %s not restorable: %w", name, err)
 	}
 	verr := s.verifyS3Object(ctx, name, int64(len(data)), sha256.Sum256(data))
-	if verr == nil {
-		return nil
+	if !errors.Is(verr, errS3Differs) {
+		return verr
 	}
 	if rerr := s.repairS3Mirror(ctx, name, data); rerr != nil {
 		return fmt.Errorf("s3 copy failed verification (%v) and repair failed: %w", verr, rerr)
@@ -1909,6 +1910,9 @@ func (s *Service) uploadS3(ctx context.Context, name string, data []byte) error 
 	return err
 }
 
+// errS3Differs reports a stored object that was read and is not the local archive.
+var errS3Differs = errors.New("s3 object differs from the verified local archive")
+
 // verifyS3Object re-reads a stored object and proves it is bit-identical to a
 // local archive that already passed the full drill (decrypt + pg_restore --list
 // + content sanity): same size and same SHA-256 (wantSum) of the encrypted
@@ -1941,7 +1945,7 @@ func (s *Service) verifyS3Object(ctx context.Context, name string, wantSize int6
 		return fmt.Errorf("s3 object %q is legacy or belongs to another installation", name)
 	}
 	if info.Size != wantSize {
-		return fmt.Errorf("s3 stored %d bytes, expected %d (incomplete upload?)", info.Size, wantSize)
+		return fmt.Errorf("%w: %d bytes stored, %d expected (incomplete upload?)", errS3Differs, info.Size, wantSize)
 	}
 	obj, err := cl.GetObject(ctx, s.opt.S3.Bucket, key, minio.GetObjectOptions{})
 	if err != nil {
@@ -1958,7 +1962,7 @@ func (s *Service) verifyS3Object(ctx context.Context, name string, wantSize int6
 		return fmt.Errorf("s3 read-back size %d != expected %d", n, wantSize)
 	}
 	if !bytes.Equal(h.Sum(nil), wantSum[:]) {
-		return fmt.Errorf("s3 object %q differs from the verified local archive", name)
+		return fmt.Errorf("%w: %q", errS3Differs, name)
 	}
 	return nil
 }

@@ -30,6 +30,15 @@ func TestEpcPayload(t *testing.T) {
 	}
 }
 
+// TestEpcPayloadLineBreaks: a line break in a value would move every field after it.
+func TestEpcPayloadLineBreaks(t *testing.T) {
+	amount := decimal.RequireFromString("1.00")
+	got := epcPayload("Hof\r\nBergmann", "AT61 1904\n3002 3457 3201", amount, "2026\n014")
+	if want := epcPayload("Hof Bergmann", "AT611904300234573201", amount, "2026 014"); got != want {
+		t.Errorf("payload = %q, want %q", got, want)
+	}
+}
+
 func TestEpcPayloadTruncatesRuneSafe(t *testing.T) {
 	longName := strings.Repeat("ä", 80) // 80 runes (160 bytes)
 	got := epcPayload(longName, "AT61", decimal.RequireFromString("1.00"), strings.Repeat("x", 200))

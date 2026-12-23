@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -104,6 +106,9 @@ func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *mode
 		data["BookingAction"] = "/entries"
 		people = copyBookingPeople(people)
 	}
+	if data["Persons"], err = s.bookablePersons(r.Context(), people); err != nil {
+		return err
+	}
 	data["BookingValues"], data["BookingPeople"], data["SelectedMachineIDs"] = v, people, ids
 	data["BookingHasOptionalPeople"] = optionalBookingPeople(v["booking_kind"], people)
 	data["BookingEdit"], data["BookingCopy"] = !copyMode, copyMode
@@ -131,26 +136,27 @@ func copyBookingPeople(people []models.BookingPerson) []models.BookingPerson {
 // loadBookingCatalog supplies active catalogs for new work and historical
 // choices for edits, so an archived person does not disappear from an old bill.
 func (s *Server) loadBookingCatalog(r *http.Request, data pageData, year *models.BillingYear) error {
-	var err error
-	data["Tractors"], err = s.store.ListTractors(r.Context(), year.Base.ID)
+	catalog, err := s.loadPriceCatalog(r.Context(), year.Base.ID, false)
 	if err != nil {
 		return err
 	}
-	data["Loads"], err = s.store.ListLoadLevels(r.Context(), year.Base.ID)
-	if err != nil {
-		return err
-	}
-	data["Machines"], err = s.store.ListMachines(r.Context(), year.Base.ID)
-	if err != nil {
-		return err
-	}
-	data["Gespanne"], err = s.store.ListGespanne(r.Context(), year.Base.ID)
-	if err != nil {
-		return err
-	}
-	data["Persons"], err = s.store.ListPersons(r.Context())
+	catalog.bind(data)
 	data["Base"], data["Year"], data["Today"] = year.Base, year, time.Now().Format("2006-01-02")
-	return err
+	return nil
+}
+
+// bookablePersons lists the helpers a form offers: the active ones, and an
+// archived one only where the booking already names that person.
+func (s *Server) bookablePersons(ctx context.Context, booked []models.BookingPerson) ([]models.Person, error) {
+	persons, err := s.store.ListPersons(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(persons, func(p models.Person) bool {
+		return p.Archived && !slices.ContainsFunc(booked, func(b models.BookingPerson) bool {
+			return b.PersonID != nil && *b.PersonID == p.ID
+		})
+	}), nil
 }
 
 // setLedgerBookingForm reads snapshots without inventing references for legacy names.
@@ -188,6 +194,10 @@ func (s *Server) setLedgerBookingForm(r *http.Request, data pageData, entry *mod
 	if copyMode {
 		data["BookingAction"] = "/entries"
 		people = copyBookingPeople(people)
+	}
+	var err error
+	if data["Persons"], err = s.bookablePersons(r.Context(), people); err != nil {
+		return err
 	}
 	data["BookingValues"], data["BookingPeople"], data["SelectedMachineIDs"] = v, people, b.MachineIDs
 	data["BookingHasOptionalPeople"] = optionalBookingPeople(b.Kind, people)

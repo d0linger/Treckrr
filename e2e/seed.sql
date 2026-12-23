@@ -11,7 +11,7 @@ END $$;
 BEGIN;
 UPDATE users SET must_change_password = false WHERE username = 'admin';
 INSERT INTO price_bases (year, name) VALUES (2025, 'E2E-Basis');
-INSERT INTO billing_years (year, base_id, label, status) VALUES (2025, 1, '2025', 'open');
+INSERT INTO billing_years (year, base_id, label, status) VALUES (2025, 1, '2025', 'in_progress');
 INSERT INTO neighbors (name, address) VALUES ('E2E Nachbar', 'Feldweg 1, 4710 Testdorf');
 INSERT INTO billing_year_neighbors (billing_year_id, neighbor_id) VALUES (1, 1);
 INSERT INTO load_levels (base_id, name, cost_per_ps) VALUES (1, 'mittel', 0.36);

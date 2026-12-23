@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
@@ -103,6 +105,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 // handleAuditExport streams the (optionally filtered) audit trail as CSV.
 func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	aq := auditQueryFromRequest(r)
+	extendWriteDeadline(w, 10*time.Minute) // the whole trail, however long it is
 	s.auditExport(r, "treckrr_audit.csv", -1)
 	cw, finish := csvDownload(w, r, "treckrr_audit.csv")
 	defer finish()
@@ -194,6 +197,34 @@ func diffFields(changes ...fieldChange) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// decimalChange compares values, not text: 13.00 and 13 are the same amount.
+func decimalChange(label string, before, after decimal.Decimal) fieldChange {
+	if before.Equal(after) {
+		return fieldChange{Label: label}
+	}
+	return fieldChange{label, before.String(), after.String()}
+}
+
+func intChange(label string, before, after int) fieldChange {
+	return fieldChange{label, strconv.Itoa(before), strconv.Itoa(after)}
+}
+
+// hiddenChange names a changed field without its values: the audit log cannot be
+// edited, so contact data written there would outlive an erasure.
+func hiddenChange(label, before, after string) fieldChange {
+	state := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		return "hinterlegt"
+	}
+	change := fieldChange{label, state(before), state(after)}
+	if before != after && change.Old == change.New {
+		change.New = "geändert"
+	}
+	return change
 }
 
 func orDash(s string) string {

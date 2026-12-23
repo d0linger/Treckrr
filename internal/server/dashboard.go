@@ -310,10 +310,17 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// First-run onboarding: nudge the operator through setup until all steps are
 	// done, then it disappears on its own (no dismiss needed). "Basis" is implicitly
 	// complete once the dashboard renders (a year requires a base).
-	company, _ := s.store.GetCompany(r.Context())
+	company, err := s.store.GetCompany(r.Context())
+	if err != nil {
+		s.serverError(w, "dashboard: company", err)
+		return
+	}
 	hasNeighbor := len(summaries) > 0
 	if !hasNeighbor {
-		hasNeighbor, _ = s.store.AnyNeighbors(r.Context())
+		if hasNeighbor, err = s.store.AnyNeighbors(r.Context()); err != nil {
+			s.serverError(w, "dashboard: neighbors", err)
+			return
+		}
 	}
 	hasBooking := false
 	for _, sm := range summaries {
@@ -323,7 +330,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !hasBooking { // a fresh year has no summaries; check globally like hasNeighbor
-		hasBooking, _ = s.store.AnyEntries(r.Context())
+		if hasBooking, err = s.store.AnyEntries(r.Context()); err != nil {
+			s.serverError(w, "dashboard: bookings", err)
+			return
+		}
 	}
 	companyOK := strings.TrimSpace(company.Name) != ""
 	if !companyOK || !hasNeighbor || !hasBooking {
@@ -486,6 +496,7 @@ func (s *Server) handleNeighborUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, _ := s.store.GetNeighbor(r.Context(), id)
+	partyBefore, partyErr := s.store.GetNeighborEInvoiceParty(r.Context(), id)
 	einvoice := models.InvoiceParty{
 		Street: trimmed(r, "einvoice_street"), ZIP: trimmed(r, "einvoice_zip"),
 		Town: trimmed(r, "einvoice_town"), CountryCode: strings.ToUpper(trimmed(r, "einvoice_country_code")),
@@ -527,15 +538,22 @@ func (s *Server) handleNeighborUpdate(w http.ResponseWriter, r *http.Request) {
 	} else if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", "Nachbar nicht gefunden.")
 	} else if err != nil {
-		s.setFlash(w, r, "error", "Aktualisierung fehlgeschlagen.")
+		s.flashFailure(w, r, "Aktualisierung fehlgeschlagen.", err)
 	} else {
 		detail := name
-		if before != nil {
+		if before != nil && partyErr == nil {
 			d := diffFields(
 				fieldChange{"Name", before.Name, name},
 				fieldChange{"Notiz", before.Note, note},
 				fieldChange{"Adresse", before.Address, address},
 				fieldChange{"UID/Steuernr.", before.TaxID, taxID},
+				hiddenChange("E-Mail", before.Email, email),
+				fieldChange{"Zahlungsziel", optionalDays(before.PaymentTermDays), optionalDays(paymentTerm)},
+				hiddenChange("E-Rechnungs-Straße", partyBefore.Street, einvoice.Street),
+				hiddenChange("E-Rechnungs-PLZ", partyBefore.ZIP, einvoice.ZIP),
+				hiddenChange("E-Rechnungs-Ort", partyBefore.Town, einvoice.Town),
+				fieldChange{"E-Rechnungs-Land", partyBefore.CountryCode, einvoice.CountryCode},
+				fieldChange{"Auftragsreferenz", partyBefore.OrderID, einvoice.OrderID},
 			)
 			// Masked like the company IBAN: the audit log keeps only the change
 			// marker, never the full account number.
@@ -554,6 +572,14 @@ func (s *Server) handleNeighborUpdate(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "success", "Nachbar aktualisiert.")
 	}
 	redirect(w, r, neighborReturnURL(r, id))
+}
+
+// optionalDays prints a payment term; nil means the one of the company.
+func optionalDays(days *int) string {
+	if days == nil {
+		return "Betriebsstandard"
+	}
+	return strconv.Itoa(*days)
 }
 
 // ibanShape is the light structural IBAN check (country, check digits, BBAN).
@@ -596,7 +622,7 @@ func (s *Server) handleNeighborDelete(w http.ResponseWriter, r *http.Request) {
 			s.setFlash(w, r, "error", "Nachbar hat inzwischen Buchungen oder Zahlungen "+
 				"und kann nicht gelöscht werden. Bitte stattdessen deaktivieren.")
 		} else if err != nil {
-			s.setFlash(w, r, "error", "Löschen fehlgeschlagen.")
+			s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 		} else {
 			detail := ""
 			if before != nil {
@@ -643,7 +669,7 @@ func (s *Server) handleNeighborAnonymize(w http.ResponseWriter, r *http.Request)
 			s.notFound(w, r)
 			return
 		}
-		s.setFlash(w, r, "error", "Anonymisieren fehlgeschlagen.")
+		s.flashFailure(w, r, "Anonymisieren fehlgeschlagen.", err)
 	} else {
 		detail := ""
 		if before != nil {

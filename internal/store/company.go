@@ -17,20 +17,18 @@ import (
 
 // GetCompany returns the single-row company (Absender) settings.
 func (s *Store) GetCompany(ctx context.Context) (models.Company, error) {
-	return readCompany(ctx, s.db, false)
+	return readCompany(ctx, s.db, "")
 }
 
-func readCompany(ctx context.Context, q rowQueryer, lock bool) (models.Company, error) {
+// readCompany reads the settings with an optional row lock, such as " FOR SHARE".
+func readCompany(ctx context.Context, q rowQueryer, lock string) (models.Company, error) {
 	var c models.Company
 	query := `SELECT name, address, tax_id, tax_note, tax_mode, vat_rate, iban, payment_term_days,
 		        dunning_fee_1, dunning_fee_2, dunning_grace_days, skonto_pct, skonto_days,
 		        invoice_prefix, invoice_start, small_business_limit,
 		        travel_flat, travel_per_km, mail_signature, mail_cc,
 		        einvoice_street, einvoice_zip, einvoice_town, einvoice_country_code
-		   FROM company WHERE id=1`
-	if lock {
-		query += " FOR SHARE"
-	}
+		   FROM company WHERE id=1` + lock
 	err := q.QueryRowContext(ctx, query).
 		Scan(&c.Name, &c.Address, &c.TaxID, &c.TaxNote, &c.TaxMode, &c.VATRate, &c.IBAN, &c.PaymentTermDays,
 			&c.DunningFee1, &c.DunningFee2, &c.DunningGraceDays, &c.SkontoPct, &c.SkontoDays,
@@ -42,8 +40,15 @@ func readCompany(ctx context.Context, q rowQueryer, lock bool) (models.Company, 
 
 // UpdateCompany saves the company (Absender) settings.
 func (s *Store) UpdateCompany(ctx context.Context, c models.Company) error {
+	_, _, err := s.ChangeCompany(ctx, c)
+	return err
+}
+
+// ChangeCompany saves the settings and returns them as stored before and after.
+// The row stays locked in between, so another save cannot mix into the difference.
+func (s *Store) ChangeCompany(ctx context.Context, c models.Company) (before, after models.Company, err error) {
 	if c.DunningFee1.IsNegative() || c.DunningFee2.IsNegative() {
-		return ErrNegativeDunningFee
+		return before, after, ErrNegativeDunningFee
 	}
 	// Zero means omitted by a legacy caller; preserve the stored start in the
 	// UPDATE itself so a concurrent settings save cannot be overwritten by a
@@ -54,7 +59,15 @@ func (s *Store) UpdateCompany(ctx context.Context, c models.Company) error {
 	if c.EInvoiceCountryCode == "" {
 		c.EInvoiceCountryCode = "AT"
 	}
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return before, after, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if before, err = readCompany(ctx, tx, " FOR UPDATE"); err != nil {
+		return before, after, err
+	}
+	if _, err = tx.ExecContext(ctx,
 		`UPDATE company SET name=$1, address=$2, tax_id=$3, tax_note=$4, tax_mode=$5, vat_rate=$6, iban=$7,
 		        payment_term_days=$8, dunning_fee_1=$9, dunning_fee_2=$10, dunning_grace_days=$11,
 		        skonto_pct=$12, skonto_days=$13, invoice_prefix=$14,
@@ -65,8 +78,13 @@ func (s *Store) UpdateCompany(ctx context.Context, c models.Company) error {
 		c.Name, c.Address, c.TaxID, c.TaxNote, c.TaxMode, c.VATRate, c.IBAN, c.PaymentTermDays,
 		c.DunningFee1, c.DunningFee2, c.DunningGraceDays, c.SkontoPct, c.SkontoDays,
 		c.InvoicePrefix, c.InvoiceStart, c.SmallBusinessLimit, c.TravelFlat, c.TravelPerKm,
-		c.MailSignature, c.MailCC, c.EInvoiceStreet, c.EInvoiceZIP, c.EInvoiceTown, c.EInvoiceCountryCode)
-	return err
+		c.MailSignature, c.MailCC, c.EInvoiceStreet, c.EInvoiceZIP, c.EInvoiceTown, c.EInvoiceCountryCode); err != nil {
+		return before, after, err
+	}
+	if after, err = readCompany(ctx, tx, ""); err != nil {
+		return before, after, err
+	}
+	return before, after, tx.Commit()
 }
 
 // invoiceCols is the shared column list for scanning a full invoice (identity +
@@ -207,7 +225,7 @@ func (s *Store) buildInvoiceContentForSourcesTx(
 	yearID, neighborID int64,
 	pending bool,
 ) (models.InvoiceContent, error) {
-	company, err := readCompany(ctx, tx, true)
+	company, err := readCompany(ctx, tx, " FOR SHARE")
 	if err != nil {
 		return models.InvoiceContent{}, err
 	}

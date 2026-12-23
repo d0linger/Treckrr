@@ -9,8 +9,8 @@ import (
 
 // TestOverdueRowsByCalendarDay pins the dunning cut-off to the date. A due
 // date scans as UTC midnight while the clock reads local time; comparing the
-// two instants hid an invoice falling due today for the first hour of a
-// UTC+1 day, so the dunning list depended on the time of day.
+// two instants would make the list depend on the time of day. On its due date an
+// invoice is not overdue yet.
 func TestOverdueRowsByCalendarDay(t *testing.T) {
 	t.Parallel()
 	cet := time.FixedZone("CET", 3600)
@@ -27,10 +27,11 @@ func TestOverdueRowsByCalendarDay(t *testing.T) {
 		asOf time.Time
 		want map[int64]int // invoice → days overdue
 	}{
-		{"local 00:30, still yesterday in UTC", time.Date(2026, 12, 12, 0, 30, 0, 0, cet), map[int64]int{1: 0, 2: 3}},
-		{"local midday", time.Date(2026, 12, 12, 12, 0, 0, 0, cet), map[int64]int{1: 0, 2: 3}},
+		{"local 00:30, still yesterday in UTC", time.Date(2026, 12, 12, 0, 30, 0, 0, cet), map[int64]int{2: 3}},
+		{"local 23:59", time.Date(2026, 12, 12, 23, 59, 0, 0, cet), map[int64]int{2: 3}},
 		{"local 23:59 the day before", time.Date(2026, 12, 11, 23, 59, 0, 0, cet), map[int64]int{2: 2}},
-		{"UTC server just after midnight", due.Add(time.Minute), map[int64]int{1: 0, 2: 3}},
+		{"UTC server just after midnight", due.Add(time.Minute), map[int64]int{2: 3}},
+		{"local 00:30 the day after", time.Date(2026, 12, 13, 0, 30, 0, 0, cet), map[int64]int{1: 1, 2: 4}},
 		{"three days later", time.Date(2026, 12, 15, 0, 30, 0, 0, cet), map[int64]int{1: 3, 2: 6, 3: 2}},
 	} {
 		got := map[int64]int{}
