@@ -58,7 +58,8 @@ func TestInvoiceNumberSettingsAndDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Rollback() }()
-	if _, err := other.ExecContext(ctx, `UPDATE company SET skonto_pct=5 WHERE id=1`); err != nil {
+	var otherPID int
+	if err := other.QueryRowContext(ctx, `UPDATE company SET skonto_pct=5 WHERE id=1 RETURNING pg_backend_pid()`).Scan(&otherPID); err != nil {
 		t.Fatal(err)
 	}
 	company.SkontoPct = dec("2.54")
@@ -70,7 +71,9 @@ func TestInvoiceNumberSettingsAndDate(t *testing.T) {
 		}
 		changed <- err
 	}()
-	time.Sleep(200 * time.Millisecond) // lets the save reach the locked row
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	waitForDatabaseBlock(t, waitCtx, pool, otherPID)
 	if err := other.Commit(); err != nil {
 		t.Fatal(err)
 	}
