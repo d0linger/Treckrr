@@ -44,6 +44,7 @@ type paymentImportRow struct {
 	// Concerns is the neighbor whom text or bank account of the credit name, 0 if
 	// they name none or several. It stays whatever becomes of the credit.
 	Concerns        int64
+	Payer           int64 // whose bank account it came from, 0 if unknown
 	Matched         bool
 	MatchedBy       string // store.MatchReference, store.MatchIBAN or "manuell"
 	NeighborID      int64
@@ -337,7 +338,8 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported}
 		named := namedInvoices(patterns, t.Reference)
-		row.Concerns = ibans[strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))] // 0: unknown
+		row.Payer = ibans[strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))]
+		row.Concerns = row.Payer
 		if len(named) > 0 {
 			row.Concerns = named[0].NeighborID
 			if slices.ContainsFunc(named, func(t store.InvoiceRefTarget) bool { return t.NeighborID != row.Concerns }) {

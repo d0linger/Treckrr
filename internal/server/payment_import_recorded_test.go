@@ -45,6 +45,10 @@ func TestHoldRecorded(t *testing.T) {
 		row.assign(store.InvoiceRefTarget{YearID: 7, NeighborID: 1}, "IBAN")
 		return row
 	}
+	paidBy := func(row paymentImportRow, neighborID int64) paymentImportRow {
+		row.Payer = neighborID
+		return row
+	}
 	imported := credit("2026-06-02", "100", 1)
 	imported.AlreadyImported = true
 	payment := func(id, neighborID int64, on, amount string) store.RecordedPayment {
@@ -82,6 +86,16 @@ func TestHoldRecorded(t *testing.T) {
 			[]string{"held by 2 []", "held by 1 [1 2]"}},
 		{"another neighbor's payment", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-01", "100", 0)},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open [1]"}},
+		{"paid for another neighbor", []paymentImportRow{byIBAN("2026-06-02", "50"), byIBAN("2026-05-20", "50"), byIBAN("2026-06-02", "60")},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"held by 1 [1]", "held by 1 [1]", "booked []"}},
+		{"paid for another neighbor, too long ago or too late", []paymentImportRow{byIBAN("2026-05-02", "50"), byIBAN("2026-06-18", "50")},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"booked [1]", "booked [1]"}},
+		{"the other neighbor paid the amount as well", []paymentImportRow{byIBAN("2026-06-02", "50"), credit("2026-05-20", "50", 2)},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"booked [1]", "held by 1 [1]"}},
+		{"the other neighbor paid another amount", []paymentImportRow{byIBAN("2026-06-02", "50"), credit("2026-05-20", "49", 2)},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, open{72: "500"}, []string{"held by 1 [1]", "held by 1 []"}},
+		{"recorded for the payer, but names the invoice of another neighbor", []paymentImportRow{paidBy(credit("2026-06-02", "50", 1), 2), paidBy(credit("2026-06-02", "50", 1), 3)},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"held by 1 [1]", "booked []"}},
 		{"already imported", []paymentImportRow{imported}, []store.RecordedPayment{payment(1, 1, "2026-06-02", "100")}, nil,
 			[]string{"booked []"}},
 		{"other amount", []paymentImportRow{credit("2026-01-31", "280", 1), credit("2026-07-16", "50", 1), credit("2026-07-17", "50", 1)},

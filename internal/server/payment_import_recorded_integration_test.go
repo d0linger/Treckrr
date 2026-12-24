@@ -323,6 +323,77 @@ func TestPaymentImportKnowsOtherFormatsIntegration(t *testing.T) {
 	}
 }
 
+// payer is a second neighbor "Payer …" with an invoice and a stored bank account.
+func (e *recordedImport) payer() (id int64, iban string) {
+	e.t.Helper()
+	id = e.secondNeighbor("Payer")
+	iban = fmt.Sprintf("AT%018d", id)
+	if err := e.st.UpdateNeighbor(e.ctx, id, "Payer "+e.uname, "", "Feldweg 9, 4710 Testdorf", "", "", iban, nil); err != nil {
+		e.t.Fatal(err)
+	}
+	e.book(id, "2026-05-11")
+	e.postIssue(id, url.Values{"year_id": {itoa64(e.yearID64)}})
+	return id, iban
+}
+
+// paymentsWith returns the payments of the invoice's neighbor and of another one.
+func (e *recordedImport) paymentsWith(other int64) []models.Payment {
+	e.t.Helper()
+	payments, err := e.st.ListPayments(e.ctx, e.yearID64, other)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return append(e.payments(), payments...)
+}
+
+// TestPaymentImportPaidForOthersIntegration: a neighbor paid for another one. The
+// operator recorded the payment, and the import booked the transfer again on the
+// other of the two accounts.
+func TestPaymentImportPaidForOthersIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		onPayer  bool // the operator recorded it for the payer
+		text     func(e *recordedImport) string
+		assigned string // the account that the credit would be booked on
+	}{
+		{"assigned by the account", false, func(*recordedImport) string { return "Danke" }, "Payer "},
+		{"recorded for the payer", true, func(e *recordedImport) string { return e.invoice.PaymentReference }, "IT-Nachbar "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecordedImport(t)
+			payer, iban := e.payer()
+			account, name := e.neighborID, "IT-Nachbar "
+			if tc.onPayer {
+				account, name = payer, "Payer "
+			}
+			if err := e.st.AddPayment(e.ctx, e.yearID64, account, decimal.NewFromInt(50), time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil {
+				t.Fatal(err)
+			}
+			camt, hash := e.camt("2026-06-02", "50.00", tc.text(e), iban)
+			page := e.preview(camt)
+			for _, want := range []string{
+				"evtl. bereits erfasst</span> <span class=\"muted small\">Zahlung von " + name + e.uname + " vom 03.06.2026",
+				"zusätzlich verbuchen: " + tc.assigned + e.uname,
+			} {
+				if !strings.Contains(page, want) {
+					t.Errorf("the preview lacks %q", want)
+				}
+			}
+			form := importForm(t, page)
+			e.post("/payments/import", form)
+			recorded := e.paymentsWith(payer)
+			if len(recorded) != 1 {
+				t.Fatalf("one transfer, %d payments: %+v", len(recorded), recorded)
+			}
+			form.Set(assignField+hash, linkChoice+itoa64(recorded[0].ID))
+			e.post("/payments/import", form)
+			if got := e.paymentsWith(payer); len(got) != 1 || got[0].ImportBatchID == nil {
+				t.Errorf("payments after linking: %+v", got)
+			}
+		})
+	}
+}
+
 // TestPaymentImportKnowsOtherAccountIntegration: one format names the payer or the
 // invoice, the other does not. The same credit went to two neighbors.
 func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
@@ -341,21 +412,7 @@ func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
-			payer := e.secondNeighbor("Payer")
-			iban := fmt.Sprintf("AT%018d", payer)
-			if err := e.st.UpdateNeighbor(e.ctx, payer, "Payer "+e.uname, "", "Feldweg 9, 4710 Testdorf", "", "", iban, nil); err != nil {
-				t.Fatal(err)
-			}
-			e.book(payer, "2026-05-11")
-			e.postIssue(payer, url.Values{"year_id": {itoa64(e.yearID64)}})
-			payments := func() int {
-				own, err := e.st.ListPayments(e.ctx, e.yearID64, payer)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return len(own) + len(e.payments())
-			}
-
+			payer, iban := e.payer()
 			csv := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;50,00;" + e.uname + " " + tc.first(e, iban) + "\n")
 			txns, err := bankimport.Parse(csv)
 			if err != nil || len(txns) != 1 {
@@ -369,7 +426,7 @@ func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
 				form.Set(assignField+txns[0].Hash, itoa64(e.invoice.ID))
 			}
 			e.post("/payments/import", form)
-			if n := payments(); n != 1 {
+			if n := len(e.paymentsWith(payer)); n != 1 {
 				t.Fatalf("%d payments after the CSV file", n)
 			}
 			camt, _ := e.camt("2026-06-03", "50.00", tc.second(e), iban)
@@ -379,7 +436,7 @@ func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
 				t.Errorf("the preview names the credit that may be imported already: %v", got)
 			}
 			e.post("/payments/import", importForm(t, page))
-			if n := payments(); n != tc.booked {
+			if n := len(e.paymentsWith(payer)); n != tc.booked {
 				t.Errorf("%d payments, want %d", n, tc.booked)
 			}
 		})
