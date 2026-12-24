@@ -58,7 +58,7 @@ type RecalcRow struct {
 // RecalcPreview recomputes each non-voided booking of a year (optionally a single
 // neighbor) from the current values of the year's basis items — same tractor/
 // load/machines as booked, current prices — without writing. Bookings whose
-// items no longer resolve (e.g. missing) are returned unchanged.
+// items no longer resolve (missing, or of another basis) are returned unchanged.
 func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int64) ([]RecalcRow, error) {
 	year, err := s.GetBillingYear(ctx, yearID)
 	if err != nil {
@@ -148,7 +148,9 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		//
 		// Deleting a tractor or load level clears the booking's reference but keeps
 		// its label. Such a booking had a rig that no longer resolves; pricing it as
-		// machines-only would silently drop the tractor's share.
+		// machines-only would silently drop the tractor's share. The same goes for
+		// the machines: a series keeps booking those of its template, also in a year
+		// that runs on a copy of the basis.
 		hourly := e.Unit == "" || e.Unit == "h"
 		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil &&
 			e.TractorLabel == "" && e.LoadLabel == "" && len(emMap[e.ID]) > 0
@@ -161,15 +163,18 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 				t, l, priceable = &tv, &lv, true
 			}
 		}
-		if priceable {
-			var ms []models.Machine
-			mnames := make([]string, 0)
-			for _, mid := range emMap[e.ID] {
-				if m, ok := mByID[mid]; ok {
-					ms = append(ms, m)
-					mnames = append(mnames, m.Name)
-				}
+		var ms []models.Machine
+		mnames := make([]string, 0)
+		for _, mid := range emMap[e.ID] {
+			if m, ok := mByID[mid]; ok {
+				ms = append(ms, m)
+				mnames = append(mnames, m.Name)
 			}
+		}
+		if len(ms) < len(emMap[e.ID]) || len(ms) == 0 && e.MachineLabels != "" {
+			priceable = false
+		}
+		if priceable {
 			adjustment := EffectiveFuelAdjustment(adjustments, e.Date)
 			adjustmentAmount := decimal.Zero
 			adjustmentLabel := ""
