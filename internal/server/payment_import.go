@@ -41,7 +41,7 @@ func bankImportNote(reference string) string {
 type paymentImportRow struct {
 	Txn             bankimport.Txn
 	Matched         bool
-	MatchedBy       string // "Referenz", "IBAN" or "manuell"
+	MatchedBy       string // store.MatchReference, store.MatchIBAN or "manuell"
 	NeighborID      int64
 	NeighborName    string
 	YearID          int64
@@ -317,12 +317,12 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 		case row.MaybeImported || severalAccounts(named):
 			row.Suggested = named
 		case len(named) > 0:
-			row.assign(named[0], "Referenz")
+			row.assign(named[0], store.MatchReference)
 		default:
 			// A payer IBAN requests FIFO in one year, never a preference for an
 			// arbitrary invoice. Multiple years require explicit manual selection.
 			if account, ok := accounts[payer]; ok {
-				row.assign(account, "IBAN")
+				row.assign(account, store.MatchIBAN)
 			}
 		}
 		row.Additional = row.Importable() && choices.Get(assignField+t.Hash) == row.Extra()

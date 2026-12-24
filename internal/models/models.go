@@ -495,13 +495,24 @@ type Payment struct {
 	InvoiceID     *int64
 	InvoiceNumber string // joined for display; empty when unlinked
 	// ImportBatchID identifies payments and counter-entries controlled by the
-	// immutable bank-import journal. Reversal is true for the counter-entry.
-	ImportBatchID *int64
-	Reversal      bool
+	// immutable bank-import journal. Reversal is true for the counter-entry, and
+	// Reversed for the payment that it takes back.
+	ImportBatchID      *int64
+	Reversal, Reversed bool
 	// Linked marks a payment that was recorded by hand and later linked to a
 	// credit of that import. Its note was typed, not imported.
 	Linked  bool
 	Created time.Time
+}
+
+// SharedNote is the note as it goes to the neighbor, in the Beleg or a data
+// export. A payment that was taken back had been booked on the wrong account, so
+// its note is what somebody else wrote to the bank.
+func (p Payment) SharedNote() string {
+	if p.Reversed {
+		return ""
+	}
+	return p.Note
 }
 
 // DisplayAmount returns a positive amount for sign-aware payment templates.

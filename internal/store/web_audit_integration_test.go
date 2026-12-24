@@ -303,7 +303,13 @@ func TestImportUploadsScopeAndExpiry(t *testing.T) {
 	if _, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expired upload = %v, want ErrNotFound", err)
 	}
-	// The next upload purges it, and a user's surplus previews are trimmed.
+	// The maintenance run purges it, and a user's surplus previews are trimmed.
+	if err := st.PurgeExpiredImportUploads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil {
+		t.Fatalf("the purge took an upload that can still be committed: %v", err)
+	}
 	for i := 0; i < 12; i++ {
 		if _, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, bob, 0, content); err != nil {
 			t.Fatal(err)

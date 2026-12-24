@@ -90,7 +90,7 @@ type statementPayment struct {
 // a payment that was only linked to a bank credit.
 func publicPaymentNote(p models.Payment) string {
 	if p.ImportBatchID != nil && !p.Linked || p.Reversal || p.Note == noteBalanceSettled {
-		return p.Note
+		return p.SharedNote()
 	}
 	return ""
 }

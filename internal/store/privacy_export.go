@@ -22,10 +22,7 @@ type RetainedPayment struct {
 // omit records merely hidden from the ordinary payment history.
 func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int64) ([]RetainedPayment, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
-		        p.method, p.invoice_id, COALESCE(iv.number,''),
-		        `+paymentImportCols+`,
-		        p.reversal_of_payment_id IS NOT NULL, p.created_at, p.deleted_at, p.preferred_invoice_id
+		`SELECT `+paymentCols+`, p.deleted_at, p.preferred_invoice_id
 		   FROM payments p LEFT JOIN invoices iv ON iv.id=p.invoice_id
 		  WHERE p.billing_year_id=$1 AND p.neighbor_id=$2 ORDER BY p.paid_on, p.id`, yearID, neighborID)
 	if err != nil {
@@ -35,9 +32,7 @@ func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int
 	out := []RetainedPayment{}
 	for rows.Next() {
 		var p RetainedPayment
-		if err := rows.Scan(&p.ID, &p.BillingYearID, &p.NeighborID, &p.Amount, &p.PaidOn, &p.Note,
-			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Linked, &p.Reversal, &p.Created,
-			&p.DeletedAt, &p.PreferredInvoiceID); err != nil {
+		if err := rows.Scan(append(paymentDest(&p.Payment), &p.DeletedAt, &p.PreferredInvoiceID)...); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -78,7 +73,8 @@ func (s *Store) ListNeighborInvoiceSourceExport(ctx context.Context, yearID, nei
 }
 
 // NeighborPaymentImportExport is the personal transaction metadata retained in
-// the payment-import journal for one neighbor.
+// the payment-import journal for one neighbor. Reference and payer are empty when
+// the credit may be somebody else's.
 type NeighborPaymentImportExport struct {
 	BatchID         int64           `json:"batch_id"`
 	RowNo           int             `json:"row_no"`
@@ -92,13 +88,18 @@ type NeighborPaymentImportExport struct {
 }
 
 // ListNeighborPaymentImportExport returns journal rows directly attributed to
-// the subject in a billing year, including unmatched business refusals.
+// the subject in a billing year, including unmatched business refusals. A credit
+// that was booked back was on the wrong account, and one that the operator chose
+// the account for and that was then refused may have been.
 func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, neighborID int64) ([]NeighborPaymentImportExport, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT batch_id, row_no, transaction_date, amount, reference,
-		       payer_name, payer_iban, status, reason
-		  FROM payment_import_rows
-		 WHERE billing_year_id=$1 AND neighbor_id=$2 ORDER BY batch_id, row_no`, yearID, neighborID)
+		SELECT batch_id, row_no, transaction_date, amount,
+		       CASE WHEN own THEN reference ELSE '' END,
+		       CASE WHEN own THEN payer_name ELSE '' END,
+		       CASE WHEN own THEN payer_iban ELSE '' END, status, reason
+		  FROM payment_import_rows,
+		       LATERAL (SELECT status='booked' OR status<>'reversed' AND match_method IN ($3,$4) AS own) credit
+		 WHERE billing_year_id=$1 AND neighbor_id=$2 ORDER BY batch_id, row_no`, yearID, neighborID, MatchReference, MatchIBAN)
 	if err != nil {
 		return nil, err
 	}

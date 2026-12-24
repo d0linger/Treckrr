@@ -28,10 +28,18 @@ const MaxImportUploadBytes = 4 << 20
 // the oldest beyond it are dropped, so repeated previews cannot grow the table.
 const maxImportUploadsPerUser = 10
 
+// PurgeExpiredImportUploads deletes the files whose preview can no longer be
+// committed. They hold names and accounts of third parties.
+func (s *Store) PurgeExpiredImportUploads(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM import_uploads WHERE created_at < now() - make_interval(secs => $1)`,
+		ImportUploadTTL.Seconds())
+	return err
+}
+
 // SaveImportUpload stores an uploaded import file for a later commit and returns
-// the random token naming it. yearID is 0 for uploads not tied to a year. Expired
-// uploads (everyone's) and the user's surplus ones are purged in the same
-// transaction, so the table stays small without a background job.
+// the random token naming it. yearID is 0 for uploads not tied to a year. The
+// user's surplus uploads are purged in the same transaction.
 //
 // The token is 128 random bits, base64url — the same shape the booking import
 // used for its idempotency keys, which it keeps doing with this token.
@@ -55,11 +63,6 @@ func (s *Store) SaveImportUpload(ctx context.Context, kind string, userID, yearI
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM import_uploads WHERE created_at < now() - make_interval(secs => $1)`,
-		ImportUploadTTL.Seconds()); err != nil {
-		return "", err
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO import_uploads (token, kind, user_id, billing_year_id, content) VALUES ($1,$2,$3,$4,$5)`,
 		token, kind, userID, nullable(yearID), content); err != nil {

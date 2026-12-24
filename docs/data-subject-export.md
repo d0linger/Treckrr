@@ -14,6 +14,7 @@ to the operator and recipient.
 | `entries` | Booking amounts and descriptive fields, including voided entries and void reasons |
 | `invoices` | Document number, type, status, issue date and available frozen content |
 | `payments` | Retained active **and soft-deleted** records, stable ID, amounts, date, method, note, invoice reference, creation/deletion timestamps |
+| `payment_import_rows` | Bank credits assigned to the neighbor: date, amount, outcome, payment reference, payer name and IBAN. Reference and payer are left out when the credit was booked back, or was assigned only by hand and then refused: it may be somebody else's money. The note of a payment that was booked back is left out for the same reason |
 | `neighbor_ledger` | Amount/date/description and void state/reason |
 | `entry_photos` | Metadata and authenticated retrieval URLs; files require accompanying delivery |
 | `beleg_sends`, `beleg_shares`, `beleg_feedback` | Delivery and share-link metadata, links that have expired but are still stored included, **not bearer tokens or token hashes**, and under `invoice_feedback` the neighbour's confirmations/objections to an issued invoice with the invoice and line position they referred to |
@@ -44,7 +45,9 @@ is rewritten by this export.
    people's data, authentication material and technical secrets from the approved
    extract. Never hand over the entire audit database. Raw SMTP errors are not
    automatically exported because they may expose server or authentication data.
-5. Check whether the individual also has a helper/person or user-account record,
+5. Look in the import journal for bank credits of the person that the export
+   leaves out or that are on no account, and supply what is theirs.
+6. Check whether the individual also has a helper/person or user-account record,
    and assess relevant archives/backups under the operator's applicable policy.
    These identities are not automatically matched by name. Record what was
    supplied, what was excluded and why, and which reviews remain outstanding.
@@ -63,6 +66,15 @@ neighbor, an authorized operator must repeat that neighbor's erasure action afte
 review. The repeat now scrubs those live fields; financial amounts and frozen
 invoice snapshots remain untouched. New personal-data writes and reactivation are
 rejected for anonymized neighbors.
+
+An erasure also clears payment reference, payer name and IBAN of the person's bank
+credits. It finds credits that are on no account, or were booked back from another
+one, by the IBAN stored for the neighbor and by an account whose booked credits
+were all theirs. A credit that was never assigned and has neither cannot be
+attributed: look for the name in the import journal. Uploaded files of all pending
+imports are deleted with every erasure, so an open preview has to be started again.
+An erasure from before this was in place cannot be completed by repeating it,
+because the stored IBAN is gone.
 
 The same applies to in-app notifications. A notification about an overdue
 payment, a blocked series, an objection or a portal request repeats the

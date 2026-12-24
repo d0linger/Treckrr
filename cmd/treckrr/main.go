@@ -362,6 +362,12 @@ func purgeLoop(ctx context.Context, cfg *config.Config, st *store.Store, srv *se
 				}
 			})
 			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
+				if err := st.PurgeExpiredImportUploads(bg); err != nil {
+					metrics.Inc(metrics.MaintenanceFails)
+					slog.Error("purge import uploads", "err", err)
+				}
+			})
+			maintenanceTask(taskCtx, 30*time.Second, func(bg context.Context) {
 				if err := st.RecoverStalePaymentImports(bg); err != nil {
 					metrics.Inc(metrics.MaintenanceFails)
 					slog.Error("recover interrupted payment imports", "err", err)

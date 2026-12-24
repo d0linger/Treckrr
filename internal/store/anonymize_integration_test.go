@@ -86,7 +86,7 @@ func TestAnonymizeNeighborIntegration(t *testing.T) {
 	batchID, _, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("a", 64), []store.PaymentImportRowInput{{
 		RowNo: 1, TransactionHash: strings.Repeat("b", 64), Amount: decimal.NewFromInt(10),
 		Reference: "Zahlung von Anon", PayerName: name, PayerIBAN: "AT611904300234573201",
-		Status: store.PaymentImportUnmatched, Reason: "Test", YearID: yearID, NeighborID: id,
+		Status: store.PaymentImportUnmatched, Reason: "Test", YearID: yearID, NeighborID: id, MatchMethod: store.MatchReference,
 	}})
 	if err != nil {
 		t.Fatalf("seed payment import row: %v", err)

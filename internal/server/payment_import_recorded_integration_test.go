@@ -387,8 +387,11 @@ func TestPaymentImportUnlinkIntegration(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("batch: %+v, %v", rows, err)
 	}
-	if rows[0].Status != store.PaymentImportUnmatched || rows[0].PaymentID != 0 || rows[0].NeighborID != 0 || batch.BookedRows != 0 || batch.UnmatchedRows != 1 {
+	if rows[0].Status != store.PaymentImportUnmatched || rows[0].PaymentID != 0 || rows[0].YearID != 0 || batch.BookedRows != 0 || batch.UnmatchedRows != 1 {
 		t.Errorf("import after taking the link back = %+v %+v", batch, rows[0])
+	}
+	if exported, err := e.st.ListNeighborPaymentImportExport(e.ctx, e.yearID64, e.neighborID); err != nil || len(exported) != 0 {
+		t.Errorf("the neighbor's data export still lists the credit: %+v, %v", exported, err)
 	}
 	if got := e.auditDetails("payment_import_unlink", "payment", recorded.ID); len(got) != 1 {
 		t.Errorf("audit = %q", got)
@@ -406,6 +409,86 @@ func TestPaymentImportUnlinkIntegration(t *testing.T) {
 	}
 	if deleted, err := e.st.DeletePayment(e.ctx, recorded.ID); err != nil || !deleted {
 		t.Errorf("the recorded payment cannot be deleted: %v, %v", deleted, err)
+	}
+}
+
+// TestReversedCreditIsNotSharedIntegration: a credit was booked on the wrong
+// account and booked back. That neighbor still got to read what another customer
+// had written to the bank, on the public page, the Beleg and in the data export.
+func TestReversedCreditIsNotSharedIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	raw := []byte("Datum;Betrag;Verwendungszweck;Name;IBAN\n" +
+		"02.06.2026;12,34;Anzahlung Scheidung " + e.uname + ";Familie Maier;AT611904300234573201\n" +
+		"03.06.2026;5,00;" + e.invoice.PaymentReference + " eigene " + e.uname + ";Eigener Zahler;AT021100000012345678\n")
+	txns, err := bankimport.Parse(raw)
+	if err != nil || len(txns) != 2 {
+		t.Fatalf("statement: %+v, %v", txns, err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+	})
+	form := importForm(t, e.preview(raw))
+	form.Set(assignField+txns[0].Hash, itoa64(e.invoice.ID))
+	e.post("/payments/import", form)
+	if got := e.payments(); len(got) != 2 {
+		t.Fatalf("payments = %+v, want both credits", got)
+	}
+	e.post(fmt.Sprintf("/payments/import/rows/%d/reverse",
+		e.rowID(`SELECT id FROM payment_import_rows WHERE transaction_hash=$1 AND status='booked'`, txns[0].Hash)), url.Values{})
+
+	_, _, public := newPortalClient(t, e.itEnv).do(http.MethodGet,
+		fmt.Sprintf("/s/nachbar/%s/jahr/%d", e.createPortalLink(e.neighborID), e.yearID64), nil)
+	for name, page := range map[string]string{
+		"public page": public,
+		"Beleg":       e.get(fmt.Sprintf("/neighbors/%d/beleg?year=%d", e.neighborID, e.yearID64)),
+		"data export": e.get(fmt.Sprintf("/neighbors/%d/dsgvo-export.json", e.neighborID)),
+	} {
+		page = html.UnescapeString(page)
+		for _, foreign := range []string{"Scheidung", "Familie Maier", "AT611904300234573201"} {
+			if strings.Contains(page, foreign) {
+				t.Errorf("%s: shows %q of another customer", name, foreign)
+			}
+		}
+		if !strings.Contains(page, "eigene "+e.uname) || !strings.Contains(page, "Korrektur") {
+			t.Errorf("%s: lacks the neighbor's own credit or the correction", name)
+		}
+	}
+	// The operator still sees which credit it was.
+	account := html.UnescapeString(e.get(neighborPaymentsURL(e.neighborID, e.yearID64)))
+	if !strings.Contains(account, "Anzahlung Scheidung") {
+		t.Error("the account page no longer names the credit that was booked back")
+	}
+}
+
+// TestRefusedCreditIsNotExportedIntegration: a credit that was only assigned by
+// hand and then refused may be anybody's.
+func TestRefusedCreditIsNotExportedIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	row := func(no int, method, text string) store.PaymentImportRowInput {
+		return store.PaymentImportRowInput{RowNo: no, TransactionHash: text + e.uname, Amount: decimal.NewFromInt(10), Status: store.PaymentImportPending,
+			Reference: text, PayerName: "payer " + text, PayerIBAN: "iban " + text, MatchMethod: method, YearID: e.yearID64, NeighborID: e.neighborID}
+	}
+	_, ids, err := e.st.CreatePaymentImportBatch(e.ctx, 0, strings.Repeat("c", 64),
+		[]store.PaymentImportRowInput{row(1, "manuell", "by hand"), row(2, "Referenz", "by number"), row(3, "IBAN", "by account")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := e.st.MarkPaymentImportRowSkipped(e.ctx, id, "Jahr abgeschlossen"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := e.st.ListNeighborPaymentImportExport(e.ctx, e.yearID64, e.neighborID)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("exported rows: %+v, %v", rows, err)
+	}
+	if rows[0].Reference+rows[0].PayerName+rows[0].PayerIBAN != "" || rows[0].Reason == "" {
+		t.Errorf("the credit assigned by hand is exported as %+v", rows[0])
+	}
+	for _, r := range rows[1:] {
+		if r.Reference == "" || r.PayerName == "" || r.PayerIBAN == "" {
+			t.Errorf("the neighbor's own credit is exported as %+v", r)
+		}
 	}
 }
 

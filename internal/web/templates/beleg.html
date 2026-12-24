@@ -115,7 +115,7 @@
 		{{range .Payments}}
 		<div class="beleg__lrow beleg__lrow--ver beleg__pay">
 			<span class="beleg__d">{{.PaidOn.Format "02.01."}}</span>
-			<span class="beleg__t">{{if .Reversal}}Korrektur{{else}}Zahlung{{end}}{{if .Note}} · {{.Note}}{{end}}</span>
+			<span class="beleg__t">{{if .Reversal}}Korrektur{{else}}Zahlung{{end}}{{with .SharedNote}} · {{.}}{{end}}</span>
 			<span class="beleg__h beleg__r"></span>
 			<span class="beleg__b beleg__r {{if not .Reversal}}beleg__b--neg{{end}}">{{if .Reversal}}+{{money .DisplayAmount}}{{else}}−{{money .Amount}}{{end}}</span>
 		</div>

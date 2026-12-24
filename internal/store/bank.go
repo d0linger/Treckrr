@@ -268,9 +268,16 @@ var (
 	ErrImportNotLinked = errors.New("import row is not linked to a recorded payment")
 )
 
-// matchMethodLink marks a row of the import journal whose credit was linked to a
-// recorded payment. The import did not write that payment.
-const matchMethodLink = "Verknüpfung"
+// How the import found the account of a credit, as the journal names it. Text or
+// account of the payer prove that the credit is that neighbor's, a choice of the
+// operator ("manuell") does not.
+const (
+	MatchReference = "Referenz"
+	MatchIBAN      = "IBAN"
+	// matchMethodLink marks a credit that was linked to a recorded payment. The
+	// import did not write that payment.
+	matchMethodLink = "Verknüpfung"
+)
 
 // claimImportRow reserves a pending row and its transaction for one outcome.
 // taken means that another import has the transaction; the row then says so. The
@@ -366,8 +373,9 @@ func (s *Store) LinkImportedPayment(ctx context.Context, rowID int64, hash strin
 }
 
 // UnlinkImportedPayment takes a link back: the credit can be imported again, and
-// the recorded payment changed or linked again. The row does not keep the
-// neighbor, who may be the wrong one and must not get to see the payer.
+// the recorded payment changed or linked again. The row leaves the account, whose
+// neighbor may be the wrong one and must not get to see the payer. It keeps the
+// neighbor so that an erasure finds it.
 func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID int64, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -417,7 +425,7 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE payment_import_rows
-		   SET status='unmatched', payment_id=NULL, billing_year_id=NULL, neighbor_id=NULL, match_method='',
+		   SET status='unmatched', payment_id=NULL, billing_year_id=NULL, match_method='',
 		       reason='Verknüpfung mit der Zahlung vom ' || to_char($2::date,'DD.MM.YYYY') || ' gelöst'
 		 WHERE id=$1`, rowID, paidOn); err != nil {
 		return 0, err

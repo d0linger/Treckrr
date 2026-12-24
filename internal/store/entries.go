@@ -69,7 +69,8 @@ func (s *Store) GetNeighbor(ctx context.Context, id int64) (*models.Neighbor, er
 // types free text all over the app and any of it can name a person: booking notes
 // and task labels, ledger descriptions, payment notes, and the receipt photos —
 // a Wiegeschein shows names and plates. All of that is live working data with no
-// retention claim of its own once the person is erased.
+// retention claim of its own once the person is erased. TestErasureReachesEveryText
+// fails for a new text that nobody decided about.
 //
 // What stays, deliberately: the FROZEN invoice snapshots and the amounts. They
 // are the tax record (§ 132 BAO, seven years), and scrubbing the live row while
@@ -91,8 +92,8 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 	// The lock that creating a link takes (lockPersonalDataNeighbor): from
 	// here on no new link appears. It does not block what a submission through
 	// an existing link inserts.
-	var found bool
-	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM neighbors WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&found)
+	var iban string
+	err = tx.QueryRowContext(ctx, `SELECT upper(replace(iban, ' ', '')) FROM neighbors WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&iban)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -141,6 +142,14 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			        field_label = '', field_id = NULL
 			 WHERE neighbor_id = $1 AND (note <> '' OR task_label <> '' OR person_name <> '' OR void_reason <> '' OR request_fingerprint IS NOT NULL
 			        OR (price_term_label <> '' AND price_term_label <> 'Preisvereinbarung') OR field_label <> '' OR field_id IS NOT NULL)`,
+			// A vehicle and a unit that the operator typed. Names of the price
+			// basis stay, the statistics count by them.
+			`UPDATE entries e SET machine_labels = '' WHERE neighbor_id = $1 AND tractor_id IS NULL
+			    AND NOT EXISTS (SELECT 1 FROM entry_machines m WHERE m.entry_id = e.id)
+			    AND EXISTS (SELECT 1 FROM unnest(string_to_array(machine_labels, ', ')) AS label
+			                 WHERE label NOT IN (SELECT name FROM machines))`,
+			`UPDATE entries SET unit = 'Einheit'
+			  WHERE neighbor_id = $1 AND unit NOT IN ('', 'h', 'ha', 'Ballen', 'm³', 'Fuhre', 't', 'Einheit')`,
 			`DELETE FROM neighbor_fields WHERE neighbor_id = $1`,
 			`DELETE FROM neighbor_price_terms WHERE neighbor_id = $1`,
 			// Helpers on the neighbor's side could tell who the neighbor was, so
@@ -160,10 +169,6 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			 END
 			 WHERE neighbor_id = $1 AND (description <> '' OR void_reason <> '' OR booking IS NOT NULL)`,
 			`UPDATE payments SET note = '' WHERE neighbor_id = $1 AND note <> ''`,
-			`UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
-			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND
-			       (neighbor_id = $1 OR (neighbor_id IS NULL AND transaction_hash IN (
-			         SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)))`,
 			`DELETE FROM mail_outbox WHERE neighbor_id = $1`,
 			// What came in through the links deleted above. Portal requests
 			// hold the person's own words and proposed contact data.
@@ -188,6 +193,9 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 				return err
 			}
 		}
+		if err := eraseImportedCredits(ctx, tx, id, iban); err != nil {
+			return err
+		}
 		// Notifications from before they were linked to a neighbor that the
 		// upgrade could not link, because the series, request or neighbor
 		// they named was gone by then. Nothing tells whom such a text names,
@@ -204,6 +212,34 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 		return tx.Commit()
 	}
 	return ErrNotFound
+}
+
+// eraseImportedCredits clears text and payer of a neighbor's bank credits: those
+// assigned to them, earlier rows of the same credits, and what came from their
+// bank account (iban, or one that has paid for nobody else) but is on no account
+// or was booked back from another one. The note of that payment repeats the text.
+// Uploaded statements may name anybody and can be uploaded again.
+func eraseImportedCredits(ctx context.Context, tx *sql.Tx, neighborID int64, iban string) error {
+	_, err := tx.ExecContext(ctx, `
+		WITH own_accounts AS (
+			SELECT $2::text AS iban WHERE $2::text <> ''
+			UNION
+			SELECT payer_iban FROM payment_import_rows WHERE status = 'booked' AND payer_iban <> ''
+			 GROUP BY payer_iban HAVING bool_and(neighbor_id IS NOT DISTINCT FROM $1)
+		), cleared AS (
+			UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
+			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND (neighbor_id = $1
+			    OR billing_year_id IS NULL AND transaction_hash IN (SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)
+			    OR (billing_year_id IS NULL OR status = 'reversed') AND payer_iban IN (SELECT iban FROM own_accounts))
+			RETURNING status, payment_id
+		)
+		UPDATE payments SET note = '' WHERE note <> '' AND id IN (SELECT payment_id FROM cleared WHERE status = 'reversed')`,
+		neighborID, iban)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM import_uploads`)
+	return err
 }
 
 // SetNeighborArchived archives or reactivates a neighbor.
