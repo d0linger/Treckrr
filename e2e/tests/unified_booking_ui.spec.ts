@@ -558,6 +558,20 @@ test("the preview of a stored booking applies the same rates as the server", asy
   await expect(form.locator("[data-booking-preview]")).not.toContainText("Familienrabatt");
 });
 
+/** The check knows own bookings only: it must not take one for the neighbor's service of the same day. */
+test("the check for a second booking leaves out services of the neighbor", async ({ page }) => {
+  for (const [direction, task] of [["out", "Mähen"], ["in", ""]]) {
+    const form = await mockPage(page);
+    await form.locator(`[name="booking_direction"][value="${direction}"]`).check();
+    await ownEquipment(form);
+    await form.locator('[name="task_label"]').fill("Mähen");
+    const precheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/entries/precheck");
+    await form.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+    const sent = new URL((await precheck).url()).searchParams;
+    expect([sent.get("task_label"), sent.get("hours")]).toEqual([task, "2"]);
+  }
+});
+
 /** Mirrors the neighbor's standing price term: own catalog hours in range are discounted, incoming work is not. */
 test("the preview applies the neighbor price term to own catalog hours only", async ({ page }) => {
   const form = await mockPage(page, false, [], `data-price-terms='[{"from":"2026-09-01","to":"2026-09-30","pct":10,"label":"Familienrabatt"}]'`);

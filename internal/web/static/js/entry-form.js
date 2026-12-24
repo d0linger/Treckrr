@@ -53,10 +53,14 @@
 	// booking date discounts own catalog machine rates, never incoming work.
 	var priceTerms = [];
 	try { priceTerms = JSON.parse(form.dataset.priceTerms || "[]"); } catch (_) { priceTerms = []; }
-	function effectivePriceTerm() {
-		// A stored booking has its fixed direction in a hidden field.
+	// Is this work of the neighbor? A stored booking has its fixed direction in a
+	// hidden field.
+	function incoming() {
 		var direction = form.querySelector('[name="booking_direction"]:checked, [name="booking_direction"][type="hidden"]');
-		if (direction && direction.value !== "out") return null;
+		return !!direction && direction.value !== "out";
+	}
+	function effectivePriceTerm() {
+		if (incoming()) return null;
 		var date = (form.querySelector('[name="entry_date"]') || {}).value || "";
 		var selected = null;
 		priceTerms.forEach(function (term) {
@@ -478,7 +482,8 @@
 		var params = new URLSearchParams({
 			neighbor_id: n.value, year_id: q.value,
 			entry_date: (form.querySelector('[name="entry_date"]') || {}).value || "",
-			task_label: (form.querySelector('[name="task_label"]') || {}).value || "",
+			// The server compares own bookings only, not work of the neighbor.
+			task_label: (!incoming() && (form.querySelector('[name="task_label"]') || {}).value) || "",
 			// On the quantity path the hidden hours field may still hold a stale value;
 			// send "0" so the >24h plausibility check doesn't fire on a unit booking.
 			hours: (isHours() && hoursEl && hoursEl.value) || "0"
