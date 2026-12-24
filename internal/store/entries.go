@@ -149,7 +149,7 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			    AND EXISTS (SELECT 1 FROM unnest(string_to_array(machine_labels, ', ')) AS label
 			                 WHERE label NOT IN (SELECT name FROM machines))`,
 			`UPDATE entries SET unit = 'Einheit'
-			  WHERE neighbor_id = $1 AND unit NOT IN ('', 'h', 'ha', 'Ballen', 'm³', 'Fuhre', 't', 'Einheit')`,
+			  WHERE neighbor_id = $1 AND unit NOT IN ('', 'h', 'ha', 'Ballen', 'm³', 'Fuhre', 't', 'Mannstunde', 'Pauschale', 'Einheit')`,
 			`DELETE FROM neighbor_fields WHERE neighbor_id = $1`,
 			`DELETE FROM neighbor_price_terms WHERE neighbor_id = $1`,
 			// Helpers on the neighbor's side could tell who the neighbor was, so

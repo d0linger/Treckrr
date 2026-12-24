@@ -183,6 +183,8 @@ func TestErasureClearsOwnTextsOfBookingsIntegration(t *testing.T) {
 		{"catalog machine without a link", "Pflug", "h", nil, "Pflug", "h"},
 		{"typed unit", "", "Fuhre Huber", nil, "", "Einheit"},
 		{"known unit", "", "m³", nil, "", "m³"},
+		{"hours of a helper", "", models.UnitMannstunde, nil, "", models.UnitMannstunde},
+		{"flat amount", "", "Pauschale", nil, "", "Pauschale"},
 	} {
 		id, err := st.CreateEntry(ctx, &models.Entry{NeighborID: neighbor, BillingYearID: year, Date: day(2026, 5, 1), TaskLabel: "x",
 			MachineLabels: tc.machines, Unit: tc.unit, Hours: dec("1"), Quantity: dec("1"), HourlyRate: dec("10"), UnitPrice: dec("10"), Cost: dec("10")}, tc.ids)
