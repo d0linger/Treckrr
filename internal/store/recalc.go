@@ -64,6 +64,7 @@ type RecalcRow struct {
 // neighbor) from the current values of the year's basis items — same tractor/
 // load/machines as booked, current prices — without writing. Bookings whose
 // items no longer resolve (missing, or of another basis) are returned unchanged.
+// Those of an erased neighbor are left out: nothing may change them any more.
 func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int64) ([]RecalcRow, error) {
 	year, err := s.GetBillingYear(ctx, yearID)
 	if err != nil {
@@ -130,13 +131,14 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		return nil, err
 	}
 	names := make(map[int64]string, len(ns))
+	erased := make(map[int64]bool)
 	for _, n := range ns {
-		names[n.ID] = n.Name
+		names[n.ID], erased[n.ID] = n.Name, n.Anonymized
 	}
 
 	out := make([]RecalcRow, 0, len(entries))
 	for _, e := range entries {
-		if e.Voided || e.InvoiceLocked {
+		if e.Voided || e.InvoiceLocked || erased[e.NeighborID] {
 			continue
 		}
 		row := RecalcRow{
@@ -484,6 +486,7 @@ func (s *Store) PricedBeforeBasis(ctx context.Context, yearID int64, neighborID 
 		  FROM entries e
 		  JOIN billing_years y ON y.id = e.billing_year_id
 		  JOIN price_bases  b ON b.id = y.base_id
+		  JOIN neighbors    n ON n.id = e.neighbor_id AND NOT n.anonymized
 		 WHERE e.billing_year_id = $1
 		   AND NOT e.voided AND e.priced_at < b.items_updated_at` + notInvoiced
 	args := []any{yearID}

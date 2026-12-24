@@ -138,6 +138,9 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 		case errors.Is(err, store.ErrRecalcConflict):
 			s.setFlash(w, r, "error", "Eine Buchung wurde zwischenzeitlich geändert – bitte erneut prüfen.")
 			redirect(w, r, backURL)
+		case errors.Is(err, store.ErrNeighborAnonymized):
+			s.setFlash(w, r, "error", "Buchungen eines anonymisierten Nachbarn werden nicht mehr neu berechnet.")
+			redirect(w, r, backURL)
 		default:
 			s.serverError(w, "recalc apply", err)
 		}
