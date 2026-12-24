@@ -2,7 +2,10 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -309,6 +312,14 @@ type rateListPreview struct {
 
 // FuelAdjustmentText names the surcharges that the new basis takes over.
 func (p rateListPreview) FuelAdjustmentText() string { return fuelAdjustmentText(p.FuelAdjustments) }
+
+// fingerprint names the dry run that the operator saw. Its form submits it, so a
+// change of the comparison basis does not slip into the confirmed list.
+func (p rateListPreview) fingerprint() string {
+	shown, _ := json.Marshal(p) // plain values only
+	sum := sha256.Sum256(shown)
+	return hex.EncodeToString(sum[:])
+}
 
 // fuelAdjustmentText lists surcharges as "Dieselzuschlag +4,20 €/h ab 01.01.2027".
 func fuelAdjustmentText(adjustments []models.FuelAdjustment) string {
@@ -631,7 +642,7 @@ func (s *Server) handleBaseUpliftPreview(w http.ResponseWriter, r *http.Request)
 		redirect(w, r, "/bases#anpassen")
 		return
 	}
-	s.renderRateImport(w, r, req, preview)
+	s.renderRateImport(w, r, req, preview, false)
 }
 
 // rateImportRequest is the form shared by preview and commit.
@@ -740,12 +751,13 @@ func (s *Server) handleBaseImportPreview(w http.ResponseWriter, r *http.Request)
 		redirect(w, r, "/bases")
 		return
 	}
-	s.renderRateImport(w, r, req, preview)
+	s.renderRateImport(w, r, req, preview, false)
 }
 
-func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req rateImportRequest, preview rateListPreview) {
+// renderRateImport shows the dry run; outdated says that it replaces another one.
+func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req rateImportRequest, preview rateListPreview, outdated bool) {
 	data := s.newPage(w, r, "Preisliste prüfen", "bases")
-	data["Preview"] = preview
+	data["Preview"], data["Fingerprint"], data["Outdated"] = preview, preview.fingerprint(), outdated
 	data["ImportYear"] = req.Year
 	data["ImportName"] = req.Name
 	data["ImportSourceID"] = req.SourceID
@@ -754,7 +766,7 @@ func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req ra
 }
 
 // handleBaseImportCommit creates the new basis after re-validating the exact
-// text the preview showed.
+// text the preview showed, and only if it still yields that preview.
 func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.readRateImportRequest(w, r)
 	if !ok {
@@ -771,8 +783,8 @@ func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) 
 		redirect(w, r, "/bases")
 		return
 	}
-	if !preview.Valid {
-		s.renderRateImport(w, r, req, preview)
+	if outdated := r.PostFormValue("preview") != preview.fingerprint(); outdated || !preview.Valid {
+		s.renderRateImport(w, r, req, preview, outdated)
 		return
 	}
 	result, err := s.store.CreateBaseFromRateList(r.Context(), req.Year, req.Name, rateList(preview.Rows), req.SourceID)

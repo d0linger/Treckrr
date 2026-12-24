@@ -110,9 +110,10 @@ func TestUpliftOfZeroEqualsACopyIntegration(t *testing.T) {
 
 	source := itoa64(e.baseID64)
 	e.post("/bases", url.Values{"year": {itoa(year)}, "name": {names[0]}, "source_base_id": {source}})
-	preview := html.UnescapeString(e.post("/bases/uplift/preview", url.Values{
+	page := e.post("/bases/uplift/preview", url.Values{
 		"year": {itoa(year)}, "name": {names[1]}, "source_base_id": {source}, "round": {"0.01"},
-	}))
+	})
+	preview := html.UnescapeString(page)
 	for _, want := range []string{"Dieselzuschlag", "4,20 €", "01.01.2998", "Dieselzuschlag ab April", "6,00 €", "01.04.2998"} {
 		if !strings.Contains(preview, want) {
 			t.Errorf("the preview does not name the surcharge it carries: lacks %q", want)
@@ -121,9 +122,7 @@ func TestUpliftOfZeroEqualsACopyIntegration(t *testing.T) {
 	if strings.Contains(preview, "Diesel Frühjahr") {
 		t.Error("the preview names a surcharge that was replaced before the new basis starts")
 	}
-	result := html.UnescapeString(e.post("/bases/import", url.Values{
-		"year": {itoa(year)}, "name": {names[1]}, "source_base_id": {source}, "csv": {extractValue(t, preview, "csv")},
-	}))
+	result := html.UnescapeString(e.post("/bases/import", rateImportForm(page)))
 	if !strings.Contains(result, "Dieselzuschlag") {
 		t.Error("the success message does not name the surcharge")
 	}
