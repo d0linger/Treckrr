@@ -42,6 +42,25 @@ func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
 	}
 }
 
+// TestFormOffersKnownUnits: an erasure replaces every unit that is not known.
+func TestFormOffersKnownUnits(t *testing.T) {
+	page, err := os.ReadFile("../web/templates/booking_form.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, units, _ := strings.Cut(string(page), `name="unit" data-unit>`)
+	units, _, _ = strings.Cut(units, "</select>")
+	offered := regexp.MustCompile(`<option value="([^"]+)"`).FindAllStringSubmatch(units, -1)
+	if len(offered) < 6 {
+		t.Fatalf("the form offers %q", offered)
+	}
+	for _, option := range offered {
+		if unit := option[1]; unit != "__custom" && !slices.Contains(models.KnownUnits, unit) {
+			t.Errorf("the form offers %q, which is not a known unit", unit)
+		}
+	}
+}
+
 // TestEveryFreeTextFieldHasALimit: without a maxlength the page takes any text,
 // and the server refuses it only after everything was typed.
 func TestEveryFreeTextFieldHasALimit(t *testing.T) {

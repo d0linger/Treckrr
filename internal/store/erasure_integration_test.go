@@ -172,20 +172,22 @@ func TestErasureClearsOwnTextsOfBookingsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
+	type booking struct {
 		name            string
 		machines, unit  string
 		ids             []int64
 		wantLabel, want string // want is the unit
-	}{
+	}
+	bookings := []booking{
 		{"typed vehicle", "Fendt vom Huber", "h", nil, "", "h"},
 		{"catalog machine", "Pflug", "h", []int64{machineID}, "Pflug", "h"},
 		{"catalog machine without a link", "Pflug", "h", nil, "Pflug", "h"},
 		{"typed unit", "", "Fuhre Huber", nil, "", "Einheit"},
-		{"known unit", "", "m³", nil, "", "m³"},
-		{"hours of a helper", "", models.UnitMannstunde, nil, "", models.UnitMannstunde},
-		{"flat amount", "", "Pauschale", nil, "", "Pauschale"},
-	} {
+	}
+	for _, unit := range models.KnownUnits {
+		bookings = append(bookings, booking{"known unit " + unit, "", unit, nil, "", unit})
+	}
+	for _, tc := range bookings {
 		id, err := st.CreateEntry(ctx, &models.Entry{NeighborID: neighbor, BillingYearID: year, Date: day(2026, 5, 1), TaskLabel: "x",
 			MachineLabels: tc.machines, Unit: tc.unit, Hours: dec("1"), Quantity: dec("1"), HourlyRate: dec("10"), UnitPrice: dec("10"), Cost: dec("10")}, tc.ids)
 		if err != nil {
@@ -207,46 +209,100 @@ func TestErasureClearsOwnTextsOfBookingsIntegration(t *testing.T) {
 	}
 }
 
+// importedCredit is a row of the import journal, for eraseWithCredits.
+type importedCredit struct {
+	name, iban string
+	neighborID int64 // whose account it is assigned to, 0 for none
+	after      string
+	erased     bool
+}
+
+// What happens to an assigned credit instead of or after booking it.
+const (
+	waits    = "waits" // for the operator's decision
+	refused  = "refused"
+	reversed = "reversed"
+	unlinked = "unlinked"
+)
+
 // TestErasureFindsCreditsWithoutAccountIntegration: the import journal also holds
 // credits of the neighbor that are on no account or were booked on a wrong one.
 func TestErasureFindsCreditsWithoutAccountIntegration(t *testing.T) {
 	st, pool, year, neighbor := scratchBookingFixture(t)
-	ctx := t.Context()
-	if _, err := pool.ExecContext(ctx, `UPDATE neighbors SET iban='at61 1904 3002 3457 3201' WHERE id=$1`, neighbor); err != nil {
+	const own, second, shared, foreign, others = "AT611904300234573201", "DE02", "DE03", "DE04", "DE05"
+	other := addAccount(t, st, pool, year, "Other neighbor", "de 05")
+	if _, err := pool.ExecContext(t.Context(), `UPDATE neighbors SET iban='at61 1904 3002 3457 3201' WHERE id=$1`, neighbor); err != nil {
 		t.Fatal(err)
 	}
-	other, err := st.CreateNeighbor(ctx, "Other neighbor", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.AddNeighborToYear(ctx, year, other); err != nil {
-		t.Fatal(err)
-	}
-	const own, second, shared, foreign = "AT611904300234573201", "DE02", "DE03", "DE04"
-	rows := []struct {
-		name, iban string
-		neighborID int64
-		after      string // what happens once the credit is booked
-		erased     bool
-	}{
+	eraseWithCredits(t, st, pool, year, neighbor, []importedCredit{
 		{"booked", second, neighbor, "", true},
 		{"left open, stored account", own, 0, "", true},
 		{"left open, account of the booked credit", second, 0, "", true},
-		{"unlinked, no account", "", neighbor, "unlink", true},
-		{"booked back from another neighbor", own, other, "reverse", true},
+		{"unlinked, no account", "", neighbor, unlinked, true},
+		{"booked back from another neighbor", own, other, reversed, true},
+		{"waits for another neighbor's account", own, other, waits, true},
+		{"refused for another neighbor", own, other, refused, true},
 		{"paid for another neighbor", own, other, "", false},
 		{"left open, no account", "", 0, "", false},
 		{"left open, another account", foreign, 0, "", false},
 		{"a payer for both, this neighbor", shared, neighbor, "", true},
 		{"a payer for both, the other neighbor", shared, other, "", false},
 		{"left open, a payer for both", shared, 0, "", false},
+		{"paid by the other neighbor", others, neighbor, "", true},
+		{"left open, the other neighbor's account", others, 0, "", false},
+		{"booked back from the other neighbor's own account", others, other, reversed, false},
+	})
+}
+
+// TestErasureLeavesSharedAccountIntegration: a couple with two farms and one bank
+// account. The erasure of one leaves the credits of the other.
+func TestErasureLeavesSharedAccountIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	const joint = "AT611904300234573201"
+	other := addAccount(t, st, pool, year, "Other neighbor", joint)
+	if _, err := pool.ExecContext(t.Context(), `UPDATE neighbors SET iban=$2 WHERE id=$1`, neighbor, joint); err != nil {
+		t.Fatal(err)
 	}
+	eraseWithCredits(t, st, pool, year, neighbor, []importedCredit{
+		{"booked", joint, neighbor, "", true},
+		{"waits for the neighbor's account", joint, neighbor, waits, true},
+		{"booked for the other", joint, other, "", false},
+		{"booked back from the other", joint, other, reversed, false},
+		{"waits for the other's account", joint, other, waits, false},
+		{"left open", joint, 0, "", false},
+	})
+}
+
+// addAccount creates a neighbor with a bank account and an account in the year.
+func addAccount(t *testing.T, st *store.Store, pool *sql.DB, year int64, name, iban string) int64 {
+	t.Helper()
+	id, err := st.CreateNeighbor(t.Context(), name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddNeighborToYear(t.Context(), year, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(t.Context(), `UPDATE neighbors SET iban=$2 WHERE id=$1`, id, iban); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// eraseWithCredits imports the credits, erases the neighbor and compares what is
+// left of text and payer.
+func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbor int64, rows []importedCredit) {
+	t.Helper()
+	ctx := t.Context()
 	inputs := make([]store.PaymentImportRowInput, len(rows))
 	for i, row := range rows {
 		inputs[i] = store.PaymentImportRowInput{RowNo: i + 1, TransactionHash: row.name, Amount: dec("10"), Status: store.PaymentImportUnmatched,
 			Reference: "text", PayerName: "payer", PayerIBAN: row.iban}
 		if row.neighborID != 0 {
-			inputs[i].Status, inputs[i].YearID, inputs[i].NeighborID = store.PaymentImportPending, year, row.neighborID
+			inputs[i].YearID, inputs[i].NeighborID = year, row.neighborID
+			if row.after != waits {
+				inputs[i].Status = store.PaymentImportPending
+			}
 		}
 	}
 	batch, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("a", 64), inputs)
@@ -255,9 +311,12 @@ func TestErasureFindsCreditsWithoutAccountIntegration(t *testing.T) {
 	}
 	for i, row := range rows {
 		switch {
-		case row.neighborID == 0:
-			continue
-		case row.after == "unlink":
+		case row.neighborID == 0 || row.after == waits:
+		case row.after == refused:
+			if err := st.MarkPaymentImportRowSkipped(ctx, ids[i], "Rechnung gesperrt"); err != nil {
+				t.Fatal(err)
+			}
+		case row.after == unlinked:
 			if err := st.AddPayment(ctx, year, row.neighborID, dec("10"), day(2026, 6, 1), "", "überweisung"); err != nil {
 				t.Fatal(err)
 			}
@@ -275,7 +334,7 @@ func TestErasureFindsCreditsWithoutAccountIntegration(t *testing.T) {
 			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", time.Now().Add(time.Hour)); err != nil || !ok {
 				t.Fatalf("%s: %v, %v", row.name, ok, err)
 			}
-			if row.after == "reverse" {
+			if row.after == reversed {
 				if _, _, err := st.ReverseImportedPayment(ctx, ids[i]); err != nil {
 					t.Fatal(err)
 				}
@@ -298,7 +357,7 @@ func TestErasureFindsCreditsWithoutAccountIntegration(t *testing.T) {
 		if row.erased && texts+note != "" {
 			t.Errorf("%s: the erasure leaves %q in the journal and %q on the payment", row.name, texts, note)
 		}
-		if !row.erased && (texts == "" || row.neighborID != 0 && note == "") {
+		if !row.erased && (texts == "" || journal[i].PaymentID != 0 && note == "") {
 			t.Errorf("%s: the erasure cleared somebody else's credit: %q in the journal, %q on the payment", row.name, texts, note)
 		}
 	}

@@ -142,14 +142,12 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			        field_label = '', field_id = NULL
 			 WHERE neighbor_id = $1 AND (note <> '' OR task_label <> '' OR person_name <> '' OR void_reason <> '' OR request_fingerprint IS NOT NULL
 			        OR (price_term_label <> '' AND price_term_label <> 'Preisvereinbarung') OR field_label <> '' OR field_id IS NOT NULL)`,
-			// A vehicle and a unit that the operator typed. Names of the price
-			// basis stay, the statistics count by them.
+			// A vehicle that the operator typed. Names of the price basis stay,
+			// the statistics count by them.
 			`UPDATE entries e SET machine_labels = '' WHERE neighbor_id = $1 AND tractor_id IS NULL
 			    AND NOT EXISTS (SELECT 1 FROM entry_machines m WHERE m.entry_id = e.id)
 			    AND EXISTS (SELECT 1 FROM unnest(string_to_array(machine_labels, ', ')) AS label
 			                 WHERE label NOT IN (SELECT name FROM machines))`,
-			`UPDATE entries SET unit = 'Einheit'
-			  WHERE neighbor_id = $1 AND unit NOT IN ('', 'h', 'ha', 'Ballen', 'm³', 'Fuhre', 't', 'Mannstunde', 'Pauschale', 'Einheit')`,
 			`DELETE FROM neighbor_fields WHERE neighbor_id = $1`,
 			`DELETE FROM neighbor_price_terms WHERE neighbor_id = $1`,
 			// Helpers on the neighbor's side could tell who the neighbor was, so
@@ -193,6 +191,10 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 				return err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET unit = 'Einheit'
+			WHERE neighbor_id = $1 AND unit NOT IN ('', 'Einheit') AND unit <> ALL($2)`, id, models.KnownUnits); err != nil {
+			return err
+		}
 		if err := eraseImportedCredits(ctx, tx, id, iban); err != nil {
 			return err
 		}
@@ -215,22 +217,25 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 }
 
 // eraseImportedCredits clears text and payer of a neighbor's bank credits: those
-// assigned to them, earlier rows of the same credits, and what came from their
-// bank account (iban, or one that has paid for nobody else) but is on no account
-// or was booked back from another one. The note of that payment repeats the text.
+// assigned to them, and unless they are booked for somebody else, other rows of
+// the same credits and what came from their bank account. That is the stored one
+// (iban) or one that has paid for nobody else, but not one that is stored for
+// another neighbor. A payment that was booked back repeats the text in its note.
 // Uploaded statements may name anybody and can be uploaded again.
 func eraseImportedCredits(ctx context.Context, tx *sql.Tx, neighborID int64, iban string) error {
 	_, err := tx.ExecContext(ctx, `
 		WITH own_accounts AS (
-			SELECT $2::text AS iban WHERE $2::text <> ''
+			(SELECT $2::text AS iban WHERE $2::text <> ''
 			UNION
 			SELECT payer_iban FROM payment_import_rows WHERE status = 'booked' AND payer_iban <> ''
-			 GROUP BY payer_iban HAVING bool_and(neighbor_id IS NOT DISTINCT FROM $1)
+			 GROUP BY payer_iban HAVING bool_and(neighbor_id IS NOT DISTINCT FROM $1))
+			EXCEPT
+			SELECT upper(replace(iban, ' ', '')) FROM neighbors WHERE id <> $1
 		), cleared AS (
 			UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
 			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND (neighbor_id = $1
-			    OR billing_year_id IS NULL AND transaction_hash IN (SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)
-			    OR (billing_year_id IS NULL OR status = 'reversed') AND payer_iban IN (SELECT iban FROM own_accounts))
+			    OR status <> 'booked' AND (payer_iban IN (SELECT iban FROM own_accounts)
+			        OR transaction_hash IN (SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)))
 			RETURNING status, payment_id
 		)
 		UPDATE payments SET note = '' WHERE note <> '' AND id IN (SELECT payment_id FROM cleared WHERE status = 'reversed')`,

@@ -12,10 +12,19 @@ import (
 	"github.com/d0linger/treckrr/internal/money"
 )
 
-// UnitMannstunde is the unit of a helper's hours. It lives here because both
-// the handlers and the store create such bookings — the recurring runner books
-// the companion of a series without a request in sight.
-const UnitMannstunde = "Mannstunde"
+// Units that the application writes itself. They live here because both the
+// handlers and the store need them — the recurring runner books the companion of
+// a series without a request in sight.
+const (
+	UnitMannstunde = "Mannstunde" // a helper's hours
+	UnitPauschale  = "Pauschale"
+	UnitAnfahrt    = "Anfahrt"
+	UnitKm         = "km"
+)
+
+// KnownUnits are those and the ones that the booking form offers. Any other unit
+// was typed by the operator and may name a person.
+var KnownUnits = []string{"h", "ha", "Ballen", "m³", "Fuhre", "t", UnitMannstunde, UnitPauschale, UnitAnfahrt, UnitKm}
 
 // maxIdempotencyKeyLen mirrors the handlers' length validation for a submitted
 // idempotency key, so a derived key can never exceed what the same validation

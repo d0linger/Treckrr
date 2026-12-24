@@ -91,7 +91,7 @@ func ledgerBookingFromForm(r *http.Request, kind, direction string) (store.Ledge
 	var ok bool
 	switch kind {
 	case "fixed":
-		b.Unit, b.Quantity = "Pauschale", decimal.NewFromInt(1)
+		b.Unit, b.Quantity = models.UnitPauschale, decimal.NewFromInt(1)
 		b.UnitPrice, ok = positiveBookingDecimal(r, "amount")
 	case "quantity":
 		b.Unit = trimmed(r, "unit")

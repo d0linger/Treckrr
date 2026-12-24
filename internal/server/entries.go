@@ -735,7 +735,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 		companion = &models.Entry{
 			NeighborID: neighborID, BillingYearID: year.ID,
 			Date: entry.Date, TaskLabel: "Mannstunden " + person.Name,
-			Unit: unitMannstunde, Quantity: personHours, UnitPrice: personRate,
+			Unit: models.UnitMannstunde, Quantity: personHours, UnitPrice: personRate,
 			Cost:     personCost,
 			PersonID: &person.ID,
 			// Derived, deterministic key so a replayed pair no-ops on both halves.
@@ -2009,7 +2009,7 @@ func (s *Server) createQuickRows(r *http.Request, year *models.BillingYear, neig
 			companion = &models.Entry{
 				NeighborID: neighborID, BillingYearID: year.ID,
 				Date: entry.Date, TaskLabel: "Mannstunden " + p.person.Name,
-				Unit: unitMannstunde, Quantity: row.hours, UnitPrice: p.person.HourlyRate,
+				Unit: models.UnitMannstunde, Quantity: row.hours, UnitPrice: p.person.HourlyRate,
 				Cost:     money.Amount(row.hours, p.person.HourlyRate),
 				PersonID: &personID,
 				// Derived from the row's own key, so a replayed row no-ops on

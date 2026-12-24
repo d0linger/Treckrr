@@ -69,12 +69,13 @@ rejected for anonymized neighbors.
 
 An erasure also clears payment reference, payer name and IBAN of the person's bank
 credits. It finds credits that are on no account, or were booked back from another
-one, by the IBAN stored for the neighbor and by an account whose booked credits
-were all theirs. A credit that was never assigned and has neither cannot be
-attributed: look for the name in the import journal. Uploaded files of all pending
-imports are deleted with every erasure, so an open preview has to be started again.
-An erasure from before this was in place cannot be completed by repeating it,
-because the stored IBAN is gone.
+one, by an invoice that they name, by the IBAN stored for the neighbor and by an
+account whose booked credits were all theirs. An IBAN that is also stored for
+another neighbor does not count, and a credit booked for another neighbor stays
+with that neighbor. Anything else cannot be attributed: look for the name in the
+import journal. Uploaded files of all pending imports are deleted with every
+erasure, so an open preview has to be started again. An erasure from before this
+was in place cannot be completed by repeating it, because the stored IBAN is gone.
 
 The same applies to in-app notifications. A notification about an overdue
 payment, a blocked series, an objection or a portal request repeats the
