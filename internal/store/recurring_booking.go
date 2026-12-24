@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -215,8 +216,8 @@ func (s recurringSchedule) args() []any {
 // rescheduled after the runner read it. Nothing was booked.
 var errRecurringChanged = errors.New("recurring rule changed since it was selected")
 
-// recurringRunKey carries the rule an occurrence is booked for into the
-// booking transaction (see confirmRecurringRun and existingEntryForReplay).
+// recurringRunKey carries the rule an occurrence is booked for into the booking
+// transaction (see confirmRecurringRun, existingEntryForReplay, insertEntryTx).
 type recurringRunKey struct{}
 
 type recurringRun struct {
@@ -294,8 +295,22 @@ func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTempl
 	return t, nil
 }
 
-// materializeRecurring preserves accounting direction and per-occurrence retries.
+// materializeRecurring books one occurrence and compares its price, which is the
+// one of the template, with the basis of the year.
 func (s *Store) materializeRecurring(ctx context.Context, occurrence recurringOccurrence) (int64, error) {
+	id, err := s.bookOccurrence(ctx, occurrence)
+	if err != nil || id == 0 || occurrence.Template.LedgerBooking != nil {
+		return id, err
+	}
+	if err := s.stampComparedPrices(ctx, occurrence.YearID, occurrence.NeighborID); err != nil {
+		// It is booked all the same, and the pages go on comparing it.
+		slog.Warn("recurring booking not compared with the price basis", "entry", id, "error", err)
+	}
+	return id, nil
+}
+
+// bookOccurrence preserves accounting direction and per-occurrence retries.
+func (s *Store) bookOccurrence(ctx context.Context, occurrence recurringOccurrence) (int64, error) {
 	ctx = context.WithValue(ctx, recurringRunKey{}, recurringRun{
 		ruleID: occurrence.RuleID, schedule: occurrence.Schedule,
 	})

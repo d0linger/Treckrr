@@ -95,9 +95,9 @@ func TestRecalcMachineShares(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, _, _, err := st.ApplyRecalc(ctx, yearID, nil, "")
-	if err != nil || updated != 1 {
-		t.Fatalf("recalculated %d bookings, %v, want only the machines-only one", updated, err)
+	result, err := st.ApplyRecalc(ctx, yearID, nil, "")
+	if err != nil || result.Updated != 1 {
+		t.Fatalf("recalculated %d bookings, %v, want only the machines-only one", result.Updated, err)
 	}
 	for _, tc := range []struct {
 		id                        int64

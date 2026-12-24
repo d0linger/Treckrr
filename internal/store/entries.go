@@ -417,6 +417,9 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 			return 0, err
 		}
 	}
+	// A series books at the price of its template, whenever that was. Until it is
+	// compared (materializeRecurring), it counts as older than any price basis.
+	_, series := ctx.Value(recurringRunKey{}).(recurringRun)
 	var id int64
 	err := tx.QueryRowContext(ctx,
 		`INSERT INTO entries
@@ -424,9 +427,10 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 		    tractor_label, load_label, machine_labels, hours, hourly_rate,
 		    fuel_adjustment_label, fuel_adjustment_per_h, cost, note,
 		    unit, quantity, unit_price, idempotency_key, person_id, linked_entry_id, request_fingerprint, person_name,
-		    price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end)
+		    price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end, priced_at)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,
-		         COALESCE(NULLIF($24,''),(SELECT name FROM persons WHERE id=$21),''), $25, $26, $27, $28, $29, $30, $31)
+		         COALESCE(NULLIF($24,''),(SELECT name FROM persons WHERE id=$21),''), $25, $26, $27, $28, $29, $30, $31,
+		         CASE WHEN $32::boolean THEN 'epoch' ELSE now() END)
 		 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		 RETURNING id`,
 		e.NeighborID, e.BillingYearID, e.Date, e.TaskLabel, nullInt(e.GespannID), nullInt(e.TractorID),
@@ -434,7 +438,7 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 		e.HourlyRate, e.FuelAdjustmentLabel, e.FuelAdjustmentPerH, e.Cost, e.Note,
 		e.Unit, e.Quantity, e.UnitPrice, nullStr(e.IdempotencyKey), nullInt(e.PersonID),
 		nullInt(e.LinkedEntryID), nullStr(e.RequestFingerprint), e.PersonName,
-		e.PriceTermLabel, e.PriceTermPct, e.PriceTermPerH, nullInt(e.FieldID), e.FieldLabel, e.MeterStart, e.MeterEnd).Scan(&id)
+		e.PriceTermLabel, e.PriceTermPct, e.PriceTermPerH, nullInt(e.FieldID), e.FieldLabel, e.MeterStart, e.MeterEnd, series).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var neighborID, yearID int64
 		if err := tx.QueryRowContext(ctx,

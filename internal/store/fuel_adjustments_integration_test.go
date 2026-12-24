@@ -82,14 +82,14 @@ func TestFuelAdjustmentLifecycleIntegration(t *testing.T) {
 	if err := st.SaveFuelAdjustment(ctx, first); err != nil {
 		t.Fatalf("update adjustment: %v", err)
 	}
-	if stale, err := st.CountPotentiallyStale(ctx, yearID, nil); err != nil || stale != 1 {
-		t.Fatalf("stale count = %d, %v; want 1", stale, err)
+	if stale, err := st.PricedBeforeBasis(ctx, yearID, nil); err != nil || len(stale) != 1 {
+		t.Fatalf("stale = %v, %v; want 1 booking", stale, err)
 	}
 	preview, err := st.RecalcPreview(ctx, yearID, nil)
 	if err != nil || len(preview) != 1 || !preview[0].NewRate.Equal(decimal.RequireFromString("43")) {
 		t.Fatalf("preview = %#v, %v; want 43 €/h", preview, err)
 	}
-	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
+	if _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
 		t.Fatalf("apply adjustment: %v", err)
 	}
 	entry, err := st.GetEntry(ctx, entryID)

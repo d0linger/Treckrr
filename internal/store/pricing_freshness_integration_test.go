@@ -95,11 +95,11 @@ func TestPricingFreshnessGateIntegration(t *testing.T) {
 
 	gate := func(who string) int {
 		t.Helper()
-		n, err := st.CountPotentiallyStale(ctx, yearID, nil)
+		behind, err := st.PricedBeforeBasis(ctx, yearID, nil)
 		if err != nil {
 			t.Fatalf("gate (%s): %v", who, err)
 		}
-		return n
+		return len(behind)
 	}
 
 	if got := gate("fresh"); got != 0 {
@@ -118,8 +118,8 @@ func TestPricingFreshnessGateIntegration(t *testing.T) {
 		t.Fatalf("gate = %d after editing the basis, want 1 — a wrongly-zero gate "+
 			"silently hides bookings that need recalculating", got)
 	}
-	if n, err := st.CountPotentiallyStale(ctx, yearID, &nid); err != nil || n != 2 {
-		t.Fatalf("per-neighbor gate = %d (err %v), want 2", n, err)
+	if behind, err := st.PricedBeforeBasis(ctx, yearID, &nid); err != nil || len(behind) != 2 {
+		t.Fatalf("per-neighbor gate = %v (err %v), want 2", behind, err)
 	}
 
 	// The exact simulation must agree, so the gate is not firing on noise.
@@ -139,11 +139,79 @@ func TestPricingFreshnessGateIntegration(t *testing.T) {
 
 	// Applying the recalc restamps priced_at, closing the gate again — otherwise
 	// the badge would stay lit forever and the preview run on every render.
-	if _, _, _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
+	if _, err := st.ApplyRecalc(ctx, yearID, nil, ""); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	if got := gate("after recalc"); got != 0 {
 		t.Fatalf("gate = %d after applying the recalc, want 0 — priced_at was not "+
 			"restamped for the rows whose price did NOT change", got)
+	}
+}
+
+// TestSeriesPriceIsComparedIntegration: a series books at the price of its
+// template. After a price change it went on with the old one, and as the booking
+// was new, no page said so. A price that still holds must not leave the gate
+// open, or every page compares all bookings from then on.
+func TestSeriesPriceIsComparedIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		load          string // cost per PS when the series runs; its template was priced at 0.30
+		previous      bool   // the template names last year's tractor
+		behind        int
+		changed, kept bool
+	}{
+		{"same price", "0.30", false, 0, false, false},
+		{"price changed", "0.40", false, 1, true, false},
+		{"another basis", "0.30", true, 1, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool, yearID, neighborID := scratchBookingFixtureYear(t, time.Now().Year())
+			year, err := st.GetBillingYear(ctx, yearID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			equipment := func(baseID int64) (tractor, load int64) {
+				t.Helper()
+				if tractor, err = st.CreateTractor(ctx, baseID, "T1", "", dec("100"), 1); err != nil {
+					t.Fatal(err)
+				}
+				if load, err = st.CreateLoadLevel(ctx, baseID, "mittel", dec("0.30"), 1); err != nil {
+					t.Fatal(err)
+				}
+				return tractor, load
+			}
+			tractor, load := equipment(year.BaseID)
+			current := load
+			if tc.previous {
+				previous, err := st.CreateEmptyBase(ctx, year.Year-1, "Vorjahr")
+				if err != nil {
+					t.Fatal(err)
+				}
+				tractor, load = equipment(previous)
+			}
+			if _, err := pool.ExecContext(ctx, `INSERT INTO recurring_entries (neighbor_id,template,interval_kind,next_run)
+				VALUES ($1, jsonb_build_object('unit','h','hours','2','hourly_rate','30','cost','60','task_label','Serie',
+					'tractor_id',$2::bigint,'load_level_id',$3::bigint,'tractor_label','T1','load_label','mittel'), 'weekly', $4)`,
+				neighborID, tractor, load, time.Now().Format(time.DateOnly)); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpdateLoadLevel(ctx, year.BaseID, current, "mittel", dec(tc.load), 1); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := st.RunDueRecurring(ctx); err != nil || n != 1 {
+				t.Fatalf("booked %d, %v", n, err)
+			}
+			if behind, err := st.PricedBeforeBasis(ctx, yearID, nil); err != nil || len(behind) != tc.behind {
+				t.Errorf("%d bookings may be behind the basis (%v), want %d", len(behind), err, tc.behind)
+			}
+			rows, err := st.RecalcPreview(ctx, yearID, nil)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("preview: %+v, %v", rows, err)
+			}
+			if rows[0].Changed != tc.changed || rows[0].Unconfirmed != tc.kept {
+				t.Errorf("preview: %+v", rows[0])
+			}
+		})
 	}
 }

@@ -224,9 +224,9 @@ func TestPendingRecalcAfterInvoice(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].EntryID != pendingID {
 		t.Fatalf("pending-only preview = %+v, %v", rows, err)
 	}
-	count, oldTotal, newTotal, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
-	if err != nil || count != 1 || !oldTotal.Equal(dec("100")) || !newTotal.Equal(dec("200")) {
-		t.Fatalf("recalc = %d, %s, %s, %v", count, oldTotal, newTotal, err)
+	result, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
+	if err != nil || result.Updated != 1 || !result.OldTotal.Equal(dec("100")) || !result.NewTotal.Equal(dec("200")) {
+		t.Fatalf("recalc = %+v, %v", result, err)
 	}
 	var after string
 	if err := pool.QueryRowContext(ctx, `SELECT to_jsonb(e)::text FROM entries e WHERE id=$1`, frozenID).Scan(&after); err != nil {

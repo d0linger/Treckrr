@@ -13,14 +13,15 @@ import (
 
 // pricesBehindBasis compares the bookings of an open year (optionally of one
 // neighbor) with its price basis: stale ones would cost something else today,
-// kept ones stay as they are because the basis does not have their equipment.
+// kept ones stay as they are because the basis does not have their equipment, and
+// nobody has confirmed their price since it changed.
 //
-// One indexed count (0040) answers "could anything be behind?" first. It says no
+// One indexed lookup (0040) answers "could anything be behind?" first. It says no
 // in the normal case, since a basis is rarely edited, and spares every page the
 // repricing. Best-effort: a failed lookup reports nothing.
 func (s *Server) pricesBehindBasis(ctx context.Context, yearID int64, neighborID *int64) (stale map[int64]bool, kept int) {
 	stale = map[int64]bool{}
-	if maybe, err := s.store.CountPotentiallyStale(ctx, yearID, neighborID); err != nil || maybe == 0 {
+	if maybe, err := s.store.PricedBeforeBasis(ctx, yearID, neighborID); err != nil || len(maybe) == 0 {
 		return stale, 0
 	}
 	rows, err := s.store.RecalcPreview(ctx, yearID, neighborID)
@@ -31,20 +32,11 @@ func (s *Server) pricesBehindBasis(ctx context.Context, yearID int64, neighborID
 		if row.Changed {
 			stale[row.EntryID] = true
 		}
-	}
-	return stale, keptPrices(rows)
-}
-
-// keptPrices counts the bookings that a recalculation leaves alone because the
-// basis does not have their equipment.
-func keptPrices(rows []store.RecalcRow) int {
-	n := 0
-	for _, row := range rows {
-		if row.Unresolved {
-			n++
+		if row.Unconfirmed {
+			kept++
 		}
 	}
-	return n
+	return stale, kept
 }
 
 // recalcPreview renders the before/after table for re-pricing a year's bookings
@@ -68,11 +60,17 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 	}
 	var oldTotal, newTotal decimal.Decimal
 	count := 0
+	var kept, confirmed []store.RecalcRow // without a price of the basis
 	for _, ro := range rows {
-		if ro.Changed {
+		switch {
+		case ro.Changed:
 			count++
 			oldTotal = oldTotal.Add(ro.OldCost)
 			newTotal = newTotal.Add(ro.NewCost)
+		case ro.Unconfirmed:
+			kept = append(kept, ro)
+		case ro.Unresolved:
+			confirmed = append(confirmed, ro)
 		}
 	}
 	// Warn when the change touches already-settled neighbors. Surface a lookup
@@ -100,7 +98,7 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 	data["YearLabel"] = year.Year
 	data["Rows"] = rows
 	data["Count"] = count
-	data["KeptCount"] = keptPrices(rows)
+	data["Kept"], data["Confirmed"] = kept, confirmed
 	data["OldTotal"] = oldTotal
 	data["NewTotal"] = newTotal
 	data["Diff"] = newTotal.Sub(oldTotal)
@@ -131,7 +129,7 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 		redirect(w, r, backURL)
 		return
 	}
-	updated, oldTotal, newTotal, err := s.store.ApplyRecalc(r.Context(), yearID, neighborID, confirmed)
+	result, err := s.store.ApplyRecalc(r.Context(), yearID, neighborID, confirmed)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrYearCompleted):
@@ -145,24 +143,30 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 		}
 		return
 	}
-	if updated == 0 {
+	if result.Updated+result.Kept == 0 {
 		s.setFlash(w, r, "info", "Keine Buchung war zu ändern – bereits auf dem Stand der Grundlage.")
 		redirect(w, r, backURL)
 		return
 	}
-	diff := newTotal.Sub(oldTotal)
+	diff := result.NewTotal.Sub(result.OldTotal).StringFixed(2)
+	var detail, msg string
+	switch {
+	case result.Updated == 0:
+		detail = fmt.Sprintf("%d Buchung(en) behalten ihren Preis", result.Kept)
+		msg = detail + ". Der Hinweis erscheint erst wieder, wenn sich die Grundlage ändert."
+	case result.Kept == 0:
+		detail = fmt.Sprintf("%d Buchungen · Δ %s €", result.Updated, diff)
+		msg = fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", result.Updated, diff)
+	default:
+		detail = fmt.Sprintf("%d Buchungen · Δ %s € · %d weitere behalten ihren Preis", result.Updated, diff, result.Kept)
+		msg = fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €). %d Buchung(en) behalten ihren Preis, weil ihr Traktor oder ihre Maschinen nicht zur Grundlage dieses Jahres gehören.",
+			result.Updated, diff, result.Kept)
+	}
 	scope := "Jahr " + s.yearLabel(r, yearID)
 	if neighborID != nil {
-		scope = s.neighborName(r, *neighborID) + " · Jahr " + s.yearLabel(r, yearID)
+		scope = s.neighborName(r, *neighborID) + " · " + scope
 	}
-	s.audit(r, "recalc", entity, entityID,
-		fmt.Sprintf("%s · %d Buchungen · Δ %s €", scope, updated, diff.StringFixed(2)))
-	msg := fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", updated, diff.StringFixed(2))
-	if rows, err := s.store.RecalcPreview(r.Context(), yearID, neighborID); err == nil {
-		if kept := keptPrices(rows); kept > 0 {
-			msg += fmt.Sprintf(" %d Buchung(en) behalten ihren Preis, weil ihr Traktor oder ihre Maschinen nicht zur Grundlage dieses Jahres gehören.", kept)
-		}
-	}
+	s.audit(r, "recalc", entity, entityID, scope+" · "+detail)
 	s.setFlash(w, r, "success", msg)
 	redirect(w, r, backURL)
 }

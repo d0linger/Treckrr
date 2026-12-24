@@ -114,12 +114,12 @@ func TestRecalcIntegration(t *testing.T) {
 	}
 
 	// Apply and verify the entry was re-priced; totals reported for audit.
-	updated, oldT, newT, err := st.ApplyRecalc(ctx, yearID, nil, "")
+	result, err := st.ApplyRecalc(ctx, yearID, nil, "")
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if updated != 1 || !oldT.Equal(decimal.RequireFromString("72")) || !newT.Equal(decimal.RequireFromString("80")) {
-		t.Fatalf("apply = updated:%d old:%s new:%s, want 1 72 80", updated, oldT, newT)
+	if result.Updated != 1 || !result.OldTotal.Equal(decimal.RequireFromString("72")) || !result.NewTotal.Equal(decimal.RequireFromString("80")) {
+		t.Fatalf("apply = %+v, want 1 72 80", result)
 	}
 	got, err := st.GetEntry(ctx, entryID)
 	if err != nil {

@@ -6,21 +6,14 @@
 		<h2 class="pagehead__t">Kosten neu berechnen {{template "help-link" "neuberechnung"}}</h2>
 	</div>
 	<p class="muted small">{{.YearLabel}}{{if not .YearScope}} · {{.Scope}}{{end}}</p>
-	{{if .KeptCount}}<div class="flash flash--info">{{.KeptCount}} Buchung(en) behalten ihren Preis: Ihr Traktor oder ihre Maschinen gehören nicht zur Grundlage dieses Jahres, zum Beispiel bei einer Serie aus dem Vorjahr. Für aktuelle Preise die Buchung bearbeiten und neu auswählen.</div>
+	{{if .Kept}}<div class="flash flash--info">{{len .Kept}} Buchung(en) behalten ihren Preis: Ihr Traktor oder ihre Maschinen gehören nicht zur Grundlage dieses Jahres, zum Beispiel bei einer Serie aus dem Vorjahr. Für aktuelle Preise die Buchung bearbeiten und neu auswählen. Eine Serie bucht zum alten Preis weiter, bis sie neu eingerichtet wird.</div>
 	<details class="card disclosure">
 		<summary>Diese Buchungen anzeigen</summary>
-		<div class="rcards">
-			{{range .Rows}}{{if .Unresolved}}
-			<div class="rcard">
-				<div class="rcard__top">
-					<span class="rcard__date">{{date .Date}}</span>
-					<span class="rcard__task">{{if .TaskLabel}}{{.TaskLabel}}{{else}}Sonstige{{end}}</span>
-					{{if $.YearScope}}<span class="rcard__nb">{{.NeighborName}}</span>{{end}}
-				</div>
-				<div class="btnrow btnrow--split"><span class="muted small">{{num .Hours}} h × {{money .OldRate}}/h = {{money .OldCost}}</span>{{if $.User.CanWrite}}<a class="link small" href="/entries/{{.EntryID}}/edit">Bearbeiten</a>{{end}}</div>
-			</div>
-			{{end}}{{end}}
-		</div>
+		{{template "recalc-kept" (dict "Rows" .Kept "Page" .)}}
+	</details>{{end}}
+	{{if .Confirmed}}<details class="card disclosure">
+		<summary>{{len .Confirmed}}{{if .Kept}} weitere{{end}} Buchung(en) mit Geräten außerhalb der Grundlage</summary>
+		{{template "recalc-kept" (dict "Rows" .Confirmed "Page" .)}}
 	</details>{{end}}
 
 	{{if .Count}}
@@ -59,8 +52,33 @@
 			<button class="btn btn--primary" type="submit">Neuberechnung anwenden</button>
 		</div>
 	</form>{{end}}
+	{{else if and .Kept .User.CanWrite}}
+	<form method="post" action="{{.ApplyURL}}">
+		{{if not .YearScope}}<input type="hidden" name="year_id" value="{{.YearID}}">{{end}}
+		<input type="hidden" name="preview" value="{{.Fingerprint}}">
+		<p class="muted small">Sind diese Preise richtig, genügt „Preise behalten“. Der Hinweis erscheint dann erst wieder, wenn sich die Grundlage ändert.</p>
+		<div class="btnrow btnrow--split">
+			<a class="btn btn--ghost btn--sm" href="{{.BackURL}}">Abbrechen</a>
+			<button class="btn btn--primary" type="submit">Preise behalten</button>
+		</div>
+	</form>
 	{{else}}
-	<div class="card"><p class="muted center">{{if .KeptCount}}Sonst ist nichts zu tun.{{else}}Alle Buchungen sind bereits auf dem Stand der aktuellen Grundlage – nichts zu tun.{{end}}</p></div>
+	<div class="card"><p class="muted center">{{if or .Kept .Confirmed}}Sonst ist nichts zu tun.{{else}}Alle eigenen Leistungen sind bereits auf dem Stand der aktuellen Grundlage – nichts zu tun. Leistungen der Nachbarn behalten ihren Preis.{{end}}</p></div>
 	{{end}}
 </section>
+{{end}}
+
+{{define "recalc-kept"}}
+<div class="rcards">
+	{{range .Rows}}
+	<div class="rcard">
+		<div class="rcard__top">
+			<span class="rcard__date">{{date .Date}}</span>
+			<span class="rcard__task">{{if .TaskLabel}}{{.TaskLabel}}{{else}}Sonstige{{end}}</span>
+			{{if $.Page.YearScope}}<span class="rcard__nb">{{.NeighborName}}</span>{{end}}
+		</div>
+		<div class="btnrow btnrow--split"><span class="muted small">{{num .Hours}} h × {{money .OldRate}}/h = {{money .OldCost}}</span>{{if $.Page.User.CanWrite}}<a class="link small" href="/entries/{{.EntryID}}/edit">Bearbeiten</a>{{end}}</div>
+	</div>
+	{{end}}
+</div>
 {{end}}

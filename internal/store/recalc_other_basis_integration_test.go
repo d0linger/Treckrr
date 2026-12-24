@@ -75,7 +75,7 @@ func TestRecalcKeepsMachinesOfAnotherBasisIntegration(t *testing.T) {
 			t.Errorf("%s: %s €/h becomes %s (changed: %t), want %s", r.TaskLabel, r.OldRate, r.NewRate, r.Changed, want)
 		}
 	}
-	if updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, ""); err != nil || updated != 1 {
-		t.Errorf("recalculated %d bookings (%v), want 1", updated, err)
+	if result, err := st.ApplyRecalc(ctx, yearID, &neighborID, ""); err != nil || result.Updated != 1 {
+		t.Errorf("recalculated %d bookings (%v), want 1", result.Updated, err)
 	}
 }

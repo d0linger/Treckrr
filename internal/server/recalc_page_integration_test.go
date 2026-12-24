@@ -17,7 +17,8 @@ import (
 
 // TestRecalcPageNamesOtherBasisIntegration: a series can book last year's rig in a
 // year that runs on a copy of the basis. "Neu berechnen" leaves such a booking
-// alone and must not call it up to date.
+// alone and must not call it up to date. The notice about it stayed for good when
+// no other booking was to be recalculated.
 func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 	e := newItEnv(t)
 	copied, err := e.st.CloneBase(e.ctx, e.baseID64, e.year+1, "Kopie "+e.uname)
@@ -41,12 +42,12 @@ func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 	// An agreed rate and work without equipment do not come from a price basis.
 	book(models.Entry{TaskLabel: "Vereinbart", MachineLabels: "Leihgerät"})
 	book(models.Entry{TaskLabel: "Handarbeit"})
-	if text := page(); !strings.Contains(text, "bereits auf dem Stand") || strings.Contains(text, "behalten ihren Preis") {
+	if text := page(); !strings.Contains(text, "Alle eigenen Leistungen sind bereits auf dem Stand") || strings.Contains(text, "Buchung(en) behalten ihren Preis") {
 		t.Error("bookings without catalog items are taken for items of another basis")
 	}
 	book(models.Entry{TaskLabel: "Traktor", TractorID: &e.tractorID, LoadLevelID: &e.loadID, TractorLabel: "T", LoadLabel: "L"})
 	book(models.Entry{TaskLabel: "Maschine", MachineLabels: "M"}, e.machineID)
-	if text := page(); strings.Contains(text, "bereits auf dem Stand") || !strings.Contains(text, "2 Buchung(en) behalten ihren Preis") {
+	if text := page(); strings.Contains(text, "bereits auf dem Stand") || !strings.Contains(text, "2 Buchung(en) mit Geräten außerhalb der Grundlage") {
 		t.Error("the page does not name the two bookings of another basis")
 	}
 
@@ -59,15 +60,29 @@ func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 		e.post("/prices/loadlevels", url.Values{"base_id": {itoa64(copied)}, "name": {"it-mittel"}, "cost_per_ps": {cost}, "sort_order": {"1"},
 			"id": {itoa64(e.rowID(`SELECT id FROM load_levels WHERE base_id=$1`, copied))}})
 	}
-	if strings.Contains(account(), "behalten ihren Preis") || strings.Contains(dashboard(), "behalten ihren Preis") {
-		t.Error("a notice although no price has changed")
-	}
-	raise("0,40")
-	for name, text := range map[string]string{"account": account(), "dashboard": dashboard()} {
-		if !strings.Contains(text, "2 Buchung(en) behalten ihren Preis") {
-			t.Errorf("%s: the two bookings that do not follow the new price are not named", name)
+	noticed := func(when string, want bool) {
+		t.Helper()
+		for name, text := range map[string]string{"account": account(), "dashboard": dashboard(), "page": page()} {
+			if strings.Contains(text, "2 Buchung(en) behalten ihren Preis") != want {
+				t.Errorf("%s: the two bookings that do not follow the new price: named on %s: %t, want %t", when, name, !want, want)
+			}
 		}
 	}
+	apply := func() string {
+		t.Helper()
+		return html.UnescapeString(e.post(fmt.Sprintf("/neighbors/%d/recalc", e.neighborID),
+			url.Values{"year_id": {itoa64(yearID)}, "preview": {e.recalcConfirmation(e.neighborID, yearID)}}))
+	}
+	noticed("no price has changed", false)
+	raise("0,40")
+	noticed("after a price change", true)
+	if !strings.Contains(page(), "Preise behalten</button>") {
+		t.Error("the page does not offer to keep the prices")
+	}
+	if done := apply(); !strings.Contains(done, "2 Buchung(en) behalten ihren Preis") {
+		t.Error("the message does not say that two bookings keep their price")
+	}
+	noticed("after the operator has kept the prices", false)
 	tractorID := e.rowID(`SELECT id FROM tractors WHERE base_id=$1`, copied)
 	loadID := e.rowID(`SELECT id FROM load_levels WHERE base_id=$1`, copied)
 	book(models.Entry{TaskLabel: "Grundlage des Jahres", TractorID: &tractorID, LoadLevelID: &loadID, TractorLabel: "T", LoadLabel: "L"})
@@ -85,9 +100,14 @@ func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 			t.Errorf("the page does not lead to the booking %q", task)
 		}
 	}
-	done := html.UnescapeString(e.post(fmt.Sprintf("/neighbors/%d/recalc", e.neighborID),
-		url.Values{"year_id": {itoa64(yearID)}, "preview": {e.recalcConfirmation(e.neighborID, yearID)}}))
-	if !strings.Contains(done, "1 Buchungen neu berechnet") || !strings.Contains(done, "2 Buchung(en) behalten ihren Preis") {
+	if done := apply(); !strings.Contains(done, "1 Buchungen neu berechnet") || !strings.Contains(done, "2 Buchung(en) behalten ihren Preis") {
 		t.Error("the message after the recalculation does not name the two bookings")
+	}
+	noticed("after the recalculation", false)
+	audit := strings.Join(e.auditDetails("recalc", "neighbor", e.neighborID), "\n")
+	for _, detail := range []string{"2 Buchung(en) behalten ihren Preis\n", "1 Buchungen · Δ", "2 weitere behalten ihren Preis"} {
+		if !strings.Contains(audit, detail) {
+			t.Errorf("the audit log lacks %q:\n%s", detail, audit)
+		}
 	}
 }
