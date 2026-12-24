@@ -763,7 +763,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.store.CreateBooking(r.Context(), command)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return
 	}
 	newID := result.MainID
@@ -964,10 +964,11 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 		s.updateBookingEntryV2(w, r, existing)
 		return
 	}
+	back := entryEditURL(id)
 	kind, direction, selectionMsg := unifiedBookingSelection(r)
 	if selectionMsg != "" || direction == "in" || kind == "fixed" {
 		s.setFlash(w, r, "error", "Die Verrechnungsrichtung einer bestehenden Leistung bleibt erhalten. Bitte bei Bedarf stornieren und neu erfassen.")
-		redirect(w, r, neighborURL(existing.NeighborID, existing.BillingYearID))
+		redirect(w, r, back)
 		return
 	}
 	entry, machineIDs, msg, err := s.resolveUnifiedEntryFromForm(r)
@@ -996,7 +997,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)
-		redirect(w, r, neighborURL(existing.NeighborID, existing.BillingYearID))
+		redirect(w, r, back)
 		return
 	}
 	if err := s.applyResolvedFuelAdjustment(r.Context(), catalogBaseID, entry, machineIDs); err != nil {
@@ -1036,7 +1037,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			if partner.Unit == "h" && !store.MachineHoursRepresentable(hours) {
 				s.setFlash(w, r, "error", "Zum Angleichen der verknüpften Maschine sind höchstens drei Nachkommastellen und weniger als 10 Millionen Stunden möglich. Beide Buchungen bleiben unverändert.")
-				redirect(w, r, "/entries/"+itoa64(id)+"/edit")
+				redirect(w, r, back)
 				return
 			}
 		}
@@ -1052,11 +1053,11 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 	pair, err := s.store.UpdateEntryWithPartner(r.Context(), entry, machineIDs, r.FormValue("sync_pair") == "1")
 	if errors.Is(err, store.ErrPairHoursPrecision) {
 		s.setFlash(w, r, "error", "Zum Angleichen der verknüpften Maschine sind höchstens drei Nachkommastellen und weniger als 10 Millionen Stunden möglich. Beide Buchungen bleiben unverändert.")
-		redirect(w, r, "/entries/"+itoa64(id)+"/edit")
+		redirect(w, r, back)
 		return
 	}
 	if err != nil {
-		s.serverError(w, r.URL.Path, err)
+		s.bookingEditError(w, r, back, existing.NeighborID, existing.BillingYearID, err)
 		return
 	}
 	s.audit(r, "update", "entry", id, s.neighborName(r, existing.NeighborID)+" · "+entryUpdateDetail(existing, entry))
@@ -1336,6 +1337,7 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(neighborID, yearID))
 		return
 	}
+	back := ledgerEditURL(id)
 	if existing.Booking != nil {
 		if sharedBookingForm(r) {
 			s.updateBookingLedgerV2(w, r, &existing, yearID, neighborID)
@@ -1351,16 +1353,16 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 			msg = "Eine Gegenleistung kann nicht nachträglich in eine eigene Rechnungsleistung umgewandelt werden. Bitte stornieren und neu erfassen."
 		}
 		if msg != "" {
-			s.rejectUnifiedBooking(w, r, msg)
+			s.rejectUnifiedBooking(w, r, back, msg)
 			return
 		}
 		in, msg := ledgerBookingFromForm(r, kind, direction)
 		if msg != "" {
-			s.rejectUnifiedBooking(w, r, msg)
+			s.rejectUnifiedBooking(w, r, back, msg)
 			return
 		}
 		if err := s.store.UpdateLedgerBooking(r.Context(), id, in); err != nil {
-			s.unifiedBookingError(w, r, err)
+			s.bookingEditError(w, r, back, neighborID, yearID, err)
 			return
 		}
 		s.setFlash(w, r, "success", "Position aktualisiert.")
@@ -1370,13 +1372,14 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 	amount, description, date, msg := ledgerFormValues(r)
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)
-		redirect(w, r, neighborURL(neighborID, yearID))
+		redirect(w, r, back)
 		return
 	}
 	if err := s.store.UpdateNeighborLedger(r.Context(), id, amount, description, date); errors.Is(err, store.ErrLedgerTransfer) {
 		s.setFlash(w, r, "error", msgLedgerTransferEdit)
 	} else if err != nil {
-		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
+		s.bookingEditError(w, r, back, neighborID, yearID, err)
+		return
 	} else {
 		s.setFlash(w, r, "success", "Position aktualisiert.")
 	}

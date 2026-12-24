@@ -231,10 +231,11 @@ func optionalBookingPeople(kind string, people []models.BookingPerson) bool {
 
 // updateBookingEntryV2 edits all parts together; standalone helper links remain intact.
 func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, existing *models.Entry) {
+	back := entryEditURL(existing.ID)
 	r.Form.Set("year_id", strconv.FormatInt(existing.BillingYearID, 10))
 	r.Form.Set("neighbor_id", strconv.FormatInt(existing.NeighborID, 10))
 	if trimmed(r, "booking_kind") != entryBookingKind(existing) || trimmed(r, "booking_direction") != "out" {
-		s.rejectUnifiedBooking(w, r, "Art und Richtung bleiben beim Bearbeiten erhalten.")
+		s.rejectUnifiedBooking(w, r, back, "Art und Richtung bleiben beim Bearbeiten erhalten.")
 		return
 	}
 	previous, err := s.entryFormPeople(r, existing)
@@ -244,26 +245,26 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 	}
 	draft, msg, err := s.parseBookingV2(r, previous, false)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, back, err)
 		return
 	}
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	if draft.LedgerInput != nil || draft.Entry == nil {
-		s.rejectUnifiedBooking(w, r, "Diese Buchung ist keine eigene Leistung.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist keine eigene Leistung.")
 		return
 	}
 	if msg := orphanedRigMessage(existing, draft.Entry, draft.MachineIDs); msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	draft.Entry.ID = existing.ID
 	helpers := bookingHelpers(draft.Entry, draft.BookedPeople)
 	if existing.LinkedEntryID != nil {
 		if len(helpers) > 0 {
-			s.rejectUnifiedBooking(w, r, "Weitere Personen bitte über die zugehörige Hauptbuchung hinzufügen.")
+			s.rejectUnifiedBooking(w, r, back, "Weitere Personen bitte über die zugehörige Hauptbuchung hinzufügen.")
 			return
 		}
 		err = s.store.UpdateEntry(r.Context(), draft.Entry, draft.MachineIDs)
@@ -271,7 +272,7 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		err = s.store.UpdateEntryGroup(r.Context(), draft.Entry, draft.MachineIDs, helpers)
 	}
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.bookingEditError(w, r, back, existing.NeighborID, existing.BillingYearID, err)
 		return
 	}
 	if existing.LinkedEntryID != nil {
@@ -285,30 +286,31 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 
 // updateBookingLedgerV2 preserves direction and every independently priced component.
 func (s *Server) updateBookingLedgerV2(w http.ResponseWriter, r *http.Request, existing *models.LedgerEntry, yearID, neighborID int64) {
+	back := ledgerEditURL(existing.ID)
 	r.Form.Set("year_id", strconv.FormatInt(yearID, 10))
 	r.Form.Set("neighbor_id", strconv.FormatInt(neighborID, 10))
 	if trimmed(r, "booking_kind") != existing.Booking.Kind || (trimmed(r, "booking_direction") == "in") != existing.Amount.IsNegative() {
-		s.rejectUnifiedBooking(w, r, "Art und Richtung bleiben beim Bearbeiten erhalten.")
+		s.rejectUnifiedBooking(w, r, back, "Art und Richtung bleiben beim Bearbeiten erhalten.")
 		return
 	}
 	// The persisted source, not the submitted version, owns edit semantics.
 	r.Form.Set("booking_form_version", "2")
 	draft, msg, err := s.parseBookingV2(r, existing.Booking.BookingPeople(), false)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, back, err)
 		return
 	}
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	if draft.LedgerInput == nil {
-		s.rejectUnifiedBooking(w, r, "Diese Buchung ist eine Verrechnungsposition.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist eine Verrechnungsposition.")
 		return
 	}
 	preserveLegacyEquipmentSnapshot(&draft.LedgerInput.Booking, existing.Booking)
 	if err := s.store.UpdateLedgerBooking(r.Context(), existing.ID, *draft.LedgerInput); err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.bookingEditError(w, r, back, neighborID, yearID, err)
 		return
 	}
 	s.setFlash(w, r, "success", "Buchung und Personen aktualisiert.")

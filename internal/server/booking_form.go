@@ -411,7 +411,7 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 	var ledgerStored bool
 	requestID := formInt64(r, "portal_request")
 	if trimmed(r, "portal_request") != "" && requestID <= 0 {
-		s.rejectUnifiedBooking(w, r, "Ungültige Portal-Anfrage. Bitte die Buchung erneut aus der Anfrage öffnen.")
+		s.rejectUnifiedBooking(w, r, newBookingURL(r), "Ungültige Portal-Anfrage. Bitte die Buchung erneut aus der Anfrage öffnen.")
 		return
 	}
 	if key := trimmed(r, "idempotency_key"); key != "" {
@@ -423,30 +423,30 @@ func (s *Server) handleBookingCreateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	draft, msg, err := s.parseBookingV2(r, nil, true)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return
 	}
 	if msg != "" {
 		if ledgerStored {
 			// Its content can no longer be compared; it is stored all the same.
-			s.rejectStoredReplay(w, r, replayLedgerMsg, neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id")))
+			s.rejectStoredReplay(w, r, replayLedgerMsg, newBookingURL(r))
 			return
 		}
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, newBookingURL(r), msg)
 		return
 	}
 	if requestID != 0 && draft.Entry == nil {
-		s.rejectUnifiedBooking(w, r, "Zu dieser Anfrage kann nur eine eigene Leistung gebucht werden.")
+		s.rejectUnifiedBooking(w, r, newBookingURL(r), "Zu dieser Anfrage kann nur eine eigene Leistung gebucht werden.")
 		return
 	}
 	draft.PortalRequestID = requestID
 	result, err := s.createBookingDraft(r.Context(), draft)
 	if ledgerStored && errors.Is(err, store.ErrIdempotencyConflict) {
-		s.rejectStoredReplay(w, r, replayDiffersMsg, neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id")))
+		s.rejectStoredReplay(w, r, replayDiffersMsg, newBookingURL(r))
 		return
 	}
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return
 	}
 	if r.Header.Get("X-Offline-Replay") == "1" {
