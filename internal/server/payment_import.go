@@ -64,11 +64,12 @@ type paymentImportRow struct {
 	// Changed marks a credit whose assignment in the preview no longer holds. It
 	// is not booked, whatever the statement would match now.
 	Changed bool
-	// Recorded is a payment recorded by hand that may be this credit. The row
-	// keeps the assignment that was found, but is not Matched (see hold).
-	Recorded *store.RecordedPayment
-	// Links are the recorded payments that the operator can link the credit to
-	// instead of booking it. LinkTo is the chosen one.
+	// Recorded are the payments recorded by hand that this credit may be, the
+	// likeliest first. The row keeps the assignment that was found, but is not
+	// Matched (see hold).
+	Recorded []store.RecordedPayment
+	// Links are the recorded payments of its amount. The operator can link the
+	// credit to one of them instead of booking it. LinkTo is the chosen one.
 	Links  []store.RecordedPayment
 	LinkTo int64
 	// Additional marks a credit that the operator confirmed as new money. A
@@ -86,7 +87,24 @@ func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
 
 // hold takes back an automatic assignment because of a recorded payment.
 func (r *paymentImportRow) hold(p store.RecordedPayment) {
-	r.Matched, r.MatchedBy, r.Recorded = false, "", &p
+	r.Matched, r.MatchedBy, r.Recorded = false, "", addRecorded(r.Recorded, p)
+}
+
+// maxRecordedShown bounds what the preview lists of Recorded and Links. A choice
+// among all Links stays valid, because another choice may change their order.
+const maxRecordedShown = 5
+
+// RecordedShown returns the payments in Recorded that the preview names.
+func (r paymentImportRow) RecordedShown() []store.RecordedPayment {
+	return r.Recorded[:min(len(r.Recorded), maxRecordedShown)]
+}
+
+// RecordedMore is the number of those that it leaves out.
+func (r paymentImportRow) RecordedMore() int { return len(r.Recorded) - len(r.RecordedShown()) }
+
+// LinksShown returns the payments in Links that the preview offers.
+func (r paymentImportRow) LinksShown() []store.RecordedPayment {
+	return r.Links[:min(len(r.Links), maxRecordedShown)]
 }
 
 // link accounts for the credit with a recorded payment.

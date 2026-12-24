@@ -56,13 +56,15 @@ func TestHoldRecorded(t *testing.T) {
 	}
 	lastYear := payment(1, 1, "2026-01-05", "200")
 	lastYear.YearID = 6
+	june2025 := payment(3, 1, "2026-06-04", "200")
+	june2025.YearID = 6
 	type open map[int64]string // what each invoice still lacks; a missing one is paid
 	for _, tc := range []struct {
 		name     string
 		rows     []paymentImportRow
 		recorded []store.RecordedPayment
 		open     open
-		want     []string // per row: booked, held by a payment, or open; then the links
+		want     []string // per row: booked, held by payments, or open; then the links
 	}{
 		{"nothing recorded", []paymentImportRow{credit("2026-06-02", "100", 1), credit("2026-06-02", "100", 0)}, nil, nil,
 			[]string{"booked []", "open []"}},
@@ -80,10 +82,10 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-10", "100")}, open{71: "500"}, []string{"held by 1 [1]", "held by 1 [1]", "booked [1]"}},
 		{"one payment each", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-20", "100", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100"), payment(2, 1, "2026-06-22", "100")}, open{71: "500"},
-			[]string{"held by 2 [1 2]", "held by 1 [1 2]"}},
+			[]string{"held by 2 1 [2 1]", "held by 1 2 [1 2]"}},
 		{"two payments, one credit of their amount", []paymentImportRow{credit("2026-06-01", "103", 1), credit("2026-06-20", "100", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100"), payment(2, 1, "2026-06-22", "100")}, open{71: "500"},
-			[]string{"held by 2 []", "held by 1 [1 2]"}},
+			[]string{"held by 2 []", "held by 1 2 [1 2]"}},
 		{"another neighbor's payment", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-01", "100", 0)},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open [1]"}},
 		{"paid for another neighbor", []paymentImportRow{byIBAN("2026-06-02", "50"), byIBAN("2026-05-20", "50"), byIBAN("2026-06-02", "60")},
@@ -96,6 +98,12 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, open{72: "500"}, []string{"held by 1 [1]", "held by 1 []"}},
 		{"recorded for the payer, but names the invoice of another neighbor", []paymentImportRow{paidBy(credit("2026-06-02", "50", 1), 2), paidBy(credit("2026-06-02", "50", 1), 3)},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"held by 1 [1]", "booked []"}},
+		{"paid for another neighbor, no date", []paymentImportRow{byIBAN("", "50")},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"booked [1]"}},
+		{"a payment of its amount for another neighbor, another amount on its own account", []paymentImportRow{byIBAN("2026-06-02", "52")},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 2, "2026-06-03", "52")}, nil, []string{"held by 1 2 [2]"}},
+		{"its amount on every account", []paymentImportRow{byIBAN("2026-06-02", "200")},
+			[]store.RecordedPayment{payment(2, 2, "2026-06-03", "200"), june2025, payment(4, 1, "2026-06-05", "200")}, nil, []string{"held by 4 3 2 [4 3 2]"}},
 		{"already imported", []paymentImportRow{imported}, []store.RecordedPayment{payment(1, 1, "2026-06-02", "100")}, nil,
 			[]string{"booked []"}},
 		{"other amount", []paymentImportRow{credit("2026-01-31", "280", 1), credit("2026-07-16", "50", 1), credit("2026-07-17", "50", 1)},
@@ -106,7 +114,7 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-04", "100")}, open{71: "500"}, []string{"booked []", "held by 1 [1]"}},
 		{"other amount, paid long ago", []paymentImportRow{credit("2026-06-01", "280", 1), credit("2026-06-02", "20", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-01-05", "100"), payment(2, 1, "2026-02-01", "200")}, open{71: "20"},
-			[]string{"held by 2 []", "booked []"}},
+			[]string{"held by 2 1 []", "booked []"}},
 		{"other amount, another year's account", []paymentImportRow{credit("2026-06-01", "300", 1)},
 			[]store.RecordedPayment{lastYear}, nil, []string{"booked []"}},
 		{"paid in two parts", []paymentImportRow{credit("2026-06-01", "200", 1), credit("2026-06-10", "100", 1)},
@@ -131,6 +139,10 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-07", "100"), payment(2, 1, "2026-06-02", "100"), payment(3, 2, "2026-06-03", "100"),
 				payment(4, 1, "2026-06-04", "100"), payment(5, 1, "2026-06-05", "100"), payment(6, 1, "2026-06-06", "100")}, nil,
 			[]string{"open [2 3 4 5 6]"}},
+		{"the payment that holds a credit is among the links", []paymentImportRow{byIBAN("2026-06-02", "50")},
+			[]store.RecordedPayment{payment(1, 1, "2026-01-03", "50"), payment(2, 1, "2026-02-03", "50"), payment(3, 1, "2026-03-03", "50"),
+				payment(4, 1, "2026-04-03", "50"), payment(5, 1, "2026-05-03", "50"), payment(6, 2, "2026-06-03", "50")}, open{71: "500"},
+			[]string{"held by 6 [6 5 4 3 2]"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := slices.Clone(tc.rows)
@@ -152,10 +164,13 @@ func TestHoldRecorded(t *testing.T) {
 				case row.Matched:
 					got = "booked"
 				case row.Recorded != nil:
-					got = fmt.Sprint("held by ", row.Recorded.ID)
+					got = "held by"
+					for _, p := range row.Recorded {
+						got = fmt.Sprint(got, " ", p.ID)
+					}
 				}
 				links := []int64{}
-				for _, p := range row.Links {
+				for _, p := range row.LinksShown() {
 					links = append(links, p.ID)
 				}
 				if got = fmt.Sprint(got, " ", links); got != tc.want[i] {
@@ -334,6 +349,10 @@ func TestConfirmRecorded(t *testing.T) {
 	doubtful := paymentImportRow{Txn: base.Txn, Concerns: 1, MaybeImported: true, Links: base.Links}
 	warned := doubtful
 	warned.Txn.Hash = "warned"
+	many := held
+	for id := int64(11); id <= 20; id++ { // another choice may have moved the shown one down
+		many.Links = append(many.Links, store.RecordedPayment{ID: id, YearID: 8, NeighborID: 1})
+	}
 	for _, tc := range []struct {
 		name   string
 		row    paymentImportRow
@@ -343,6 +362,7 @@ func TestConfirmRecorded(t *testing.T) {
 		{"left open", held, "", "waiting"},
 		{"linked", held, "link-9", "linked to 9 on 1/8"},
 		{"linked to another payment", held, "link-8", "changed"},
+		{"linked, no longer shown", many, "link-20", "linked to 20 on 1/8"},
 		{"additional money", held, "extra-1-7-5", "booked on 1/7 for 5 manuell"},
 		{"additional money, no longer held", base, "extra-1-7-5", "booked on 1/7 for 5 manuell"},
 		{"additional money, other assignment", held, "extra-1-7-6", "changed"},

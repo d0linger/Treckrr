@@ -394,6 +394,39 @@ func TestPaymentImportPaidForOthersIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportNamesEveryCandidateIntegration: recorded payments of the same
+// amount for another neighbor hid the payer's own one. The operator knew that the
+// credit is none of them and booked it on top of the right one.
+func TestPaymentImportNamesEveryCandidateIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	payer, iban := e.payer()
+	record := func(neighborID int64, amount string, day int) {
+		t.Helper()
+		on := time.Date(2026, 6, day, 0, 0, 0, 0, time.UTC)
+		if err := e.st.AddPayment(e.ctx, e.yearID64, neighborID, decimal.RequireFromString(amount), on, "", "überweisung"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(payer, "51.98", 5) // the credit, as it was open
+	for range 6 {
+		record(e.neighborID, "52", 3)
+	}
+	camt, _ := e.camt("2026-06-02", "52.00", "Danke", iban)
+	page := e.preview(camt)
+	for _, want := range []string{
+		"Zahlung von Payer " + e.uname + " vom 05.06.2026 über 51,98",
+		"Zahlung von IT-Nachbar " + e.uname + " vom 03.06.2026 über 52,00",
+		">und 2 weitere<",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the preview lacks %q", want)
+		}
+	}
+	if got := strings.Count(page, `<option value="link-`); got != 5 {
+		t.Errorf("%d payments offered as links, want 5", got)
+	}
+}
+
 // TestPaymentImportKnowsOtherAccountIntegration: one format names the payer or the
 // invoice, the other does not. The same credit went to two neighbors.
 func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
