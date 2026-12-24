@@ -263,8 +263,10 @@ func (s *Store) SetNeighborArchived(ctx context.Context, id int64, archived bool
 // SimilarEntryExists reports whether a non-voided booking with the same named
 // task already exists for this neighbor+year on the given date — a strong
 // duplicate signal used to warn (not block) before a second identical entry. An
-// empty task never matches (too weak a signal to warn on).
-func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID int64, date time.Time, task string) (bool, error) {
+// empty task never matches (too weak a signal to warn on). changedID is the
+// booking that is being changed, 0 for a new one: neither it nor its helpers
+// count.
+func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID, changedID int64, date time.Time, task string) (bool, error) {
 	if strings.TrimSpace(task) == "" {
 		return false, nil
 	}
@@ -272,8 +274,9 @@ func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID int64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM entries
 		   WHERE neighbor_id=$1 AND billing_year_id=$2 AND NOT voided
-		     AND entry_date=$3 AND task_label=$4)`,
-		neighborID, yearID, date, task).Scan(&exists)
+		     AND entry_date=$3 AND task_label=$4
+		     AND id<>$5 AND linked_entry_id IS DISTINCT FROM $5)`,
+		neighborID, yearID, date, task, changedID).Scan(&exists)
 	return exists, err
 }
 

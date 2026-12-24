@@ -24,7 +24,7 @@ func (s *Server) handleEntryPrecheck(w http.ResponseWriter, r *http.Request) {
 		task := sanitizeQueryParam(q.Get("task_label"), maxNameLen)
 		date, derr := time.Parse("2006-01-02", strings.TrimSpace(q.Get("entry_date")))
 		if neighborID > 0 && yearID > 0 && derr == nil {
-			if dup, err := s.store.SimilarEntryExists(r.Context(), neighborID, yearID, date, task); err == nil && dup {
+			if dup, err := s.store.SimilarEntryExists(r.Context(), neighborID, yearID, formInt64FromQuery(r, "entry_id"), date, task); err == nil && dup {
 				warn = "Am " + date.Format("02.01.2006") + " ist bereits eine Buchung „" + task + "“ erfasst. Trotzdem speichern?"
 			}
 		}

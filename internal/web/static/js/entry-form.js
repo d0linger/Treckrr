@@ -472,7 +472,7 @@
 		if (form.dataset.checked === "1") return;              // re-submit after the precheck → let it through
 		if (form.dataset.checking === "1") { e.preventDefault(); return; } // a precheck is already in flight
 		var q = form.querySelector('[name="year_id"]'), n = form.querySelector('[name="neighbor_id"]');
-		if (!n || !q) return; // edit form (no ids) → no duplicate check
+		if (!n || !q) return; // no ids → no duplicate check
 		e.preventDefault();
 		form.dataset.checking = "1";
 		var params = new URLSearchParams({
@@ -483,6 +483,9 @@
 			// send "0" so the >24h plausibility check doesn't fire on a unit booking.
 			hours: (isHours() && hoursEl && hoursEl.value) || "0"
 		});
+		// A booking that is being changed is no second one of itself.
+		var stored = /^\/entries\/(\d+)\/update$/.exec(form.getAttribute("action") || "");
+		if (stored) params.set("entry_id", stored[1]);
 		function go() {
 			form.dataset.checked = "1";
 			// The first (prevented) submit already tripped app.js's double-submit

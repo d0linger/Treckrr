@@ -50,7 +50,7 @@ function fixture(formAttributes = "", edit = ""): string {
     <button class="btn btn--primary" type="submit">Buchung speichern</button><button type="button" data-defaults-reset>Gemerkte Vorgaben löschen</button>
     <template data-person-template>${personRow}</template>
   </form>`;
-  const stored = !edit ? form : form.replace("data-entry-create data-entry-defaults", "data-entry-edit")
+  const stored = !edit ? form : form.replace("data-entry-create data-entry-defaults", "data-entry-edit").replace('action="/entries"', 'action="/entries/7/update"')
     .replace(/<fieldset><legend>Wer verrechnet wem[^]*?<\/fieldset>/, `<input type="hidden" name="booking_direction" value="${edit}">`)
     .replace(personRow, personRow.replace("data-person-row", "data-person-row data-person-existing")
       .replace('name="person_row_id" value=""', 'name="person_row_id" value="5"').replace('value="1" data-person-rate', 'value="1" selected data-person-rate')
@@ -541,6 +541,11 @@ test("the preview of a stored booking applies the same rates as the server", asy
   await expect(form.locator("[data-booking-preview]")).toContainText("2 × 15,00 €");
   await person(form).locator("[data-person-use-rate]").click();
   await expect(form.locator("[data-booking-preview]")).toContainText("2 × 18,00 €");
+
+  // The check for a second booking of the same work leaves out the booking itself.
+  const precheck = page.waitForRequest(request => new URL(request.url()).pathname === "/api/entries/precheck");
+  await form.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  expect(new URL((await precheck).url()).searchParams.get("entry_id")).toBe("7");
 
   form = await mockPage(page, false, [], terms, "in");
   await ownEquipment(form);
