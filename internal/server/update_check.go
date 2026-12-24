@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +42,30 @@ type updateView struct {
 	Published time.Time
 	Checked   time.Time
 	Newer     bool
-	Error     string
+	// Comparable is false when a version is no release number, for example in a
+	// development build.
+	Comparable bool
+	Error      string
+}
+
+// check is the line about updates on the system page.
+func (v updateView) check() systemCheck {
+	line := systemCheck{Area: "Betrieb", Label: "Update-Hinweis", Tone: "ok"}
+	switch {
+	case !v.Enabled:
+		line.Value = "aus (UPDATE_CHECK=true schaltet ihn ein)"
+	case v.Error != "":
+		line.Value, line.Tone = "Abfrage fehlgeschlagen: "+v.Error, "warn"
+	case v.Latest == "":
+		line.Value = "noch nicht abgefragt"
+	case !v.Comparable:
+		line.Value, line.Href = "nicht vergleichbar, dieser Stand hat keine Versionsnummer (neueste Veröffentlichung "+v.Latest+")", v.URL
+	case v.Newer:
+		line.Value, line.Tone, line.Href = "Neue Version "+v.Latest+" verfügbar", "warn", v.URL
+	default:
+		line.Value, line.Href = "aktuell (neueste Veröffentlichung "+v.Latest+")", v.URL
+	}
+	return line
 }
 
 // semver parses "v1.2.3" or "1.2.3" (pre-release suffixes ignored) into its
@@ -66,20 +90,12 @@ func semver(v string) ([3]int, bool) {
 	return out, true
 }
 
-// newerRelease reports whether latest is a higher version than current. An
-// unparsable current version (a development build) never claims an update.
-func newerRelease(current, latest string) bool {
+// newerRelease reports whether latest is a higher version than current, and
+// whether both are release numbers at all: a development build has none.
+func newerRelease(current, latest string) (newer, known bool) {
 	c, okC := semver(current)
 	l, okL := semver(latest)
-	if !okC || !okL {
-		return false
-	}
-	for i := range 3 {
-		if l[i] != c[i] {
-			return l[i] > c[i]
-		}
-	}
-	return false
+	return okC && okL && slices.Compare(l[:], c[:]) > 0, okC && okL
 }
 
 // CheckForUpdate looks up the newest release at most once per interval when
@@ -156,6 +172,6 @@ func (s *Server) updateStatus() updateView {
 	defer s.updates.mu.Unlock()
 	v.Enabled = true
 	v.Latest, v.URL, v.Published, v.Checked, v.Error = s.updates.latest, s.updates.url, s.updates.published, s.updates.checked, s.updates.err
-	v.Newer = newerRelease(v.Current, v.Latest)
+	v.Newer, v.Comparable = newerRelease(v.Current, v.Latest)
 	return v
 }
