@@ -56,7 +56,7 @@
 	<form method="post" action="{{.ApplyURL}}">
 		{{if not .YearScope}}<input type="hidden" name="year_id" value="{{.YearID}}">{{end}}
 		<input type="hidden" name="preview" value="{{.Fingerprint}}">
-		<p class="muted small">Sind diese Preise richtig, genügt „Preise behalten“. Der Hinweis erscheint dann erst wieder, wenn sich die Grundlage ändert.</p>
+		<p class="muted small">Sind diese Preise richtig, genügt „Preise behalten“. Der Hinweis erscheint dann erst wieder, wenn sich die Grundlage ändert oder eine Serie erneut zum alten Preis bucht.</p>
 		<div class="btnrow btnrow--split">
 			<a class="btn btn--ghost btn--sm" href="{{.BackURL}}">Abbrechen</a>
 			<button class="btn btn--primary" type="submit">Preise behalten</button>

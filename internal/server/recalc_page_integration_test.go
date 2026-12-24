@@ -80,8 +80,16 @@ func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 	if !strings.Contains(page(), "Preise behalten</button>") {
 		t.Error("the page does not offer to keep the prices")
 	}
-	if done := apply(); !strings.Contains(done, "2 Buchung(en) behalten ihren Preis") {
-		t.Error("the message does not say that two bookings keep their price")
+	// A series brings the notice back without any change of the basis.
+	const until = "erst wieder, wenn sich die Grundlage ändert oder eine Serie erneut zum alten Preis bucht."
+	if !strings.Contains(page(), until) {
+		t.Error("the page does not say when the notice appears again")
+	}
+	if !strings.Contains(dashboard(), "Grundlage enthält ihre Geräte nicht") || !strings.Contains(account(), "Die Grundlage dieses Jahres enthält ihren Traktor oder ihre Maschinen nicht.") {
+		t.Error("dashboard and account do not give the reason")
+	}
+	if done := apply(); !strings.Contains(done, "2 Buchung(en) behalten ihren Preis") || !strings.Contains(done, until) {
+		t.Error("the message does not say that two bookings keep their price, or for how long")
 	}
 	noticed("after the operator has kept the prices", false)
 	tractorID := e.rowID(`SELECT id FROM tractors WHERE base_id=$1`, copied)

@@ -265,7 +265,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case staleCount == 0:
 			item.Title = strconv.Itoa(keptCount) + " Buchung(en) behalten ihren Preis"
-			item.Detail += ", enthält ihre Geräte aber nicht"
+			item.Detail = "Grundlage enthält ihre Geräte nicht"
 		case keptCount > 0:
 			item.Detail += " · " + strconv.Itoa(keptCount) + " weitere behalten ihren Preis"
 		}

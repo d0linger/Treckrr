@@ -156,7 +156,7 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 	switch {
 	case result.Updated == 0:
 		detail = fmt.Sprintf("%d Buchung(en) behalten ihren Preis", result.Kept)
-		msg = detail + ". Der Hinweis erscheint erst wieder, wenn sich die Grundlage ändert."
+		msg = detail + ". Der Hinweis erscheint erst wieder, wenn sich die Grundlage ändert oder eine Serie erneut zum alten Preis bucht."
 	case result.Kept == 0:
 		detail = fmt.Sprintf("%d Buchungen · Δ %s €", result.Updated, diff)
 		msg = fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", result.Updated, diff)
