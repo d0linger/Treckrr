@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -224,6 +225,40 @@ const (
 	reversed = "reversed"
 	unlinked = "unlinked"
 )
+
+// TestErasureDeletesViewsOfNeighborIntegration: a view of the bookings of one
+// neighbor usually has their name.
+func TestErasureDeletesViewsOfNeighborIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	ctx := t.Context()
+	for i, name := range []string{"operator", "colleague"} {
+		user, err := st.CreateUser(ctx, name, "operator-password-1", models.RoleEditor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for view, query := range map[string]string{
+			"Huber":          fmt.Sprintf("neighbor_id=%d&year=%d", neighbor, year),
+			"Huber, labor":   fmt.Sprintf("kind=labor&neighbor_id=%d", neighbor),
+			"another":        fmt.Sprintf("neighbor_id=%d0&year=%d", neighbor, year),
+			"all":            fmt.Sprintf("year=%d", neighbor),
+			"task by chance": fmt.Sprintf("task=neighbor_id%%3D%d", neighbor),
+		} {
+			if err := st.SaveView(ctx, user, "bookings", view, query); err != nil {
+				t.Fatalf("user %d: %v", i, err)
+			}
+		}
+	}
+	if err := st.AnonymizeNeighbor(ctx, neighbor); err != nil {
+		t.Fatal(err)
+	}
+	var left string
+	if err := pool.QueryRowContext(ctx, `SELECT string_agg(DISTINCT name, '|' ORDER BY name) || ' ' || count(*) FROM saved_views`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if want := "all|another|task by chance 6"; left != want {
+		t.Errorf("views after the erasure: %s, want %s", left, want)
+	}
+}
 
 // TestErasureFindsCreditsWithoutAccountIntegration: the import journal also holds
 // credits of the neighbor that are on no account or were booked on a wrong one.
