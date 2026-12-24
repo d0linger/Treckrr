@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/d0linger/treckrr/internal/calc"
@@ -112,15 +114,58 @@ func (s *Server) resolveEquipment(ctx context.Context, selection equipmentSelect
 	return resolved, equipmentResolutionOK, nil
 }
 
-// orphanedRigMessage refuses an edit that would silently drop the tractor's
-// share. Deleting a tractor and its load level clears the booking's references
-// but keeps the labels; the reopened form then has only machines selected.
-func orphanedRigMessage(existing, edited *models.Entry, machineIDs []int64) string {
-	lost := (existing.TractorID == nil && existing.TractorLabel != "") || (existing.LoadLevelID == nil && existing.LoadLabel != "")
-	if !lost || edited.TractorID != nil || len(machineIDs) == 0 {
-		return ""
+// lostEquipment is what a stored booking was made with and the catalog no longer
+// has. The reopened form has only the rest selected.
+type lostEquipment struct {
+	Rig, Machines bool
+	Label         string
+	Booked        []int64 // the machines the booking still refers to
+}
+
+// message refuses an edit that would silently drop the share of the deleted
+// equipment. An agreed rate has neither tractor nor machines and drops nothing.
+func (l lostEquipment) message(tractorID *int64, machineIDs []int64) string {
+	chosen := slices.ContainsFunc(machineIDs, func(id int64) bool { return !slices.Contains(l.Booked, id) })
+	switch {
+	case l.Rig && tractorID == nil && len(machineIDs) > 0:
+		return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl fiele der Traktoranteil weg — bitte Traktor und Belastungsstufe neu wählen."
+	case l.Machines && !chosen && (tractorID != nil || len(machineIDs) > 0):
+		return fmt.Sprintf("Eine Maschine dieser Buchung (%s) wurde gelöscht. Ohne neue Auswahl fiele ihr Anteil weg — bitte die Maschinen neu wählen oder den Satz unter „Anderes Gefährt / Freitext“ eintragen.", l.Label)
 	}
-	return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl fiele der Traktoranteil weg — bitte Traktor und Belastungsstufe neu wählen."
+	return ""
+}
+
+// lostEntryEquipment: deleting a tractor and its load level clears the booking's
+// references but keeps the labels. A machine with bookings cannot be deleted, but
+// a series books the labels of a deleted one without any reference. Without a
+// tractor, too, such a booking opens with its rate as an agreed one.
+func (s *Server) lostEntryEquipment(ctx context.Context, e *models.Entry) (lostEquipment, error) {
+	booked, err := s.store.EntryMachineIDs(ctx, e.ID)
+	return lostEquipment{
+		Rig:      (e.TractorID == nil && e.TractorLabel != "") || (e.LoadLevelID == nil && e.LoadLabel != ""),
+		Machines: e.TractorID != nil && e.MachineLabels != "" && len(booked) == 0,
+		Label:    e.MachineLabels,
+		Booked:   booked,
+	}, err
+}
+
+// lostPostingEquipment: an account posting keeps the IDs of deleted equipment.
+func (s *Server) lostPostingEquipment(ctx context.Context, b *models.LedgerBooking) (lostEquipment, error) {
+	lost := lostEquipment{Label: b.PartnerLabel, Booked: b.MachineIDs}
+	if b.TractorID != nil && b.LoadLevelID != nil {
+		_, tractorErr := s.store.GetTractor(ctx, *b.TractorID)
+		_, loadErr := s.store.GetLoadLevel(ctx, *b.LoadLevelID)
+		for _, err := range []error{tractorErr, loadErr} {
+			if errors.Is(err, store.ErrNotFound) {
+				lost.Rig = true
+			} else if err != nil {
+				return lost, err
+			}
+		}
+	}
+	machines, err := s.store.MachinesByIDs(ctx, b.MachineIDs)
+	lost.Machines = len(machines) < len(b.MachineIDs)
+	return lost, err
 }
 
 // entrySnapshot converts resolved catalog records into the immutable labels,

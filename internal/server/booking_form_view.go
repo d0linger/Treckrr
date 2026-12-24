@@ -262,7 +262,12 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist keine eigene Leistung.")
 		return
 	}
-	if msg := orphanedRigMessage(existing, draft.Entry, draft.MachineIDs); msg != "" {
+	lost, err := s.lostEntryEquipment(r.Context(), existing)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	if msg := lost.message(draft.Entry.TractorID, draft.MachineIDs); msg != "" {
 		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
@@ -312,6 +317,15 @@ func (s *Server) updateBookingLedgerV2(w http.ResponseWriter, r *http.Request, e
 	}
 	if draft.LedgerInput == nil {
 		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist eine Verrechnungsposition.")
+		return
+	}
+	lost, err := s.lostPostingEquipment(r.Context(), existing.Booking)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	if msg := lost.message(draft.LedgerInput.Booking.TractorID, draft.LedgerInput.Booking.MachineIDs); msg != "" {
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	preserveLegacyEquipmentSnapshot(&draft.LedgerInput.Booking, existing.Booking)

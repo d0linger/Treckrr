@@ -985,7 +985,12 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if msg == "" {
-			msg = orphanedRigMessage(existing, entry, machineIDs)
+			lost, err := s.lostEntryEquipment(r.Context(), existing)
+			if err != nil {
+				s.serverError(w, r.URL.Path, err)
+				return
+			}
+			msg = lost.message(entry.TractorID, machineIDs)
 		}
 	}
 	if msg != "" {
