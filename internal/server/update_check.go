@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +43,7 @@ type updateView struct {
 	Published time.Time
 	Checked   time.Time
 	Newer     bool
-	// Comparable is false when a version is no release number, for example in a
+	// Comparable is false when one of the two is no release, for example in a
 	// development build.
 	Comparable bool
 	Error      string
@@ -59,7 +60,7 @@ func (v updateView) check() systemCheck {
 	case v.Latest == "":
 		line.Value = "noch nicht abgefragt"
 	case !v.Comparable:
-		line.Value, line.Href = "nicht vergleichbar, dieser Stand hat keine Versionsnummer (neueste Veröffentlichung "+v.Latest+")", v.URL
+		line.Value, line.Href = "nicht vergleichbar mit der neuesten Veröffentlichung "+v.Latest, v.URL
 	case v.Newer:
 		line.Value, line.Tone, line.Href = "Neue Version "+v.Latest+" verfügbar", "warn", v.URL
 	default:
@@ -68,34 +69,41 @@ func (v updateView) check() systemCheck {
 	return line
 }
 
-// semver parses "v1.2.3" or "1.2.3" (pre-release suffixes ignored) into its
-// three numbers.
-func semver(v string) ([3]int, bool) {
-	var out [3]int
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
+var (
+	// releaseTag matches "v1.2.3" and a pre-release of it, "v1.2.3-rc1".
+	releaseTag = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$`)
+	// untagged matches the end of the version that Go gives a build of a commit
+	// without a tag: "v0.0.0-20261224150405-0a1b2c3d4e5f".
+	untagged = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
+)
+
+// parseRelease reads the three numbers of a release, and whether it is a
+// pre-release. A build of anything else has no place in the order of releases.
+func parseRelease(version string) (number [3]int, pre, ok bool) {
+	m := releaseTag.FindStringSubmatch(strings.TrimSpace(version))
+	if m == nil || untagged.MatchString(m[4]) {
+		return number, false, false
 	}
-	parts := strings.Split(v, ".")
-	if len(parts) != 3 {
-		return out, false
-	}
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return out, false
+	for i := range number {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return number, false, false
 		}
-		out[i] = n
+		number[i] = n
 	}
-	return out, true
+	return number, m[4] != "", true
 }
 
-// newerRelease reports whether latest is a higher version than current, and
-// whether both are release numbers at all: a development build has none.
+// newerRelease reports whether latest comes after current, and whether the two
+// can be compared at all.
 func newerRelease(current, latest string) (newer, known bool) {
-	c, okC := semver(current)
-	l, okL := semver(latest)
-	return okC && okL && slices.Compare(l[:], c[:]) > 0, okC && okL
+	c, preC, okC := parseRelease(current)
+	l, preL, okL := parseRelease(latest)
+	if !okC || !okL || preL {
+		return false, false
+	}
+	order := slices.Compare(l[:], c[:])
+	return order > 0 || order == 0 && preC, true
 }
 
 // CheckForUpdate looks up the newest release at most once per interval when
