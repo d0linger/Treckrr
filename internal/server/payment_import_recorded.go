@@ -97,8 +97,9 @@ type invoicesOpen func(yearID, neighborID int64) (map[int64]decimal.Decimal, err
 //
 //  1. the credits of its amount, unless it was recorded long before them, on its
 //     own account or else on another year's;
-//  2. if there is none, those of its amount dated around that day on another
-//     neighbor's account, because one may have paid for the other;
+//  2. if there is none, or if they may all be other payments, those of its amount
+//     dated around that day on another neighbor's account, because one may have
+//     paid for the other;
 //  3. in the same case all credits of its account up to that day and those of
 //     another year's around it: "als bezahlt" records what was open, not what was
 //     transferred, and one entry may sum up several transfers;
@@ -118,14 +119,24 @@ func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ope
 			}
 		}
 		// A credit is one payment at most, so each payment needs one for itself.
+		holder := make(map[*paymentImportRow]int)
 		for _, p := range candidates {
 			if p.row.Matched && !found[p.payment] {
 				p.row.hold(recorded[p.payment])
-				found[p.payment] = true
+				holder[p.row], found[p.payment] = p.payment, true
 			}
 		}
 		for _, p := range candidates {
 			p.row.hold(recorded[p.payment])
+		}
+		// Of two payments that may be one credit, either can be the one left over.
+		for again := true; again; {
+			again = false
+			for _, p := range candidates {
+				if other, ok := holder[p.row]; ok && found[other] && !found[p.payment] {
+					found[other], again = false, true
+				}
+			}
 		}
 	}
 	hold(func(p recordedPair) bool {
