@@ -119,16 +119,20 @@ func (s *Server) resolveEquipment(ctx context.Context, selection equipmentSelect
 type lostEquipment struct {
 	Rig, Machines bool
 	Label         string
+	GespannID     *int64  // the rig of the booking, if it still names one
 	Booked        []int64 // the machines the booking still refers to
 }
 
 // message refuses an edit that would silently drop the share of the deleted
 // equipment. An agreed rate has neither tractor nor machines and drops nothing.
-func (l lostEquipment) message(tractorID *int64, machineIDs []int64) string {
-	chosen := slices.ContainsFunc(machineIDs, func(id int64) bool { return !slices.Contains(l.Booked, id) })
+// The rig of the booking may consist of something else today, at another price:
+// nobody has chosen that for this booking.
+func (l lostEquipment) message(gespannID, tractorID *int64, machineIDs []int64) string {
+	sameRig := gespannID != nil && l.GespannID != nil && *gespannID == *l.GespannID
+	chosen := !sameRig && slices.ContainsFunc(machineIDs, func(id int64) bool { return !slices.Contains(l.Booked, id) })
 	switch {
-	case l.Rig && tractorID == nil && len(machineIDs) > 0:
-		return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl fiele der Traktoranteil weg — bitte Traktor und Belastungsstufe neu wählen."
+	case l.Rig && (sameRig || tractorID == nil && len(machineIDs) > 0):
+		return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl stimmt der Preis nicht mehr — bitte Traktor und Belastungsstufe neu wählen oder den Satz unter „Anderes Gefährt / Freitext“ eintragen."
 	case l.Machines && !chosen && (tractorID != nil || len(machineIDs) > 0):
 		return fmt.Sprintf("Eine Maschine dieser Buchung (%s) wurde gelöscht. Ohne neue Auswahl fiele ihr Anteil weg — bitte die Maschinen neu wählen oder den Satz unter „Anderes Gefährt / Freitext“ eintragen.", l.Label)
 	}
@@ -144,14 +148,13 @@ func (s *Server) lostEntryEquipment(ctx context.Context, e *models.Entry) (lostE
 	return lostEquipment{
 		Rig:      (e.TractorID == nil && e.TractorLabel != "") || (e.LoadLevelID == nil && e.LoadLabel != ""),
 		Machines: e.TractorID != nil && e.MachineLabels != "" && len(booked) == 0,
-		Label:    e.MachineLabels,
-		Booked:   booked,
+		Label:    e.MachineLabels, GespannID: e.GespannID, Booked: booked,
 	}, err
 }
 
 // lostPostingEquipment: an account posting keeps the IDs of deleted equipment.
 func (s *Server) lostPostingEquipment(ctx context.Context, b *models.LedgerBooking) (lostEquipment, error) {
-	lost := lostEquipment{Label: b.PartnerLabel, Booked: b.MachineIDs}
+	lost := lostEquipment{Label: b.PartnerLabel, GespannID: b.GespannID, Booked: b.MachineIDs}
 	if b.TractorID != nil && b.LoadLevelID != nil {
 		_, tractorErr := s.store.GetTractor(ctx, *b.TractorID)
 		_, loadErr := s.store.GetLoadLevel(ctx, *b.LoadLevelID)

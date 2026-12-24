@@ -267,7 +267,7 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	if msg := lost.message(draft.Entry.TractorID, draft.MachineIDs); msg != "" {
+	if msg := lost.message(draft.Entry.GespannID, draft.Entry.TractorID, draft.MachineIDs); msg != "" {
 		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
@@ -324,7 +324,8 @@ func (s *Server) updateBookingLedgerV2(w http.ResponseWriter, r *http.Request, e
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	if msg := lost.message(draft.LedgerInput.Booking.TractorID, draft.LedgerInput.Booking.MachineIDs); msg != "" {
+	booking := draft.LedgerInput.Booking
+	if msg := lost.message(booking.GespannID, booking.TractorID, booking.MachineIDs); msg != "" {
 		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}

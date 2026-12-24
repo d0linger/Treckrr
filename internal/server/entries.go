@@ -990,7 +990,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 				s.serverError(w, r.URL.Path, err)
 				return
 			}
-			msg = lost.message(entry.TractorID, machineIDs)
+			msg = lost.message(entry.GespannID, entry.TractorID, machineIDs)
 		}
 	}
 	if msg != "" {

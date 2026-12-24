@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -313,24 +314,52 @@ func TestEditKeepsOrphanedRigPriceIntegration(t *testing.T) {
 	}
 	form := e.sharedBooking("2026-06-01", 0)
 	form.Del("idempotency_key")
-	for _, version := range []string{"3", ""} {
-		form.Set("booking_form_version", version)
-		if body := e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form); !strings.Contains(body, "fiele der Traktoranteil weg") {
-			t.Errorf("form version %q: no message about the deleted tractor", version)
+	refused := func(rig string) {
+		t.Helper()
+		for _, version := range []string{"3", ""} {
+			form.Set("booking_form_version", version)
+			if body := html.UnescapeString(e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form)); !strings.Contains(body, "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht.") {
+				t.Errorf("%s, form version %q: no message about the deleted tractor", rig, version)
+			}
+			if got := e.bookings()[0]; !got.Cost.Equal(booked.Cost) || got.TractorLabel != booked.TractorLabel {
+				t.Fatalf("%s, form version %q: cost %s, tractor %q, want %s, %q", rig, version, got.Cost, got.TractorLabel, booked.Cost, booked.TractorLabel)
+			}
 		}
-		if got := e.bookings()[0]; !got.Cost.Equal(booked.Cost) || got.TractorLabel != booked.TractorLabel {
-			t.Fatalf("form version %q: cost %s, tractor %q, want %s, %q", version, got.Cost, got.TractorLabel, booked.Cost, booked.TractorLabel)
-		}
+	}
+	refused("rig without a tractor")
+	// Who sells a tractor replaces it in the rig before deleting it.
+	tractor, err := e.st.CreateTractor(e.ctx, e.baseID64, "IT-Neu", "Großtraktor", decimal.NewFromInt(200), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load, err := e.st.CreateLoadLevel(e.ctx, e.baseID64, "it-schwer", decimal.RequireFromString("0.5"), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.UpdateGespann(e.ctx, e.baseID64, e.gespannID, "IT-Gespann", &tractor, &load, []int64{e.machineID}, 1); err != nil {
+		t.Fatal(err)
+	}
+	refused("rig with another tractor")
+	form.Set("booking_form_version", "3")
+	form.Set("mode", "manual")
+	form.Del("gespann_id")
+	form.Set("tractor_id", itoa64(tractor))
+	form.Set("load_level_id", itoa64(load))
+	form.Set("machine_ids", itoa64(e.machineID))
+	e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form)
+	if got := e.bookings()[0]; !strings.Contains(got.TractorLabel, "IT-Neu") {
+		t.Errorf("the new tractor cannot be chosen for the booking: tractor %q", got.TractorLabel)
 	}
 }
 
 // TestEditKeepsLostMachinePriceIntegration: a series whose machine was deleted
 // books the price of its template without machine references. The form of such a
-// booking has none selected, and saving it dropped their share without a word.
+// booking has none selected, or its rig without the deleted one, and saving it
+// dropped the share without a word.
 func TestEditKeepsLostMachinePriceIntegration(t *testing.T) {
 	e := newItEnv(t)
 	two, rate := decimal.NewFromInt(2), decimal.NewFromInt(56)
-	id, err := e.st.CreateEntry(e.ctx, &models.Entry{NeighborID: e.neighborID, BillingYearID: e.yearID64,
+	id, err := e.st.CreateEntry(e.ctx, &models.Entry{NeighborID: e.neighborID, BillingYearID: e.yearID64, GespannID: &e.gespannID,
 		Date: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), TaskLabel: "Serie", Unit: "h", Hours: two, Quantity: two, HourlyRate: rate, UnitPrice: rate,
 		Cost: two.Mul(rate), TractorID: &e.tractorID, LoadLevelID: &e.loadID, TractorLabel: "IT-T1", LoadLabel: "it-mittel", MachineLabels: "Schwader, Wender"}, nil)
 	if err != nil {
@@ -338,18 +367,21 @@ func TestEditKeepsLostMachinePriceIntegration(t *testing.T) {
 	}
 	form := e.sharedBooking("2026-06-01", 0)
 	form.Del("idempotency_key")
+	rig := maps.Clone(form)
 	form.Del("gespann_id")
 	form.Set("mode", "manual")
 	form.Set("tractor_id", itoa64(e.tractorID))
 	form.Set("load_level_id", itoa64(e.loadID))
 	update := fmt.Sprintf("/entries/%d/update", id)
 	for _, version := range []string{"3", ""} {
-		form.Set("booking_form_version", version)
-		if body := html.UnescapeString(e.post(update, form)); !strings.Contains(body, "Schwader, Wender") || !strings.Contains(body, "fiele ihr Anteil weg") {
-			t.Errorf("form version %q: no message about the deleted machine", version)
-		}
-		if got := e.bookings()[0]; got.Cost.StringFixed(2) != "112.00" {
-			t.Fatalf("form version %q: the booking costs %s now", version, got.Cost)
+		for name, form := range map[string]url.Values{"same rig": rig, "no machine": form} {
+			form.Set("booking_form_version", version)
+			if body := html.UnescapeString(e.post(update, form)); !strings.Contains(body, "Schwader, Wender") || !strings.Contains(body, "fiele ihr Anteil weg") {
+				t.Errorf("%s, form version %q: no message about the deleted machine", name, version)
+			}
+			if got := e.bookings()[0]; got.Cost.StringFixed(2) != "112.00" {
+				t.Fatalf("%s, form version %q: the booking costs %s now", name, version, got.Cost)
+			}
 		}
 	}
 	form.Set("booking_form_version", "3")
@@ -430,7 +462,7 @@ func TestPostingKeepsLostEquipmentPriceIntegration(t *testing.T) {
 	}
 	form.Set("tractor_id", "")
 	form.Set("load_level_id", "")
-	refused("tractor and load level deleted, too", "fiele der Traktoranteil weg")
+	refused("tractor and load level deleted, too", "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht.")
 	// The agreed rate keeps the price, and equipment chosen again has its own.
 	form.Set("mode", "free")
 	form.Set("partner_label", "Leihtraktor mit Wender und Presse")
@@ -439,6 +471,43 @@ func TestPostingKeepsLostEquipmentPriceIntegration(t *testing.T) {
 	e.post(update, form)
 	if got := cents(); got != -14000 {
 		t.Errorf("with an agreed rate the posting has %d cents, want -14000", got)
+	}
+}
+
+// TestPostingKeepsRigOfLostMachineIntegration: the rig of a neighbor's service got
+// another machine for the deleted one. Nobody has chosen that one for the service.
+func TestPostingKeepsRigOfLostMachineIntegration(t *testing.T) {
+	e := newItEnv(t)
+	machine := func(name string, cost int64) int64 {
+		t.Helper()
+		id, err := e.st.CreateMachine(e.ctx, e.baseID64, name, decimal.NewFromInt(2), decimal.NewFromInt(cost), "IT", 9, decimal.Zero)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old, dear := machine("IT-Presse", 5), machine("IT-Großpresse", 50)
+	form := e.sharedBooking("2026-06-01", 0)
+	form.Set("booking_direction", "in")
+	if err := e.st.UpdateGespann(e.ctx, e.baseID64, e.gespannID, "IT-Gespann", &e.tractorID, &e.loadID, []int64{e.machineID, old}, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.post("/entries", form)
+	id := e.rowID(`SELECT id FROM neighbor_ledger WHERE billing_year_id=$1 AND booking IS NOT NULL`, e.yearID64)
+	cents := func() int64 { return e.rowID(`SELECT (amount*100)::bigint FROM neighbor_ledger WHERE id=$1`, id) }
+	full := cents()
+	if err := e.st.UpdateGespann(e.ctx, e.baseID64, e.gespannID, "IT-Gespann", &e.tractorID, &e.loadID, []int64{e.machineID, dear}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteMachine(e.ctx, e.baseID64, old); err != nil {
+		t.Fatal(err)
+	}
+	form.Set("note", "nur eine Notiz")
+	if body := html.UnescapeString(e.post(fmt.Sprintf("/ledger/%d/update", id), form)); !strings.Contains(body, "fiele ihr Anteil weg") {
+		t.Error("no message about the deleted machine")
+	}
+	if got := cents(); got != full {
+		t.Errorf("a note changed the amount from %d to %d cents", full, got)
 	}
 }
 
