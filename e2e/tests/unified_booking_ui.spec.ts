@@ -511,6 +511,16 @@ test("the preview bills catalog hours by the basis increment and minimum", async
   await expect(form.locator("[data-booking-preview]")).toContainText("0,5 × 30,00 €");
 });
 
+/** A booking keeps its billed hours: opened again, one at the minimum is not rounded up to the next step. */
+test("the preview keeps a minimum between two steps", async ({ page }) => {
+  const form = await mockPage(page, false, [], 'data-billing-increment="0.5" data-billing-minimum="0.75"');
+  await ownEquipment(form);
+  for (const [hours, billed] of [["0.2", "0,75"], ["0.75", "0,75"], ["0.8", "1"]]) {
+    await form.locator('[name="hours"]').fill(hours);
+    await expect(form.locator("[data-booking-preview]")).toContainText(`${billed} × 46,00 €`);
+  }
+});
+
 /** Mirrors the neighbor's standing price term: own catalog hours in range are discounted, incoming work is not. */
 test("the preview applies the neighbor price term to own catalog hours only", async ({ page }) => {
   const form = await mockPage(page, false, [], `data-price-terms='[{"from":"2026-09-01","to":"2026-09-30","pct":10,"label":"Familienrabatt"}]'`);

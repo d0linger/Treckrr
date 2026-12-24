@@ -212,9 +212,11 @@ func (b PriceBase) HasBillingRule() bool {
 }
 
 // BilledHours applies the basis' increment (rounding up) and minimum to
-// measured machine hours. Without a rule the hours stay unchanged.
+// machine hours. Without a rule the hours stay unchanged. A booking keeps only
+// its billed hours, and every change bills them again. So the minimum itself is
+// never rounded up, even if it lies between two steps.
 func (b PriceBase) BilledHours(hours decimal.Decimal) decimal.Decimal {
-	if b.BillingIncrementH.IsPositive() {
+	if b.BillingIncrementH.IsPositive() && !hours.Equal(b.MinimumH) {
 		hours = hours.Div(b.BillingIncrementH).Ceil().Mul(b.BillingIncrementH)
 	}
 	if b.MinimumH.IsPositive() && hours.LessThan(b.MinimumH) {
