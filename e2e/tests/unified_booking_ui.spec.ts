@@ -518,15 +518,20 @@ test("the preview bills catalog hours by the basis increment and minimum", async
   await expect(form.locator("[data-booking-preview]")).toContainText("0,5 × 30,00 €");
 });
 
-/** A booking keeps its billed hours: opened again, one at the minimum is not rounded up to the next step. */
-test("the preview keeps a minimum between two steps", async ({ page }) => {
-  const form = await mockPage(page, false, [], 'data-billing-increment="0.5" data-billing-minimum="0.75"');
-  await ownEquipment(form);
-  for (const [hours, billed] of [["0.2", "0,75"], ["0.75", "0,75"], ["0.8", "1"]]) {
-    await form.locator('[name="hours"]').fill(hours);
-    await expect(form.locator("[data-booking-preview]")).toContainText(`${billed} × 46,00 €`);
-  }
-});
+/** A booking keeps its billed hours: opened again, one at the minimum is not rounded up to the next step. A longer job never costs less. */
+for (const [increment, minimum, jobs] of [
+  ["0.5", "0.75", [["0.2", "0,75"], ["0.6", "0,75"], ["0.75", "0,75"], ["0.8", "1"]]],
+  ["1", "0.5", [["0.4", "1"], ["0.5", "1"], ["1.1", "2"]]],
+] as [string, string, [string, string][]][]) {
+  test(`the preview bills a minimum of ${minimum} h with steps of ${increment} h`, async ({ page }) => {
+    const form = await mockPage(page, false, [], `data-billing-increment="${increment}" data-billing-minimum="${minimum}"`);
+    await ownEquipment(form);
+    for (const [hours, billed] of jobs) {
+      await form.locator('[name="hours"]').fill(hours);
+      await expect(form.locator("[data-booking-preview]")).toContainText(` ${billed} × 46,00 €`);
+    }
+  });
+}
 
 /** The edit form has its direction in a hidden field, and the server keeps the rate agreed with a booked person. */
 test("the preview of a stored booking applies the same rates as the server", async ({ page }) => {

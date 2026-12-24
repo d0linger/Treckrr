@@ -35,8 +35,8 @@
 	var unitCustomInput = form.querySelector("[data-unit-custom-input]");
 	var noTractorNote = form.querySelector("[data-no-tractor-note]");
 
-	// Mirrors models.PriceBase.BilledHours: the basis' increment rounds catalog
-	// machine hours up, its minimum sets a floor and is never rounded up itself.
+	// Mirrors models.PriceBase.BilledHours: catalog machine hours up to the basis'
+	// minimum are billed at the minimum, longer ones round up to its increment.
 	// Whole thousandths of an hour keep 1,1 / 0,1 from drifting past 11 steps in
 	// floating point.
 	var billingIncrement = Math.round((parseFloat(form.dataset.billingIncrement) || 0) * 1000);
@@ -44,8 +44,8 @@
 	function billedHours(hours) {
 		if (!(hours > 0) || (billingIncrement <= 0 && billingMinimum <= 0)) return hours;
 		var milli = Math.round(hours * 1000);
-		if (billingIncrement > 0 && milli !== billingMinimum) milli = Math.ceil(milli / billingIncrement) * billingIncrement;
-		if (billingMinimum > 0 && milli < billingMinimum) milli = billingMinimum;
+		if (billingMinimum >= billingIncrement && milli <= billingMinimum) return billingMinimum / 1000;
+		if (billingIncrement > 0) milli = Math.ceil(milli / billingIncrement) * billingIncrement;
 		return milli / 1000;
 	}
 
