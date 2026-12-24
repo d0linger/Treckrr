@@ -224,9 +224,11 @@ func (s *Server) parseBookingV2(r *http.Request, previous []models.BookingPerson
 		if mode != "gespann" && mode != "manual" && mode != "free" {
 			return bookingDraft{}, "Bitte eine gültige Zusammenstellung wählen.", nil
 		}
+		// An own booking stores three decimals of an hour; with more, its amount
+		// would not match them. A posting keeps an agreed rate's hours as typed.
 		hours, valid := positiveBookingDecimal(r, "hours")
-		if !valid || (mode != "free" && !store.MachineHoursRepresentable(hours)) {
-			return bookingDraft{}, "Bitte gültige Stunden angeben. Maschinenstunden aus dem gepflegten Pool erlauben höchstens drei Nachkommastellen.", nil
+		if !valid || ((mode != "free" || direction == "out") && !store.MachineHoursRepresentable(hours)) {
+			return bookingDraft{}, "Bitte gültige Stunden angeben. Maschinenstunden erlauben höchstens drei Nachkommastellen.", nil
 		}
 		if mode != "free" {
 			resolved, ids, message, err := s.resolveEntryFromForm(r)

@@ -47,7 +47,7 @@ func (s *Server) entryFormPeople(r *http.Request, entry *models.Entry) ([]models
 func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *models.Entry, copyMode bool) error {
 	v := newBookingValues()
 	v["booking_kind"], v["unit"] = entryBookingKind(entry), entry.Unit
-	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), entry.TaskLabel, entry.Note
+	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), formText(entry.TaskLabel, maxNameLen), entry.Note
 	v["hours"], v["quantity"], v["unit_price"] = entry.Hours.String(), entry.Quantity.String(), entry.UnitPrice.String()
 	if entry.Unit == models.UnitMannstunde {
 		v["hours"] = entry.Quantity.String()
@@ -70,7 +70,7 @@ func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *mode
 		return err
 	}
 	if v["booking_kind"] == "equipment" && entry.TractorID == nil && len(ids) == 0 {
-		v["mode"], v["partner_label"], v["partner_rate"] = "free", entry.MachineLabels, entry.HourlyRate.String()
+		v["mode"], v["partner_label"], v["partner_rate"] = "free", formText(entry.MachineLabels, maxNameLen), entry.HourlyRate.String()
 	}
 	people, err := s.entryFormPeople(r, entry)
 	if err != nil {
@@ -180,9 +180,9 @@ func (s *Server) setLedgerBookingForm(r *http.Request, data pageData, entry *mod
 		v["booking_direction"] = "in"
 	}
 	v["mode"] = orDefault(b.Mode, "free")
-	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), b.TaskLabel, b.Note
+	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), formText(b.TaskLabel, maxNameLen), b.Note
 	v["unit"], v["quantity"], v["unit_price"], v["amount"] = b.Unit, b.Quantity.String(), b.UnitPrice.String(), b.UnitPrice.String()
-	v["hours"], v["partner_rate"], v["partner_label"] = b.Quantity.String(), b.UnitPrice.String(), b.PartnerLabel
+	v["hours"], v["partner_rate"], v["partner_label"] = b.Quantity.String(), b.UnitPrice.String(), formText(b.PartnerLabel, maxNameLen)
 	if unitIsCustom(b.Unit) {
 		v["unit_custom"] = b.Unit
 	}

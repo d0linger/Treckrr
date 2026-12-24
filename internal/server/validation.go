@@ -46,6 +46,15 @@ func (s *Server) tooLong(w http.ResponseWriter, r *http.Request, field, value st
 	return false
 }
 
+// formText fits a stored text into a form field that takes limit characters. A
+// label derived from the equipment can be longer than one that is typed.
+func formText(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return string([]rune(value)[:limit-1]) + "…"
+}
+
 // sanitizeQueryParam trims leading/trailing whitespace and caps length at maxRunes
 // code points to prevent CPU/memory exhaustion DoS attacks on search queries.
 func sanitizeQueryParam(v string, maxRunes int) string {

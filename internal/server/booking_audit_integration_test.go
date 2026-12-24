@@ -7,11 +7,13 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/shopspring/decimal"
 
@@ -437,5 +439,76 @@ func TestPostingKeepsLostEquipmentPriceIntegration(t *testing.T) {
 	e.post(update, form)
 	if got := cents(); got != -14000 {
 		t.Errorf("with an agreed rate the posting has %d cents, want -14000", got)
+	}
+}
+
+// TestLongDerivedLabelIntegration: without a typed one, the task is named after
+// the equipment. A booking whose name got longer than the form takes could be
+// neither changed nor copied.
+func TestLongDerivedLabelIntegration(t *testing.T) {
+	e := newItEnv(t)
+	long := func(prefix string) string { return prefix + strings.Repeat("ü", 48-len(prefix)) }
+	form := e.sharedBooking("2026-06-01", 0)
+	form.Del("gespann_id")
+	form.Del("task_label")
+	form.Set("mode", "manual")
+	form.Set("tractor_id", itoa64(e.tractorID))
+	form.Set("load_level_id", itoa64(e.loadID))
+	for _, name := range []string{long("Schwader "), long("Ladewagen ")} {
+		id, err := e.st.CreateMachine(e.ctx, e.baseID64, name, decimal.NewFromInt(2), decimal.NewFromInt(5), "IT", 9, decimal.Zero)
+		if err != nil {
+			t.Fatal(err)
+		}
+		form.Add("machine_ids", itoa64(id))
+	}
+	e.post("/entries", form)
+	id := e.rowID(`SELECT id FROM entries WHERE billing_year_id=$1 AND char_length(task_label) > 100`, e.yearID64)
+	for _, action := range []string{"edit", "copy"} {
+		page := e.get(fmt.Sprintf("/entries/%d/%s", id, action))
+		m := regexp.MustCompile(`name="task_label"[^>]* value="([^"]*)"`).FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("%s: no task field", action)
+		}
+		if task := html.UnescapeString(m[1]); utf8.RuneCountInString(task) != 100 || !strings.HasSuffix(task, "…") {
+			t.Errorf("%s: the task is %d characters long: %q", action, utf8.RuneCountInString(task), task)
+		} else {
+			form.Set("task_label", task)
+		}
+	}
+	form.Set("note", "geändert")
+	e.post(fmt.Sprintf("/entries/%d/update", id), form)
+	if n := e.rowID(`SELECT count(*) FROM entries WHERE id=$1 AND note='geändert'`, id); n != 1 {
+		t.Error("the booking cannot be changed")
+	}
+}
+
+// TestFreeEquipmentHoursIntegration: an own booking stores three decimals of an
+// hour. With four, the amount did not match the stored hours any more.
+func TestFreeEquipmentHoursIntegration(t *testing.T) {
+	e := newItEnv(t)
+	form := e.sharedBooking("2026-06-01", 0)
+	form.Del("gespann_id")
+	form.Set("mode", "free")
+	form.Set("partner_label", "Leihgerät")
+	form.Set("partner_rate", "55")
+	form.Set("hours", "1.2345")
+	if body := e.post("/entries", form); !strings.Contains(body, "höchstens drei Nachkommastellen") {
+		t.Error("no message about the decimals")
+	}
+	if n := len(e.bookings()); n != 0 {
+		t.Fatalf("%d own bookings", n)
+	}
+	form.Set("hours", "1.235")
+	e.post("/entries", form)
+	if got := e.bookings(); len(got) != 1 || got[0].Cost.StringFixed(2) != "67.93" {
+		t.Errorf("own booking: %+v", got)
+	}
+	// Work of the neighbor keeps all four.
+	form.Set("booking_direction", "in")
+	form.Set("hours", "1.2345")
+	form.Set("idempotency_key", "in-"+e.uname)
+	e.post("/entries", form)
+	if n := e.rowID(`SELECT count(*) FROM neighbor_ledger WHERE billing_year_id=$1 AND booking->>'quantity'='1.2345' AND amount=-67.90`, e.yearID64); n != 1 {
+		t.Errorf("%d postings of the neighbor", n)
 	}
 }
