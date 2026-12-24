@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -39,7 +40,10 @@ func bankImportNote(reference string) string {
 // paymentImportRow is one parsed bank credit with its match result, for the
 // dry-run preview.
 type paymentImportRow struct {
-	Txn             bankimport.Txn
+	Txn bankimport.Txn
+	// Concerns is the neighbor whom text or bank account of the credit name, 0 if
+	// they name none or several. It stays whatever becomes of the credit.
+	Concerns        int64
 	Matched         bool
 	MatchedBy       string // store.MatchReference, store.MatchIBAN or "manuell"
 	NeighborID      int64
@@ -88,8 +92,12 @@ func (r *paymentImportRow) link(p store.RecordedPayment) {
 		NeighborID: p.NeighborID, NeighborName: p.NeighborName, YearID: p.YearID, LinkTo: p.ID}
 }
 
-// assignField and the hash of a credit name its field in the preview form.
-const assignField = "assign_"
+// assignField and the hash of a credit name its field in the preview form, and
+// warnedField the one that says that the preview showed it as MaybeImported.
+const (
+	assignField = "assign_"
+	warnedField = "warned_"
+)
 
 // previewListsOnly reports whether the file still yields every credit that the
 // preview showed. After an update it may be read differently, and a credit
@@ -148,18 +156,22 @@ func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.In
 		r.Matched, r.MatchedBy, r.Recorded = true, "manuell", nil
 		return
 	}
-	for _, p := range r.Links {
-		if choice == linkChoice+itoa64(p.ID) {
-			r.link(p)
+	// Imported from another file since the preview: the operator chose without
+	// knowing it.
+	if !r.MaybeImported || choices.Has(warnedField+r.Txn.Hash) {
+		for _, p := range r.Links {
+			if choice == linkChoice+itoa64(p.ID) {
+				r.link(p)
+				return
+			}
+		}
+		id, _ := strconv.ParseInt(choice, 10, 64)
+		if t, ok := issued[id]; ok {
+			r.assign(t, "manuell")
 			return
 		}
 	}
-	id, _ := strconv.ParseInt(choice, 10, 64)
-	if t, ok := issued[id]; ok {
-		r.assign(t, "manuell")
-		return
-	}
-	*r = paymentImportRow{Txn: r.Txn, MaybeImported: r.MaybeImported, Changed: choice != "" || !choices.Has(field)}
+	*r = paymentImportRow{Txn: r.Txn, Concerns: r.Concerns, MaybeImported: r.MaybeImported, Changed: choice != "" || !choices.Has(field)}
 }
 
 // Suggests reports whether the invoice is one of the suggested ones.
@@ -225,11 +237,22 @@ const importedDaysApart = 5
 // importedElsewhere reports whether an earlier import may have booked the credit
 // from another file. The id of a credit depends on the format, so it does not
 // recognize it there. others are the imported credits that this file does not
-// list, and neighborID is 0 for an unknown payer.
+// list, and neighborID is whom the credit concerns, 0 if unknown.
 func importedElsewhere(t bankimport.Txn, neighborID int64, others []store.ImportedCredit) bool {
 	return slices.ContainsFunc(others, func(c store.ImportedCredit) bool {
 		days := int(c.Date.Sub(t.Date) / (24 * time.Hour))
-		return (neighborID == 0 || neighborID == c.NeighborID) && c.Amount.Equal(t.Amount) && max(days, -days) <= importedDaysApart
+		if !c.Amount.Equal(t.Amount) || max(days, -days) > importedDaysApart {
+			return false
+		}
+		if neighborID == 0 || neighborID == c.NeighborID {
+			return true
+		}
+		// On another neighbor's account: one file may lack the payer or the
+		// reference that the other one has.
+		if t.IBAN != "" && c.PayerIBAN != "" {
+			return t.IBAN == c.PayerIBAN
+		}
+		return c.ByHand
 	})
 }
 
@@ -300,19 +323,16 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	rows := make([]paymentImportRow, 0, len(txns))
 	states := bankimport.ImportStates(txns, seen)
 	for n, t := range txns {
-		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
-			MaybeImported: states[n] == bankimport.Unclear}
+		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported}
 		named := namedInvoices(patterns, t.Reference)
-		payer := ibans[strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))] // 0: unknown
+		row.Concerns = ibans[strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))] // 0: unknown
 		if len(named) > 0 {
-			payer = named[0].NeighborID
-			if severalAccounts(named) {
-				payer = 0
+			row.Concerns = named[0].NeighborID
+			if slices.ContainsFunc(named, func(t store.InvoiceRefTarget) bool { return t.NeighborID != row.Concerns }) {
+				row.Concerns = 0
 			}
 		}
-		if states[n] == bankimport.New && importedElsewhere(t, payer, others) {
-			row.MaybeImported = true
-		}
+		row.MaybeImported = states[n] == bankimport.Unclear || states[n] == bankimport.New && importedElsewhere(t, row.Concerns, others)
 		switch {
 		case row.MaybeImported || severalAccounts(named):
 			row.Suggested = named
@@ -321,7 +341,7 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 		default:
 			// A payer IBAN requests FIFO in one year, never a preference for an
 			// arbitrary invoice. Multiple years require explicit manual selection.
-			if account, ok := accounts[payer]; ok {
+			if account, ok := accounts[row.Concerns]; ok {
 				row.assign(account, store.MatchIBAN)
 			}
 		}
@@ -619,7 +639,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			RowNo: i + 1, TransactionHash: row.Txn.Hash, TransactionDate: row.Txn.Date,
 			Amount: row.Txn.Amount, Reference: row.Txn.Reference, PayerName: row.Txn.Name,
 			PayerIBAN: row.Txn.IBAN, MatchMethod: row.MatchedBy, Status: status, Reason: reason,
-			YearID: row.YearID, NeighborID: row.NeighborID, InvoiceID: row.InvoiceID,
+			YearID: row.YearID, NeighborID: cmp.Or(row.NeighborID, row.Concerns), InvoiceID: row.InvoiceID,
 		})
 	}
 	sourceHash := sha256.Sum256(upload.Content)

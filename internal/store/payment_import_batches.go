@@ -31,7 +31,8 @@ var (
 )
 
 // PaymentImportRowInput is the immutable parsed and matched state captured
-// before a payment import starts writing individual payments.
+// before a payment import starts writing individual payments. A NeighborID
+// without a YearID says whom a credit on no account concerns, for the erasure.
 type PaymentImportRowInput struct {
 	RowNo                           int
 	TransactionHash                 string

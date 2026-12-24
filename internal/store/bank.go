@@ -76,6 +76,8 @@ type ImportedCredit struct {
 	NeighborID int64
 	Date       time.Time
 	Amount     decimal.Decimal
+	PayerIBAN  string
+	ByHand     bool // the operator chose the account
 }
 
 // ListImportedCredits returns the credits that earlier imports put on an account
@@ -83,16 +85,17 @@ type ImportedCredit struct {
 // no link, see recordedOnly.
 func (s *Store) ListImportedCredits(ctx context.Context, from, to time.Time) ([]ImportedCredit, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT hash, neighbor_id, day, amount FROM (
-			SELECT i.hash, p.neighbor_id, COALESCE(r.transaction_date, p.paid_on) AS day, p.amount
+		SELECT hash, neighbor_id, day, amount, payer_iban, by_hand FROM (
+			SELECT i.hash, p.neighbor_id, COALESCE(r.transaction_date, p.paid_on) AS day, p.amount,
+			       COALESCE(r.payer_iban, '') AS payer_iban, COALESCE(r.match_method NOT IN ($3,$4), FALSE) AS by_hand
 			  FROM payment_imports i JOIN payments p ON p.id=i.payment_id
 			  LEFT JOIN payment_import_rows r ON r.id=i.row_id
 			UNION ALL
-			SELECT i.hash, p.neighbor_id, p.paid_on, p.amount
+			SELECT i.hash, p.neighbor_id, p.paid_on, p.amount, '', FALSE
 			  FROM payment_imports i JOIN payments p ON p.created_at=i.imported_at
 			 WHERE i.payment_id IS NULL) credits
 		 WHERE day BETWEEN $1::date AND $2::date
-		 ORDER BY day, hash`, from, to)
+		 ORDER BY day, hash`, from, to, MatchReference, MatchIBAN)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +103,7 @@ func (s *Store) ListImportedCredits(ctx context.Context, from, to time.Time) ([]
 	var out []ImportedCredit
 	for rows.Next() {
 		var c ImportedCredit
-		if err := rows.Scan(&c.Hash, &c.NeighborID, &c.Date, &c.Amount); err != nil {
+		if err := rows.Scan(&c.Hash, &c.NeighborID, &c.Date, &c.Amount, &c.PayerIBAN, &c.ByHand); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

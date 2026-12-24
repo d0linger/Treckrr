@@ -61,7 +61,7 @@
 								<option value="{{.Extra}}">zusätzlich verbuchen: {{.NeighborName}}{{with .InvoiceNumber}} · {{.}}{{end}}</option>
 							</select>
 							{{else if or $.Assignable .Suggested .Links}}
-							{{if .MaybeImported}}<span class="tag tag--open">evtl. bereits importiert</span>{{end}}
+							{{if .MaybeImported}}<input type="hidden" name="warned_{{.Txn.Hash}}" value="1"><span class="tag tag--open">evtl. bereits importiert</span>{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
 								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck){{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}

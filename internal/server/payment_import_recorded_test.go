@@ -250,9 +250,31 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 }
 
 // TestImportedElsewhere: a credit counts as imported from another file by its
-// amount, its day and its payer.
+// amount, its day and whom it concerns.
 func TestImportedElsewhere(t *testing.T) {
 	day := func(n int) time.Time { return time.Date(2026, 6, n, 0, 0, 0, 0, time.UTC) }
+	for _, tc := range []struct {
+		name       string
+		iban       string // of the payer in this file
+		imported   string // the same for the credit on the account of neighbor 1
+		byHand     bool   // the operator chose that account
+		neighborID int64
+		want       bool
+	}{
+		{"same neighbor from two accounts", "A", "B", false, 1, true},
+		{"another neighbor", "A", "", false, 2, false},
+		{"another neighbor, chosen by hand", "A", "", true, 2, true},
+		{"another neighbor, chosen by hand, no account here", "", "A", true, 2, true},
+		{"another neighbor, the payer's account", "A", "A", false, 2, true},
+		{"another neighbor, chosen by hand, another payer", "A", "B", true, 2, false},
+		{"unknown payer", "", "", false, 0, true},
+	} {
+		credit := bankimport.Txn{Date: day(10), Amount: decimal.RequireFromString("100"), IBAN: tc.iban}
+		others := []store.ImportedCredit{{NeighborID: 1, Date: day(10), Amount: credit.Amount, PayerIBAN: tc.imported, ByHand: tc.byHand}}
+		if got := importedElsewhere(credit, tc.neighborID, others); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
 	imported := []store.ImportedCredit{{NeighborID: 1, Date: day(10), Amount: decimal.RequireFromString("100")}}
 	for _, tc := range []struct {
 		name       string
@@ -267,8 +289,6 @@ func TestImportedElsewhere(t *testing.T) {
 		{"six days before", day(4), "100", 1, false},
 		{"six days after", day(16), "100", 1, false},
 		{"another amount", day(10), "100.01", 1, false},
-		{"another neighbor", day(10), "100", 2, false},
-		{"unknown payer", day(10), "100", 0, true},
 		{"no date", time.Time{}, "100", 1, false},
 	} {
 		if got := importedElsewhere(bankimport.Txn{Date: tc.on, Amount: decimal.RequireFromString(tc.amount)}, tc.neighborID, imported); got != tc.want {
@@ -287,6 +307,9 @@ func TestConfirmRecorded(t *testing.T) {
 	base.assign(invoice, "Referenz")
 	held := base
 	held.hold(recorded)
+	doubtful := paymentImportRow{Txn: base.Txn, Concerns: 1, MaybeImported: true, Links: base.Links}
+	warned := doubtful
+	warned.Txn.Hash = "warned"
 	for _, tc := range []struct {
 		name   string
 		row    paymentImportRow
@@ -305,10 +328,19 @@ func TestConfirmRecorded(t *testing.T) {
 		{"automatic", base, "auto-1-7-5", "booked on 1/7 for 5 Referenz"},
 		{"left open, no longer held", base, "", "open"},
 		{"nothing found", paymentImportRow{Txn: bankimport.Txn{Hash: "h"}}, "extra-0-0-0", "changed"},
+		{"chosen by hand, maybe imported", warned, "5", "booked on 1/7 for 5 manuell"},
+		{"linked, maybe imported", warned, "link-9", "linked to 9 on 1/8"},
+		{"chosen by hand, imported since", doubtful, "5", "changed"},
+		{"linked, imported since", doubtful, "link-9", "changed"},
+		{"automatic, imported since", doubtful, "auto-1-7-5", "changed"},
+		{"left open, imported since", doubtful, "", "open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := tc.row
-			row.confirm(url.Values{assignField + "h": {tc.choice}}, issued)
+			row.confirm(url.Values{assignField + row.Txn.Hash: {tc.choice}, warnedField + "warned": {"1"}}, issued)
+			if row.Concerns != tc.row.Concerns && row.NeighborID == 0 {
+				t.Error("the row forgets whom the credit concerns")
+			}
 			got := "open"
 			switch {
 			case row.Changed:

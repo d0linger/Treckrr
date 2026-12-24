@@ -55,6 +55,25 @@ func (e *recordedImport) statement(lines ...string) ([]byte, []string) {
 	return raw, hashes
 }
 
+// camt is a camt.053 export with one credit, and the hash of that credit.
+func (e *recordedImport) camt(day, amount, text, iban string) (raw []byte, hash string) {
+	e.t.Helper()
+	raw = []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Ntry>
+<Amt Ccy="EUR">` + amount + `</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>` + day + `</Dt></BookgDt>
+<AcctSvcrRef>` + e.uname + day + `</AcctSvcrRef><NtryDtls><TxDtls><RltdPties><Dbtr><Nm>Payer</Nm></Dbtr><DbtrAcct><Id><IBAN>` + iban + `</IBAN></Id></DbtrAcct></RltdPties>
+<RmtInf><Ustrd>` + text + ` ` + e.uname + `</Ustrd></RmtInf></TxDtls></NtryDtls>
+</Ntry></Stmt></BkToCstmrStmt></Document>`)
+	txns, err := bankimport.Parse(raw)
+	if err != nil || len(txns) != 1 {
+		e.t.Fatalf("camt file: %d credits, %v", len(txns), err)
+	}
+	e.t.Cleanup(func() {
+		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+	})
+	return raw, txns[0].Hash
+}
+
 func (e *recordedImport) preview(raw []byte) string {
 	e.t.Helper()
 	return html.UnescapeString(e.postMultipart("/payments/import/preview", "statement.csv", raw))
@@ -268,21 +287,6 @@ func TestPaymentImportHoldsNextCandidateIntegration(t *testing.T) {
 // its credits again without a hint.
 func TestPaymentImportKnowsOtherFormatsIntegration(t *testing.T) {
 	e := newRecordedImport(t)
-	camt := func(day, amount string) (raw []byte, hash string) {
-		raw = []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Ntry>
-<Amt Ccy="EUR">` + amount + `</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>` + day + `</Dt></BookgDt>
-<AcctSvcrRef>` + e.uname + day + `</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>` + e.invoice.PaymentReference + ` ` + e.uname + `</Ustrd></RmtInf></TxDtls></NtryDtls>
-</Ntry></Stmt></BkToCstmrStmt></Document>`)
-		txns, err := bankimport.Parse(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.t.Cleanup(func() {
-			_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
-		})
-		return raw, txns[0].Hash
-	}
 	csv, _ := e.statement("02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname)
 	e.post("/payments/import", importForm(t, e.preview(csv)))
 	if got := e.payments(); len(got) != 1 {
@@ -294,7 +298,7 @@ func TestPaymentImportKnowsOtherFormatsIntegration(t *testing.T) {
 		t.Error("a second transfer is taken for the imported one")
 	}
 
-	file, hash := camt("2026-06-04", "10.00") // the value day, over a holiday
+	file, hash := e.camt("2026-06-04", "10.00", e.invoice.PaymentReference, "") // the value day, over a holiday
 	page := e.preview(file)
 	if !strings.Contains(page, ">evtl. bereits importiert<") || !strings.Contains(page, "0 von 1 Eingängen") {
 		t.Error("the preview does not leave the credit to the operator")
@@ -312,10 +316,120 @@ func TestPaymentImportKnowsOtherFormatsIntegration(t *testing.T) {
 	}
 	// Another amount or another week is another transfer.
 	for _, other := range [][2]string{{"2026-06-05", "10.50"}, {"2026-06-20", "10.00"}} {
-		file, _ := camt(other[0], other[1])
+		file, _ := e.camt(other[0], other[1], e.invoice.PaymentReference, "")
 		if page := e.preview(file); !strings.Contains(page, "1 von 1 Eingängen") {
 			t.Errorf("the credit of %s over %s is not assigned", other[0], other[1])
 		}
+	}
+}
+
+// TestPaymentImportKnowsOtherAccountIntegration: one format names the payer or the
+// invoice, the other does not. The same credit went to two neighbors.
+func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// first is the credit in the CSV file, text and account.
+		first  func(e *recordedImport, iban string) string
+		byHand bool // the operator assigned it to the invoice
+		second func(e *recordedImport) string
+		booked int // payments after both files
+	}{
+		{"assigned to another neighbor by hand", func(*recordedImport, string) string { return "Hof;" }, true, func(*recordedImport) string { return "Hof" }, 1},
+		{"assigned by the account of the payer", func(_ *recordedImport, iban string) string { return "Hof;" + iban }, false, func(e *recordedImport) string { return e.invoice.PaymentReference }, 1},
+		{"another payer", func(*recordedImport, string) string { return "Hof;DE02120300000000202051" }, true, func(*recordedImport) string { return "Hof" }, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecordedImport(t)
+			payer := e.secondNeighbor("Payer")
+			iban := fmt.Sprintf("AT%018d", payer)
+			if err := e.st.UpdateNeighbor(e.ctx, payer, "Payer "+e.uname, "", "Feldweg 9, 4710 Testdorf", "", "", iban, nil); err != nil {
+				t.Fatal(err)
+			}
+			e.book(payer, "2026-05-11")
+			e.postIssue(payer, url.Values{"year_id": {itoa64(e.yearID64)}})
+			payments := func() int {
+				own, err := e.st.ListPayments(e.ctx, e.yearID64, payer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(own) + len(e.payments())
+			}
+
+			csv := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;50,00;" + e.uname + " " + tc.first(e, iban) + "\n")
+			txns, err := bankimport.Parse(csv)
+			if err != nil || len(txns) != 1 {
+				t.Fatalf("CSV file: %d credits, %v", len(txns), err)
+			}
+			t.Cleanup(func() {
+				_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+			})
+			form := importForm(t, e.preview(csv))
+			if tc.byHand {
+				form.Set(assignField+txns[0].Hash, itoa64(e.invoice.ID))
+			}
+			e.post("/payments/import", form)
+			if n := payments(); n != 1 {
+				t.Fatalf("%d payments after the CSV file", n)
+			}
+			camt, _ := e.camt("2026-06-03", "50.00", tc.second(e), iban)
+			page := e.preview(camt)
+			if got := strings.Contains(page, ">evtl. bereits importiert<"); got != (tc.booked == 1) {
+				t.Errorf("the preview says that the credit may be imported already: %v", got)
+			}
+			e.post("/payments/import", importForm(t, page))
+			if n := payments(); n != tc.booked {
+				t.Errorf("%d payments, want %d", n, tc.booked)
+			}
+		})
+	}
+}
+
+// TestPaymentImportSeesLaterImportIntegration: the operator chose an invoice, and
+// the same credit was imported from another file while the preview was open.
+func TestPaymentImportSeesLaterImportIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	camt, hash := e.camt("2026-06-02", "10.00", "ohne Angabe", "")
+	form := importForm(t, e.preview(camt))
+	form.Set(assignField+hash, itoa64(e.invoice.ID))
+
+	csv, hashes := e.statement("02.06.2026;10,00;ohne Angabe " + e.uname)
+	other := importForm(t, e.preview(csv))
+	other.Set(assignField+hashes[0], itoa64(e.invoice.ID))
+	e.post("/payments/import", other)
+	if got := e.payments(); len(got) != 1 {
+		t.Fatalf("payments after the CSV file: %+v", got)
+	}
+
+	result := html.UnescapeString(e.post("/payments/import", form))
+	if got := e.payments(); len(got) != 1 {
+		t.Errorf("the credit was booked from both files: %+v", got)
+	}
+	if !strings.Contains(result, msgAssignmentChanged) {
+		t.Error("the result does not say why the credit is left open")
+	}
+}
+
+// TestErasureReachesOpenCreditIntegration: a credit that names the neighbor's
+// invoice and was left open is on no account. The erasure finds it anyway.
+func TestErasureReachesOpenCreditIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	csv, _ := e.statement("02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname)
+	e.post("/payments/import", importForm(t, e.preview(csv)))
+	camt, hash := e.camt("2026-06-02", "10.00", e.invoice.PaymentReference, "AT611904300234573201")
+	e.post("/payments/import", importForm(t, e.preview(camt)))
+	if got := e.payments(); len(got) != 1 {
+		t.Fatalf("payments after both files: %+v", got)
+	}
+	batch := e.rowID(`SELECT batch_id FROM payment_import_rows WHERE transaction_hash=$1`, hash)
+	if err := e.st.AnonymizeNeighbor(e.ctx, e.neighborID); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := e.st.GetPaymentImportBatch(e.ctx, batch)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("journal: %+v, %v", rows, err)
+	}
+	if left := rows[0].Reference + rows[0].PayerName + rows[0].PayerIBAN; left != "" {
+		t.Errorf("the erasure leaves %q", left)
 	}
 }
 

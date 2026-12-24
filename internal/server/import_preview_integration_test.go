@@ -102,7 +102,7 @@ func extractValue(t *testing.T, page, name string) string {
 	return rest[:j]
 }
 
-var assignmentRe = regexp.MustCompile(`<input type="hidden" name="(assign_[^"]+)" value="([^"]+)">`)
+var assignmentRe = regexp.MustCompile(`<input type="hidden" name="((?:assign|warned)_[^"]+)" value="([^"]+)">`)
 
 // importForm is the payment import form as the browser submits the preview,
 // with nothing chosen for the credits left to the operator.
