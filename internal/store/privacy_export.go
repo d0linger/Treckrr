@@ -119,14 +119,16 @@ func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, nei
 // NeighborRecurringExport is independent of billing-year membership: a stored
 // template may be the only remaining record for this neighbor.
 type NeighborRecurringExport struct {
-	ID           int64                `json:"id"`
-	Template     models.RecurTemplate `json:"template"`
-	IntervalKind string               `json:"interval_kind"`
-	NextRun      time.Time            `json:"next_run"`
-	EndsOn       *time.Time           `json:"ends_on,omitempty"`
-	Active       bool                 `json:"active"`
-	CreatedAt    time.Time            `json:"created_at"`
-	LastRunAt    *time.Time           `json:"last_run_at,omitempty"`
+	ID       int64                 `json:"id"`
+	Template *models.RecurTemplate `json:"template,omitempty"`
+	// RawTemplate is the stored JSON of a template that cannot be read.
+	RawTemplate  json.RawMessage `json:"raw_template,omitempty"`
+	IntervalKind string          `json:"interval_kind"`
+	NextRun      time.Time       `json:"next_run"`
+	EndsOn       *time.Time      `json:"ends_on,omitempty"`
+	Active       bool            `json:"active"`
+	CreatedAt    time.Time       `json:"created_at"`
+	LastRunAt    *time.Time      `json:"last_run_at,omitempty"`
 }
 
 // ListNeighborRecurringExport scopes templates directly to the subject, including
@@ -147,8 +149,10 @@ func (s *Store) ListNeighborRecurringExport(ctx context.Context, neighborID int6
 			&rule.Active, &rule.CreatedAt, &rule.LastRunAt); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(blob, &rule.Template); err != nil {
-			return nil, err
+		if template, err := decodeRecurTemplate(blob); err == nil {
+			rule.Template = &template
+		} else {
+			rule.RawTemplate = blob
 		}
 		out = append(out, rule)
 	}

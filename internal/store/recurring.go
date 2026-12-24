@@ -29,6 +29,20 @@ var ErrRecurringEndBeforeStart = errors.New("recurring end date precedes next ru
 // ErrRecurringEnded prevents reactivating or running an already ended series.
 var ErrRecurringEnded = errors.New("recurring series has ended")
 
+// ErrRecurringTemplate reports a rule whose stored booking template cannot be
+// read. It concerns that rule alone.
+var ErrRecurringTemplate = errors.New("recurring template is unreadable")
+
+// decodeRecurTemplate reads a stored booking template. Next to an error it
+// returns what could be read, which may name the rule but must not be booked.
+func decodeRecurTemplate(blob []byte) (models.RecurTemplate, error) {
+	var t models.RecurTemplate
+	if err := json.Unmarshal(blob, &t); err != nil {
+		return t, fmt.Errorf("%w: %w", ErrRecurringTemplate, err)
+	}
+	return t, nil
+}
+
 // CreateRecurring stores an unbounded recurring-booking rule for compatibility
 // with callers that do not expose schedule bounds.
 func (s *Store) CreateRecurring(ctx context.Context, sourceEntryID, neighborID int64, t models.RecurTemplate, intervalKind string, nextRun time.Time) error {
@@ -120,7 +134,8 @@ func (s *Store) CreateRecurringUntil(ctx context.Context, sourceEntryID, neighbo
 	return tx.Commit()
 }
 
-// ListRecurring returns all rules with their neighbor name, newest first.
+// ListRecurring returns all rules with their neighbor name, active ones and the
+// next to run first.
 func (s *Store) ListRecurring(ctx context.Context) ([]models.RecurringEntry, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT re.id, re.neighbor_id, n.name, re.template, re.interval_kind,
@@ -144,16 +159,21 @@ func (s *Store) ListRecurring(ctx context.Context) ([]models.RecurringEntry, err
 		if errAt.Valid {
 			r.LastErrorAt = &errAt.Time
 		}
-		if err := json.Unmarshal(blob, &r.Template); err != nil {
-			return nil, err
-		}
 		if last.Valid {
 			r.LastRunAt = &last.Time
 		}
 		if endsOn.Valid {
 			r.EndsOn = &endsOn.Time
 		}
-		r.Upcoming = recurringPreview(r.NextRun, r.IntervalKind, r.EndsOn, 6)
+		if r.Template, err = decodeRecurTemplate(blob); err == nil {
+			r.Upcoming = recurringPreview(r.NextRun, r.IntervalKind, r.EndsOn, 6)
+		} else {
+			r.Unreadable = true
+			// The runner stores this reason only once the rule is due.
+			if reason, _ := RecurringWaitReason(err); r.LastError != reason {
+				r.LastError, r.LastErrorAt = reason, nil
+			}
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -249,8 +269,9 @@ func (s *Store) neighborYearForDate(ctx context.Context, neighborID int64, d tim
 // of occurrences with a new booking, including a restored companion alone.
 //
 // Rules are independent: one rule that cannot book (its neighbor's invoice is
-// issued, the neighbor was erased, a key collides) waits WITHOUT advancing and
-// records why in last_error, while every other rule still runs. Only
+// issued, the neighbor was erased, a key collides, its template is unreadable)
+// waits WITHOUT advancing and records why in last_error, while every other rule
+// still runs. Only
 // infrastructure errors are returned — joined, after all rules had their turn.
 func (s *Store) RunDueRecurring(ctx context.Context) (int, error) {
 	now := time.Now()
@@ -266,7 +287,7 @@ func (s *Store) RunDueRecurring(ctx context.Context) (int, error) {
 	}
 	type due struct {
 		id, neighborID int64
-		tmpl           models.RecurTemplate
+		template       []byte
 		kind           string
 		next           time.Time
 		endsOn         *time.Time
@@ -274,13 +295,8 @@ func (s *Store) RunDueRecurring(ctx context.Context) (int, error) {
 	var list []due
 	for rows.Next() {
 		var d due
-		var blob []byte
 		var endsOn sql.NullTime
-		if err := rows.Scan(&d.id, &d.neighborID, &blob, &d.kind, &d.next, &endsOn); err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		if err := json.Unmarshal(blob, &d.tmpl); err != nil {
+		if err := rows.Scan(&d.id, &d.neighborID, &d.template, &d.kind, &d.next, &endsOn); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
@@ -304,7 +320,7 @@ func (s *Store) RunDueRecurring(ctx context.Context) (int, error) {
 	created := 0
 	var errs []error
 	for _, d := range list {
-		n, err := s.runDueRule(ctx, d.id, d.neighborID, d.tmpl, d.kind, d.next, d.endsOn, today)
+		n, err := s.runDueRule(ctx, d.id, d.neighborID, d.template, d.kind, d.next, d.endsOn, today)
 		created += n
 		if err != nil {
 			// Infrastructure failure for THIS rule: keep going so one rule can
@@ -320,12 +336,14 @@ func (s *Store) RunDueRecurring(ctx context.Context) (int, error) {
 // condition (the rule's waiting state, not a failed tick).
 const recurringBlockedMetric = "treckrr_recurring_rules_blocked_total"
 
-// recurringWaitReason classifies an occurrence error as the rule's waiting
-// state: a condition of the target account that the operator resolves (storno,
-// reopen, add the neighbor again), not an infrastructure failure. The text is
-// shown on the Serien page.
-func recurringWaitReason(err error) (string, bool) {
+// RecurringWaitReason classifies the error of a run as the rule's waiting
+// state: a condition of the rule or of the target account that the operator
+// resolves (storno, reopen, add the neighbor again), not an infrastructure
+// failure. The text is shown on the Serien page.
+func RecurringWaitReason(err error) (string, bool) {
 	switch {
+	case errors.Is(err, ErrRecurringTemplate):
+		return "Vorlage ist nicht lesbar – bitte Serie entfernen und neu einrichten.", true
 	case errors.Is(err, ErrInvoiceLocked):
 		return "Rechnung ist festgeschrieben – Buchung wartet, bis die Rechnung storniert ist.", true
 	case errors.Is(err, ErrNeighborAnonymized):
@@ -349,7 +367,7 @@ func recurringWaitReason(err error) (string, bool) {
 func (s *Store) runDueRule(
 	ctx context.Context,
 	ruleID, neighborID int64,
-	tmpl models.RecurTemplate,
+	template []byte,
 	kind string,
 	start time.Time,
 	endsOn *time.Time,
@@ -359,6 +377,14 @@ func (s *Store) runDueRule(
 	next := start
 	var lastRun *time.Time
 	waitReason := ""
+	selected := recurringSchedule{NextRun: start, Kind: kind, EndsOn: endsOn}
+	tmpl, err := decodeRecurTemplate(template)
+	if err != nil {
+		metrics.Inc(recurringBlockedMetric)
+		slog.Warn("recurring booking waiting", "rule", ruleID, "neighbor", neighborID, "reason", err)
+		waitReason, _ = RecurringWaitReason(err)
+		return 0, s.saveRuleProgress(ctx, ruleID, selected, start, nil, waitReason, true, false)
+	}
 	// Resolved once per rule, not per occurrence: a catch-up run materializes
 	// up to 60 of them and the answer is the same for all.
 	companions, personID, err := s.recurringPeople(ctx, tmpl, ruleID)
@@ -367,7 +393,6 @@ func (s *Store) runDueRule(
 	}
 	var runErr error
 	changed := false
-	selected := recurringSchedule{NextRun: start, Kind: kind, EndsOn: endsOn}
 	for i := 0; i < 60 && !next.After(today) && (endsOn == nil || !next.After(*endsOn)); i++ { // cap catch-up per rule per tick
 		yid, ok, yerr := s.neighborYearForDate(ctx, neighborID, next)
 		if yerr != nil {
@@ -393,7 +418,7 @@ func (s *Store) runDueRule(
 				slog.Info("recurring rule changed during its run, stopping", "rule", ruleID,
 					"date", next.Format("2006-01-02"))
 				changed = true
-			} else if reason, waiting := recurringWaitReason(cerr); waiting {
+			} else if reason, waiting := RecurringWaitReason(cerr); waiting {
 				metrics.Inc(recurringBlockedMetric)
 				slog.Warn("recurring booking waiting", "rule", ruleID, "neighbor", neighborID,
 					"date", next.Format("2006-01-02"), "reason", cerr)
@@ -686,8 +711,8 @@ func (s *Store) RunRecurringNow(ctx context.Context, id int64) (int64, bool, err
 	if !active {
 		return 0, false, ErrInactiveRule
 	}
-	var tmpl models.RecurTemplate
-	if err := json.Unmarshal(blob, &tmpl); err != nil {
+	tmpl, err := decodeRecurTemplate(blob)
+	if err != nil {
 		return 0, false, err
 	}
 	now := time.Now()

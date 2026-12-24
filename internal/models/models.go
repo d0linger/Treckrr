@@ -148,6 +148,9 @@ type RecurringEntry struct {
 	// cleanly), LastErrorAt since when.
 	LastError   string
 	LastErrorAt *time.Time
+	// Unreadable marks a rule whose stored template cannot be read. It books
+	// nothing and can only be removed; Template holds what could still be read.
+	Unreadable bool
 }
 
 // BelegSend records that a neighbor's Beleg was sent/handed over in a year.
