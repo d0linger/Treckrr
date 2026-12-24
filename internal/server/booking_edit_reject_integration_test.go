@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -83,4 +84,40 @@ func TestRefusedEditStaysOnTheBookingIntegration(t *testing.T) {
 			}
 		})
 	}
+
+	// Someone else deletes them while their pages are open. The form still knows
+	// the account, so the change does not end on "Seite nicht gefunden".
+	plainPage := fmt.Sprintf("/ledger/%d", plainID)
+	forms := map[string]url.Values{entryPage: change(rig, nil), claimPage: change(claim, nil), plainPage: {}}
+	for page, form := range forms {
+		for name, value := range hiddenFields(e.get(page+"/edit"), page+"/update") {
+			form.Set(name, value)
+		}
+	}
+	for page, form := range forms {
+		e.post(page+"/delete", url.Values{})
+		res := e.bookingResponse(page+"/update", form, false, true)
+		target := res.header.Get("Location")
+		if want := neighborBookingsURL(e.neighborID, e.yearID64); res.status != http.StatusSeeOther || target != want {
+			t.Errorf("change of the deleted %s = %d to %q, want a redirect to %q", page, res.status, target, want)
+			continue
+		}
+		if !strings.Contains(html.UnescapeString(e.get(target)), "inzwischen geändert oder gelöscht") {
+			t.Errorf("the account does not say that %s was deleted", page)
+		}
+	}
+	if status, _ := e.status(http.MethodPost, entryPage+"/update", url.Values{}); status != http.StatusNotFound {
+		t.Errorf("a change without an account = %d, want %d", status, http.StatusNotFound)
+	}
+}
+
+// hiddenFields are the hidden fields of the form that posts to the action.
+func hiddenFields(page, action string) map[string]string {
+	fields := map[string]string{}
+	_, form, _ := strings.Cut(page, `action="`+action+`"`)
+	form, _, _ = strings.Cut(form, "</form>")
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)"`).FindAllStringSubmatch(form, -1) {
+		fields[m[1]] = html.UnescapeString(m[2])
+	}
+	return fields
 }

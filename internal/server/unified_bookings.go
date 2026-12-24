@@ -377,6 +377,20 @@ func (s *Server) bookingEditError(w http.ResponseWriter, r *http.Request, back s
 	s.unifiedBookingError(w, r, back, err)
 }
 
+// missingBooking answers a change of a booking that cannot be loaded. Its page
+// was still open, so the form names the account of a booking deleted meanwhile.
+func (s *Server) missingBooking(w http.ResponseWriter, r *http.Request, err error) {
+	neighborID, yearID := formInt64(r, "neighbor_id"), formInt64(r, "year_id")
+	switch {
+	case !errors.Is(err, store.ErrNotFound):
+		s.serverError(w, r.URL.Path, err)
+	case neighborID == 0 || yearID == 0:
+		s.notFound(w, r)
+	default:
+		s.bookingEditError(w, r, "", neighborID, yearID, err)
+	}
+}
+
 // handleUnifiedLedgerCreate dispatches only counterclaims and fixed positions.
 // It returns false for ordinary outgoing services, keeping their established path.
 func (s *Server) handleUnifiedLedgerCreate(w http.ResponseWriter, r *http.Request) bool {

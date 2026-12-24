@@ -954,7 +954,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.store.GetEntry(r.Context(), id)
 	if err != nil {
-		s.notFound(w, r)
+		s.missingBooking(w, r, err)
 		return
 	}
 	if !s.entryYearOpen(w, r, existing, "Das Abrechnungsjahr ist abgeschlossen – Buchungen können nicht mehr geändert werden.") {
@@ -1324,7 +1324,7 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	yearID, neighborID, existing, err := s.store.GetLedgerEntry(r.Context(), id)
 	if err != nil {
-		s.notFound(w, r)
+		s.missingBooking(w, r, err)
 		return
 	}
 	if !s.ledgerYearOpen(w, r, yearID, neighborID) {
