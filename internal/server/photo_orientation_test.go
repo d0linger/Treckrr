@@ -124,6 +124,11 @@ func TestProcessPhotoBrokenMetadata(t *testing.T) {
 	other := bytes.Clone(valid)
 	other[31] = 4 // a 32-bit number
 	broken["other type"] = other
+	for _, values := range []byte{0, 2} {
+		counted := bytes.Clone(valid)
+		counted[35] = values
+		broken[itoa(int(values))+" values"] = counted
+	}
 	for n := range 40 { // up to the end of the orientation entry
 		broken["cut after "+itoa(n)] = valid[:n]
 	}

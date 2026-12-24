@@ -196,7 +196,7 @@ func exifOrientation(exif []byte) int {
 	for n := order.Uint16(tiff[directory:]); n > 0 && len(entries) >= 12; n-- {
 		if order.Uint16(entries) == 0x0112 {
 			const short = 3 // a 16-bit number
-			if v := order.Uint16(entries[8:]); order.Uint16(entries[2:]) == short && v <= 8 {
+			if v := order.Uint16(entries[8:]); order.Uint16(entries[2:]) == short && order.Uint32(entries[4:]) == 1 && v <= 8 {
 				return int(v)
 			}
 			return 0
