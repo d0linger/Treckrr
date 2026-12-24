@@ -64,6 +64,9 @@ type paymentImportRow struct {
 	// instead of booking it. LinkTo is the chosen one.
 	Links  []store.RecordedPayment
 	LinkTo int64
+	// Additional marks a credit that the operator confirmed as new money. A
+	// recorded payment then stands for another credit (see holdRecorded).
+	Additional bool
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
@@ -104,13 +107,16 @@ func previewListsOnly(form url.Values, txns []bankimport.Txn) bool {
 	return true
 }
 
+// automaticChoice starts what the preview submits for an automatic assignment.
+const automaticChoice = "auto-"
+
 // Choice is what the preview submits for an automatic assignment. The invoice ID
 // alone means that the operator chose it.
 func (r paymentImportRow) Choice() string {
 	if !r.Matched {
 		return ""
 	}
-	return "auto-" + r.target()
+	return automaticChoice + r.target()
 }
 
 // Extra is the operator's choice to book a held credit after all, as money that
@@ -131,6 +137,11 @@ func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.In
 	field := assignField + r.Txn.Hash
 	choice := choices.Get(field)
 	if choice == r.Choice() {
+		return
+	}
+	// Held since the preview, by another choice there or a payment recorded
+	// meanwhile: the credit waits like the others.
+	if r.Recorded != nil && choice == automaticChoice+r.target() {
 		return
 	}
 	if r.NeighborID != 0 && choice == r.Extra() {
@@ -207,6 +218,44 @@ func severalAccounts(invoices []store.InvoiceRefTarget) bool {
 	})
 }
 
+// importedDaysApart is how far the dates of one credit may lie apart in two file
+// formats: one names the booking day, another the value day.
+const importedDaysApart = 5
+
+// importedElsewhere reports whether an earlier import may have booked the credit
+// from another file. The id of a credit depends on the format, so it does not
+// recognize it there. others are the imported credits that this file does not
+// list, and neighborID is 0 for an unknown payer.
+func importedElsewhere(t bankimport.Txn, neighborID int64, others []store.ImportedCredit) bool {
+	return slices.ContainsFunc(others, func(c store.ImportedCredit) bool {
+		days := int(c.Date.Sub(t.Date) / (24 * time.Hour))
+		return (neighborID == 0 || neighborID == c.NeighborID) && c.Amount.Equal(t.Amount) && max(days, -days) <= importedDaysApart
+	})
+}
+
+// importedCredits returns the credits that earlier imports booked in the period
+// of the statement, without those that it lists itself.
+func (s *Server) importedCredits(ctx context.Context, txns []bankimport.Txn) ([]store.ImportedCredit, error) {
+	var from, to time.Time
+	for _, t := range txns {
+		if from.IsZero() || !t.Date.IsZero() && t.Date.Before(from) {
+			from = t.Date
+		}
+		if t.Date.After(to) {
+			to = t.Date
+		}
+	}
+	credits, err := s.store.ListImportedCredits(ctx, from.AddDate(0, 0, -importedDaysApart), to.AddDate(0, 0, importedDaysApart))
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(txns))
+	for _, hash := range bankimport.Hashes(txns) {
+		listed[hash] = true
+	}
+	return slices.DeleteFunc(credits, func(c store.ImportedCredit) bool { return listed[c.Hash] }), nil
+}
+
 // matchTxns resolves each transaction by the invoice reference in the remittance
 // text, then by the payer IBAN against the neighbor master data (choosing an
 // unambiguous billing-year account for FIFO). Already-imported credits are
@@ -215,7 +264,7 @@ func severalAccounts(invoices []store.InvoiceRefTarget) bool {
 // operator. choices is the form submitted from the preview (nil when rendering
 // it): the commit books only what it confirms.
 func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.Values) ([]paymentImportRow, int, error) {
-	// Four set queries for the WHOLE statement — the per-transaction path (an
+	// Five set queries for the WHOLE statement — the per-transaction path (an
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
 	// same again on commit. Matching itself happens here in Go.
@@ -235,6 +284,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	if err != nil {
 		return nil, 0, err
 	}
+	others, err := s.importedCredits(r.Context(), txns)
+	if err != nil {
+		return nil, 0, err
+	}
 	// An IBAN identifies a neighbor, not a chosen invoice. It is an automatic
 	// account match only when that neighbor has one invoiced year.
 	patterns := refPatterns(targets)
@@ -249,19 +302,30 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
 			MaybeImported: states[n] == bankimport.Unclear}
-		switch named := namedInvoices(patterns, t.Reference); {
+		named := namedInvoices(patterns, t.Reference)
+		payer := ibans[strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))] // 0: unknown
+		if len(named) > 0 {
+			payer = named[0].NeighborID
+			if severalAccounts(named) {
+				payer = 0
+			}
+		}
+		if states[n] == bankimport.New && importedElsewhere(t, payer, others) {
+			row.MaybeImported = true
+		}
+		switch {
 		case row.MaybeImported || severalAccounts(named):
 			row.Suggested = named
 		case len(named) > 0:
 			row.assign(named[0], "Referenz")
-		case t.IBAN != "":
+		default:
 			// A payer IBAN requests FIFO in one year, never a preference for an
 			// arbitrary invoice. Multiple years require explicit manual selection.
-			norm := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.IBAN), " ", ""))
-			if account, ok := accounts[ibans[norm]]; ok {
+			if account, ok := accounts[payer]; ok {
 				row.assign(account, "IBAN")
 			}
 		}
+		row.Additional = row.Importable() && choices.Get(assignField+t.Hash) == row.Extra()
 		rows = append(rows, row)
 	}
 	err = holdRecorded(rows, recorded, func(yearID, neighborID int64) (map[int64]decimal.Decimal, error) {

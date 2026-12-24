@@ -212,6 +212,113 @@ func TestPaymentImportHoldsEveryPartIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportHoldsEveryCandidateIntegration: two transfers of one amount
+// and one of them recorded by hand. Only the closer one waited once. Confirmed
+// as new money, it was booked next to the payment and its real transfer.
+func TestPaymentImportHoldsEveryCandidateIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	ten := decimal.NewFromInt(10)
+	e.record(ten, "2026-06-10", "überweisung") // the transfer of 1 June
+	recorded := e.payments()[0]
+	text := ";" + e.invoice.PaymentReference + " " + e.uname
+	raw, hashes := e.statement("01.06.2026;10,00"+text, "15.06.2026;10,00"+text)
+	page := e.preview(raw)
+	if !strings.Contains(page, "0 von 2 Eingängen") {
+		t.Error("the preview does not leave both credits to the operator")
+	}
+	form := importForm(t, page)
+	form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", recorded.ID))
+	form.Set("assign_"+hashes[1], fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID))
+	result := html.UnescapeString(e.post("/payments/import", form))
+	if got := e.payments(); len(got) != 2 {
+		t.Fatalf("%d payments for two transfers: %+v", len(got), got)
+	}
+	if !strings.Contains(result, "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft.") {
+		t.Error("the result does not name both outcomes")
+	}
+}
+
+// TestPaymentImportHoldsNextCandidateIntegration: the credit of the recorded
+// amount turns out to be new money, so the payment stands for another one.
+func TestPaymentImportHoldsNextCandidateIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	e.record(decimal.NewFromInt(10), "2026-06-03", "überweisung") // really the 10,50 of 1 June
+	text := ";" + e.invoice.PaymentReference + " " + e.uname
+	raw, hashes := e.statement("01.06.2026;10,50"+text, "02.06.2026;10,00"+text)
+	page := e.preview(raw)
+	if !strings.Contains(page, "1 von 2 Eingängen") {
+		t.Error("the preview does not leave exactly the credit of the same amount to the operator")
+	}
+	form := importForm(t, page)
+	form.Set("assign_"+hashes[1], fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID))
+	result := html.UnescapeString(e.post("/payments/import", form))
+	if got := e.payments(); len(got) != 2 {
+		t.Fatalf("%d payments for two transfers: %+v", len(got), got)
+	}
+	if !strings.Contains(result, "1 Zahlung(en) importiert und zugeordnet. 1 nicht verbucht, weil evtl. bereits erfasst.") {
+		t.Error("the result does not say that the other credit waits now")
+	}
+	if again := e.preview(raw); !strings.Contains(again, "evtl. bereits erfasst") || !strings.Contains(again, "0 von 2 Eingängen") {
+		t.Error("the other credit is not offered with the recorded payment")
+	}
+}
+
+// TestPaymentImportKnowsOtherFormatsIntegration: the id of a credit depends on the
+// file format. The camt file of a period already imported from CSV booked all of
+// its credits again without a hint.
+func TestPaymentImportKnowsOtherFormatsIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	camt := func(day, amount string) (raw []byte, hash string) {
+		raw = []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><Stmt><Ntry>
+<Amt Ccy="EUR">` + amount + `</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>` + day + `</Dt></BookgDt>
+<AcctSvcrRef>` + e.uname + day + `</AcctSvcrRef><NtryDtls><TxDtls><RmtInf><Ustrd>` + e.invoice.PaymentReference + ` ` + e.uname + `</Ustrd></RmtInf></TxDtls></NtryDtls>
+</Ntry></Stmt></BkToCstmrStmt></Document>`)
+		txns, err := bankimport.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.t.Cleanup(func() {
+			_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+		})
+		return raw, txns[0].Hash
+	}
+	csv, _ := e.statement("02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname)
+	e.post("/payments/import", importForm(t, e.preview(csv)))
+	if got := e.payments(); len(got) != 1 {
+		t.Fatalf("payments after the CSV file = %+v", got)
+	}
+	// A transfer that is listed next to the imported one is another one.
+	both, _ := e.statement("02.06.2026;10,00;"+e.invoice.PaymentReference+" "+e.uname, "03.06.2026;10,00;"+e.invoice.PaymentReference+" "+e.uname)
+	if page := e.preview(both); !strings.Contains(page, "1 von 2 Eingängen") || !strings.Contains(page, ">bereits importiert<") {
+		t.Error("a second transfer is taken for the imported one")
+	}
+
+	file, hash := camt("2026-06-04", "10.00") // the value day, over a holiday
+	page := e.preview(file)
+	if !strings.Contains(page, ">evtl. bereits importiert<") || !strings.Contains(page, "0 von 1 Eingängen") {
+		t.Error("the preview does not leave the credit to the operator")
+	}
+	form := importForm(t, page)
+	e.post("/payments/import", form)
+	if got := e.payments(); len(got) != 1 {
+		t.Fatalf("the credit was booked from both files: %+v", got)
+	}
+	// It is another transfer after all.
+	form.Set(assignField+hash, itoa64(e.invoice.ID))
+	e.post("/payments/import", form)
+	if got := e.payments(); len(got) != 2 {
+		t.Fatalf("a credit confirmed by the operator was not booked: %+v", got)
+	}
+	// Another amount or another week is another transfer.
+	for _, other := range [][2]string{{"2026-06-05", "10.50"}, {"2026-06-20", "10.00"}} {
+		file, _ := camt(other[0], other[1])
+		if page := e.preview(file); !strings.Contains(page, "1 von 1 Eingängen") {
+			t.Errorf("the credit of %s over %s is not assigned", other[0], other[1])
+		}
+	}
+}
+
 // TestPaymentImportNamesPaidInvoicesIntegration: a credit without a reference is
 // assigned by hand, and nothing said that the chosen invoice was paid already.
 func TestPaymentImportNamesPaidInvoicesIntegration(t *testing.T) {
@@ -308,9 +415,10 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
 		choice     func(e *recordedImport) string
+		reason     string
 	}{
-		{"reference", "", nil},
-		{"manual", "ohne Angabe", func(e *recordedImport) string { return itoa64(e.invoice.ID) }},
+		{"reference", "", nil, "1 nicht verbucht, weil evtl. bereits erfasst"},
+		{"manual", "ohne Angabe", func(e *recordedImport) string { return itoa64(e.invoice.ID) }, "Zahlung inzwischen von Hand erfasst"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
@@ -332,8 +440,8 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 			if got := e.payments(); len(got) != 1 {
 				t.Fatalf("booked twice: %d payments", len(got))
 			}
-			if !strings.Contains(result, "übersprungen") {
-				t.Error("the result does not say that the credit was left out")
+			if !strings.Contains(result, tc.reason) {
+				t.Errorf("the result does not give the reason %q", tc.reason)
 			}
 		})
 	}

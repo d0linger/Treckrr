@@ -3,8 +3,11 @@
 package store_test
 
 import (
+	"database/sql"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -18,28 +21,83 @@ func TestRecordedPaymentsLeaveOutOldImportsIntegration(t *testing.T) {
 	if err := st.AddPayment(ctx, year, neighbor, dec("10"), day(2026, 9, 1), "", "überweisung"); err != nil {
 		t.Fatal(err)
 	}
-	// ImportPayment as it was until 28 September 2026.
-	tx, err := pool.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO payment_imports (hash) VALUES ('old')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO payments (billing_year_id, neighbor_id, amount, paid_on, note)
-		VALUES ($1,$2,20,'2026-09-02','Bank-Import')`, year, neighbor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
+	importBeforeJournal(t, pool, year, neighbor)
 	recorded, err := st.ListRecordedPayments(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(recorded) != 1 || !recorded[0].Amount.Equal(dec("10")) || recorded[0].Year != 2026 {
 		t.Errorf("recorded payments = %+v, want the one of 10 in 2026", recorded)
+	}
+}
+
+// importBeforeJournal books 20 € of 2 September 2026 under the hash "old", the
+// way ImportPayment did until 28 September 2026.
+func importBeforeJournal(t *testing.T, pool *sql.DB, year, neighbor int64) {
+	t.Helper()
+	tx, err := pool.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(t.Context(), `INSERT INTO payment_imports (hash) VALUES ('old')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(t.Context(), `INSERT INTO payments (billing_year_id, neighbor_id, amount, paid_on, note)
+		VALUES ($1,$2,20,'2026-09-02','Bank-Import')`, year, neighbor); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestListImportedCreditsIntegration: every credit that an import put on an
+// account, with its own day and not that of the payment it was linked to.
+func TestListImportedCreditsIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	ctx := t.Context()
+	importBeforeJournal(t, pool, year, neighbor)
+	if err := st.AddPayment(ctx, year, neighbor, dec("10"), day(2026, 9, 1), "", "überweisung"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddPayment(ctx, year, neighbor, dec("5"), day(2026, 9, 1), "", "überweisung"); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := st.ListRecordedPayments(ctx)
+	if err != nil || len(recorded) != 2 {
+		t.Fatalf("recorded payments = %+v, %v", recorded, err)
+	}
+	row := func(no int, hash, amount string, on time.Time) store.PaymentImportRowInput {
+		return store.PaymentImportRowInput{RowNo: no, TransactionHash: hash, TransactionDate: on, Amount: dec(amount),
+			Status: store.PaymentImportPending, YearID: year, NeighborID: neighbor}
+	}
+	_, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("b", 64),
+		[]store.PaymentImportRowInput{row(1, "linked", "10", day(2026, 8, 28)), row(2, "booked", "30", day(2026, 9, 3)), row(3, "later", "40", day(2026, 9, 5))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); err != nil || !ok {
+		t.Fatalf("link: %v, %v", ok, err)
+	}
+	for i, hash := range []string{"booked", "later"} {
+		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", time.Now()); err != nil || !ok {
+			t.Fatalf("import %s: %v, %v", hash, ok, err)
+		}
+	}
+	credits, err := st.ListImportedCredits(ctx, day(2026, 8, 28), day(2026, 9, 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range credits {
+		if c.NeighborID != neighbor {
+			t.Errorf("credit %s belongs to neighbor %d, want %d", c.Hash, c.NeighborID, neighbor)
+		}
+		got = append(got, c.Hash+" "+c.Date.Format(time.DateOnly)+" "+c.Amount.String())
+	}
+	if want := []string{"linked 2026-08-28 10", "old 2026-09-02 20", "booked 2026-09-03 30"}; !slices.Equal(got, want) {
+		t.Errorf("imported credits = %q, want %q", got, want)
 	}
 }
 

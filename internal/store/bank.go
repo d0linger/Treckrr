@@ -70,6 +70,44 @@ func (s *Store) SeenPaymentHashes(ctx context.Context, hashes []string) (map[str
 	return out, rows.Err()
 }
 
+// ImportedCredit is a credit that an earlier import booked or linked.
+type ImportedCredit struct {
+	Hash       string
+	NeighborID int64
+	Date       time.Time
+	Amount     decimal.Decimal
+}
+
+// ListImportedCredits returns the credits that earlier imports put on an account
+// and that are dated in the period. Imports from before the journal (0067) left
+// no link, see recordedOnly.
+func (s *Store) ListImportedCredits(ctx context.Context, from, to time.Time) ([]ImportedCredit, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT hash, neighbor_id, day, amount FROM (
+			SELECT i.hash, p.neighbor_id, COALESCE(r.transaction_date, p.paid_on) AS day, p.amount
+			  FROM payment_imports i JOIN payments p ON p.id=i.payment_id
+			  LEFT JOIN payment_import_rows r ON r.id=i.row_id
+			UNION ALL
+			SELECT i.hash, p.neighbor_id, p.paid_on, p.amount
+			  FROM payment_imports i JOIN payments p ON p.created_at=i.imported_at
+			 WHERE i.payment_id IS NULL) credits
+		 WHERE day BETWEEN $1::date AND $2::date
+		 ORDER BY day, hash`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ImportedCredit
+	for rows.Next() {
+		var c ImportedCredit
+		if err := rows.Scan(&c.Hash, &c.NeighborID, &c.Date, &c.Amount); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // InvoiceRefTarget is one issued invoice as a bank-import match target: enough
 // to book a credit against it, plus the reference and the payer-side name.
 type InvoiceRefTarget struct {

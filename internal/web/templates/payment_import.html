@@ -7,7 +7,7 @@
 	</div>
 
 	{{if not .Rows}}
-	<p class="muted small">Lade einen Bank-Export hoch (CSV, camt.052/053/054 oder MT940). Zahlungseingänge werden über den Verwendungszweck der Rechnung zugeordnet (Rechnungsnummer = Zahlungsreferenz), ersatzweise über die beim Nachbarn hinterlegte IBAN. Was offen bleibt, kann in der Vorschau manuell zugewiesen werden. Bereits importierte Zahlungen werden übersprungen. Ein Eingang, der schon von Hand erfasst sein könnte, wartet auf deine Entscheidung.</p>
+	<p class="muted small">Lade einen Bank-Export hoch (CSV, camt.052/053/054 oder MT940). Zahlungseingänge werden über den Verwendungszweck der Rechnung zugeordnet (Rechnungsnummer = Zahlungsreferenz), ersatzweise über die beim Nachbarn hinterlegte IBAN. Was offen bleibt, kann in der Vorschau manuell zugewiesen werden. Bereits importierte Zahlungen werden übersprungen. Ein Eingang, der schon von Hand erfasst oder aus einem anderen Dateiformat importiert sein könnte, wartet auf deine Entscheidung.</p>
 	{{if .User.CanWrite}}<form method="post" action="/payments/import/preview" enctype="multipart/form-data" class="card form">
 		<label class="field"><span>Datei (CSV, camt-XML oder MT940, höchstens 4 MB)</span>
 			<input class="input" type="file" name="file" accept=".csv,.xml,.sta,.mt940,.txt,text/csv,application/xml,text/xml,text/plain" required></label>
@@ -33,8 +33,8 @@
 	{{end}}
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
-	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import lässt sich ihnen nicht eindeutig zuordnen. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
-	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Für den Nachbarn ist schon eine Zahlung von Hand erfasst, die dasselbe Geld sein kann. Ist sie es, den Eingang mit ihr verknüpfen, sonst zusätzlich verbuchen. Weicht der Betrag ab oder kam das Geld in mehreren Teilen, zuerst die erfasste Zahlung im Jahreskonto berichtigen oder löschen und die Datei erneut hochladen.</p>{{end}}
+	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import kann sie schon enthalten, auch aus einem anderen Dateiformat. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
+	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Für den Nachbarn ist schon eine Zahlung von Hand erfasst, die dasselbe Geld sein kann. Ist sie es, den Eingang mit ihr verknüpfen, sonst zusätzlich verbuchen. Kommen mehrere Eingänge infrage, warten alle, auch wenn nur einer zu ihr gehört. Weicht der Betrag ab oder kam das Geld in mehreren Teilen, zuerst die erfasste Zahlung im Jahreskonto berichtigen oder löschen und die Datei erneut hochladen.</p>{{end}}
 	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
 	{{if .Unreadable}}<p class="muted small"><strong>{{.Unreadable}} Eintrag/Einträge ohne eindeutigen Eurobetrag wurden ausgelassen.</strong> Bitte in der Bankdatei prüfen und Zahlungen bei Bedarf von Hand verbuchen.</p>{{end}}
