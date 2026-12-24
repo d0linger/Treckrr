@@ -6,7 +6,7 @@
 	if (!form) return;
 	var unified = form.treckrrBooking || null;
 
-	var round2 = function (n) { return Math.round(n * 100) / 100; };
+	var amount = window.TreckrrMoney.amount;
 	var fmt = function (n) {
 		return n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
 	};
@@ -194,9 +194,8 @@
 	// machine shares, the fuel adjustment in force and a price agreement, in the
 	// same order and rounding as before.
 	function rateFor(sel, adjustment, term) {
-		var rate = round2(round2(sel.ps * sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
-		if (term) rate = Math.round(rate * (100 - term.pct)) / 100;
-		return rate;
+		var rate = amount(1, amount(sel.ps, sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
+		return term ? amount(rate, 1 - term.pct / 100) : rate;
 	}
 
 	// Rate plate ("Typenschild"): shows which parts make up the hourly rate. The
@@ -222,7 +221,7 @@
 			return;
 		}
 		if (sel.hasTractor) linesEl.appendChild(plateRow(sel.tractorName || "Traktor",
-			plain(sel.ps) + " PS × " + fmt(sel.loadCost) + (sel.loadName ? " (" + sel.loadName + ")" : ""), fmt(round2(sel.ps * sel.loadCost)) + "/h"));
+			plain(sel.ps) + " PS × " + fmt(sel.loadCost) + (sel.loadName ? " (" + sel.loadName + ")" : ""), fmt(amount(sel.ps, sel.loadCost)) + "/h"));
 		sel.machineIds.forEach(function (id) {
 			var m = byId(pricing.machines, id);
 			if (m) linesEl.appendChild(plateRow(m.name || "Maschine", m.width ? plain(m.width) + " AB × " + fmt(m.cost_per_ab) : "", fmt(m.rate) + "/h"));
@@ -368,7 +367,7 @@
 		if (unified && !unified.standard()) { unified.update(); return; }
 		if (!isHours()) {
 			var q = decVal(qtyEl), p = decVal(unitPriceEl);
-			if (qtyCostEl) qtyCostEl.textContent = (q > 0 && p > 0) ? fmt(round2(q * p)) : "–";
+			if (qtyCostEl) qtyCostEl.textContent = (q > 0 && p > 0) ? fmt(amount(q, p)) : "–";
 			if (noTractorNote) noTractorNote.hidden = true;
 			if (unified) unified.update();
 			return;
@@ -388,8 +387,9 @@
 		renderLines(sel, adjustment, term);
 		rateEl.textContent = fmt(rate) + " / h";
 		var hours = billedHours(parseFloat((hoursEl.value || "0").replace(",", ".")));
-		costEl.textContent = hours > 0 ? fmt(round2(hours * rate)) : "–";
-		if (unified) unified.update(hours > 0 ? round2(hours * rate) : null, rate, adjustment, hours > 0 ? hours : null, term);
+		var cost = hours > 0 ? amount(hours, rate) : null;
+		costEl.textContent = cost === null ? "–" : fmt(cost);
+		if (unified) unified.update(cost, rate, adjustment, hours > 0 ? hours : null, term);
 	}
 
 	function applyMode() {

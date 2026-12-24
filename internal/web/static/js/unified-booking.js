@@ -22,7 +22,8 @@
 	var catalogEquipment = function () { return kind.value === "equipment" && mode.value !== "free"; };
 	var standard = function () { return catalogEquipment() || key() === "quantity:out"; };
 	var positive = function (n) { return Number.isFinite(n) && n > 0; };
-	var round = function (n) { return Math.round((n + Number.EPSILON) * 100) / 100; };
+	var amountOf = window.TreckrrMoney.amount;
+	var round = function (n) { return amountOf(1, n); };
 	var fmt = function (n) { return n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €"; };
 	var rowField = function (row, name) { return row.querySelector('[name="' + name + '"]'); };
 	var personRows = function () { return Array.from(rows.querySelectorAll("[data-person-row]")); };
@@ -142,7 +143,7 @@
 	function updatePreview(cost, rate, adjustment, billedHours, term) {
 		if (arguments.length) { machineCost = cost; machineRate = rate; machineAdjustment = adjustment || null; machineHours = billedHours || null; machineTerm = term || null; }
 		var lines = [], total = 0, valid = true;
-		var add = function (label, qty, price) { if (!positive(qty) || !positive(price)) { valid = false; return; } var amount = round(qty * price); total = round(total + amount); lines.push({ label: label, qty: qty, price: price, amount: amount }); };
+		var add = function (label, qty, price) { if (!positive(qty) || !positive(price)) { valid = false; return; } var amount = amountOf(qty, price); total = round(total + amount); lines.push({ label: label, qty: qty, price: price, amount: amount }); };
 		if (kind.value === "fixed") add("Material / Pauschale", 1, number("amount"));
 		else if (kind.value === "quantity") add("Mengenleistung · " + (unit.value === "__custom" ? value("unit_custom") : unit.value), number("quantity"), number("unit_price"));
 		else if (kind.value === "equipment") { if (catalogEquipment()) { if (positive(machineCost) && positive(machineRate)) add("Maschinenleistung" + (machineAdjustment && positive(machineAdjustment.amount) ? " inkl. " + machineAdjustment.label + " (+" + fmt(machineAdjustment.amount) + "/h)" : "") + (machineTerm ? " abzgl. " + machineTerm.pct.toLocaleString("de-DE") + " % " + machineTerm.label : ""), positive(machineHours) ? machineHours : number("hours"), machineRate); else valid = false; } else add(value("partner_label") || "Maschinenleistung", number("hours"), number("partner_rate")); }

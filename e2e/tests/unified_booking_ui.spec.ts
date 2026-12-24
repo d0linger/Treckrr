@@ -530,6 +530,45 @@ test("the preview applies the neighbor price term to own catalog hours only", as
   await expect(form.locator("[data-booking-preview]")).not.toContainText("Familienrabatt");
 });
 
+/** Floating point puts some products just below half a cent, so the preview showed one cent less than was booked. */
+test("the preview rounds to the cent like the server", async ({ page }) => {
+  const form = await mockPage(page, false, [
+    { effective_from: "2026-01-01", label: "Dieselzuschlag", amount: 0.58 },
+    { effective_from: "2026-10-01", label: "Dieselzuschlag", amount: 0.3 },
+  ], `data-price-terms='[{"from":"2026-10-01","pct":15,"label":"Familienrabatt"}]'`);
+  const total = form.locator(".booking-preview__total");
+  await ownEquipment(form);
+  await form.locator('[name="hours"]').fill("1.25");
+  await expect(form.locator("[data-rate]")).toHaveText(/46,58/);
+  await expect(form.locator("[data-cost]")).toHaveText("58,23 €"); // 58.225
+  await expect(total).toContainText("58,23 €");
+  await form.locator('[name="entry_date"]').fill("2026-10-01");
+  await expect(form.locator("[data-rate]")).toHaveText(/39,36/); // 46.30 less 15 % is 39.355
+
+  await form.locator('[name="booking_kind"]').selectOption("quantity");
+  await form.locator('[name="quantity"]').fill("1.25");
+  await form.locator('[name="unit_price"]').fill("45.98");
+  await expect(form.locator("[data-qty-cost]")).toHaveText("57,48 €"); // 57.475
+  await expect(total).toContainText("57,48 €");
+  await form.locator('[name="booking_kind"]').selectOption("labor");
+  await form.locator("[data-person-details]").evaluate(element => { (element as HTMLDetailsElement).open = true; });
+  await person(form).locator('[name="person_name"]').fill("Helfer");
+  await person(form).locator('[name="person_hours"]').fill("1.25");
+  await person(form).locator('[name="person_rate"]').fill("45.98");
+  await expect(total).toContainText("57,48 €");
+
+  // Every rate up to 150 € for up to twelve hours in quarters, against whole numbers.
+  expect(await page.evaluate(() => {
+    const amount = (window as unknown as { TreckrrMoney: { amount(quantity: number, price: number): number } }).TreckrrMoney.amount;
+    let wrong = 0;
+    for (let quarters = 1; quarters <= 48; quarters++) for (let cents = 1; cents <= 15000; cents++) {
+      const roundedCents = Math.floor((quarters * cents + 2) / 4);
+      if (Math.round(amount(quarters / 4, cents / 100) * 100) !== roundedCents) wrong++;
+    }
+    return wrong;
+  })).toBe(0);
+});
+
 /** The on-site pad writes a PNG into the posted form, clears on demand and never rides along with incoming work. */
 test("the signature pad fills its fields for own work only", async ({ page }) => {
   const form = await mockPage(page);
