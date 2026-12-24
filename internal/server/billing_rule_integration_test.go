@@ -58,8 +58,8 @@ func TestBillingRuleIntegration(t *testing.T) {
 	if !strings.Contains(form, `data-billing-increment="0.25"`) || !strings.Contains(form, "auf 0,25 h aufgerundet") {
 		t.Error("booking form neither passes the rule to the preview nor explains it")
 	}
-	if _, page := public.get(portal); !strings.Contains(page, "Abgerechnet wird die tatsächliche Zeit, auf 0,25 h aufgerundet, mindestens 1 h je Einsatz.") {
-		t.Error("the portal does not name the rule the neighbor is billed by")
+	if _, page := public.get(portal); !strings.Contains(page, "Abgerechnet wird die tatsächliche Zeit, bei Maschinen auf 0,25 h aufgerundet, mindestens 1 h je Einsatz.") {
+		t.Error("the portal does not name the rule for machine hours")
 	}
 
 	legacy("2026-04-02", "2.1")
