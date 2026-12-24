@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -251,7 +252,8 @@ func confirmRecurringRun(ctx context.Context, tx *sql.Tx) error {
 // withoutDeletedEquipment drops the references to a rig, tractor, load level or
 // machine that no longer exists. The template keeps its price and labels, but
 // entries has foreign keys: a dead ID would fail every run of the rule, and the
-// work would silently never be booked.
+// work would silently never be booked. Without one of its machines it keeps
+// none: a recalculation would take the rest for the whole rig.
 func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTemplate) (models.RecurTemplate, error) {
 	if t.GespannID == nil && t.TractorID == nil && t.LoadLevelID == nil && len(t.MachineIDs) == 0 {
 		return t, nil
@@ -286,13 +288,9 @@ func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTempl
 			*id = nil
 		}
 	}
-	machines := make([]int64, 0, len(t.MachineIDs))
-	for _, id := range t.MachineIDs {
-		if live[item{"machine", id}] {
-			machines = append(machines, id)
-		}
+	if slices.ContainsFunc(t.MachineIDs, func(id int64) bool { return !live[item{"machine", id}] }) {
+		t.MachineIDs = nil
 	}
-	t.MachineIDs = machines
 	return t, nil
 }
 
