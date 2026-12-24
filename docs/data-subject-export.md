@@ -20,7 +20,7 @@ to the operator and recipient.
 | `statement_shares`, `statement_feedback` | Running-statement link metadata (no tokens or hashes) and the neighbour's confirmations/objections with the line they referred to |
 | `neighbor_portal_shares`, `neighbor_portal_events`, `neighbor_portal_requests` | Under `neighbor_portal`, independent of billing years: portal link metadata with its permissions (no tokens or hashes), the access log, and every job request, machine-use report and contact-change proposal with the operator's answer, the neighbour's reply and the decision. Feedback filed through the portal is part of `statement_feedback` and `invoice_feedback` of its year |
 | `payment_plans`, `dunning_notices` | Installment notes/amounts/dates and recorded reminder details |
-| `recurring_entries` | Subject-scoped templates, cadence, next/last run, active state and creation time, independent of billing-year membership |
+| `recurring_entries` | Subject-scoped templates, cadence, next/last run, active state and creation time, independent of billing-year membership. A template that cannot be read is included as stored, under `raw_template` |
 | `mail_outbox` | Subject-scoped pending/failed/sent correspondence, status/timing and attachment name/type/byte count, including messages without a billing year |
 
 The additional payment accessor is export-only. Deleted payments remain excluded
