@@ -271,9 +271,19 @@ func TestImportedElsewhere(t *testing.T) {
 	} {
 		credit := bankimport.Txn{Date: day(10), Amount: decimal.RequireFromString("100"), IBAN: tc.iban}
 		others := []store.ImportedCredit{{NeighborID: 1, Date: day(10), Amount: credit.Amount, PayerIBAN: tc.imported, ByHand: tc.byHand}}
-		if got := importedElsewhere(credit, tc.neighborID, others); got != tc.want {
+		if got := importedElsewhere(credit, tc.neighborID, others) != nil; got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+	// Of several, the preview names the one on the same account, then the closest.
+	credit := bankimport.Txn{Date: day(10), Amount: decimal.RequireFromString("100")}
+	others := []store.ImportedCredit{{NeighborID: 1, Date: day(7), Amount: credit.Amount}, {NeighborID: 2, Date: day(10), Amount: credit.Amount, ByHand: true},
+		{NeighborID: 1, Date: day(12), Amount: credit.Amount}}
+	if got := importedElsewhere(credit, 1, others); got != &others[2] {
+		t.Errorf("credit of neighbor 1: %+v", got)
+	}
+	if got := importedElsewhere(credit, 0, others); got != &others[1] {
+		t.Errorf("credit of an unknown payer: %+v", got)
 	}
 	imported := []store.ImportedCredit{{NeighborID: 1, Date: day(10), Amount: decimal.RequireFromString("100")}}
 	for _, tc := range []struct {
@@ -291,7 +301,7 @@ func TestImportedElsewhere(t *testing.T) {
 		{"another amount", day(10), "100.01", 1, false},
 		{"no date", time.Time{}, "100", 1, false},
 	} {
-		if got := importedElsewhere(bankimport.Txn{Date: tc.on, Amount: decimal.RequireFromString(tc.amount)}, tc.neighborID, imported); got != tc.want {
+		if got := importedElsewhere(bankimport.Txn{Date: tc.on, Amount: decimal.RequireFromString(tc.amount)}, tc.neighborID, imported) != nil; got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}

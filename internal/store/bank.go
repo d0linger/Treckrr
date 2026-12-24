@@ -72,12 +72,14 @@ func (s *Store) SeenPaymentHashes(ctx context.Context, hashes []string) (map[str
 
 // ImportedCredit is a credit that an earlier import booked or linked.
 type ImportedCredit struct {
-	Hash       string
-	NeighborID int64
-	Date       time.Time
-	Amount     decimal.Decimal
-	PayerIBAN  string
-	ByHand     bool // the operator chose the account
+	Hash         string
+	NeighborID   int64
+	NeighborName string
+	Year         int
+	Date         time.Time
+	Amount       decimal.Decimal
+	PayerIBAN    string
+	ByHand       bool // the operator chose the account
 }
 
 // ListImportedCredits returns the credits that earlier imports put on an account
@@ -85,15 +87,16 @@ type ImportedCredit struct {
 // no link, see recordedOnly.
 func (s *Store) ListImportedCredits(ctx context.Context, from, to time.Time) ([]ImportedCredit, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT hash, neighbor_id, day, amount, payer_iban, by_hand FROM (
-			SELECT i.hash, p.neighbor_id, COALESCE(r.transaction_date, p.paid_on) AS day, p.amount,
+		SELECT hash, neighbor_id, n.name, y.year, day, amount, payer_iban, by_hand FROM (
+			SELECT i.hash, p.neighbor_id, p.billing_year_id, COALESCE(r.transaction_date, p.paid_on) AS day, p.amount,
 			       COALESCE(r.payer_iban, '') AS payer_iban, COALESCE(r.match_method NOT IN ($3,$4), FALSE) AS by_hand
 			  FROM payment_imports i JOIN payments p ON p.id=i.payment_id
 			  LEFT JOIN payment_import_rows r ON r.id=i.row_id
 			UNION ALL
-			SELECT i.hash, p.neighbor_id, p.paid_on, p.amount, '', FALSE
+			SELECT i.hash, p.neighbor_id, p.billing_year_id, p.paid_on, p.amount, '', FALSE
 			  FROM payment_imports i JOIN payments p ON p.created_at=i.imported_at
 			 WHERE i.payment_id IS NULL) credits
+		  JOIN neighbors n ON n.id=neighbor_id JOIN billing_years y ON y.id=billing_year_id
 		 WHERE day BETWEEN $1::date AND $2::date
 		 ORDER BY day, hash`, from, to, MatchReference, MatchIBAN)
 	if err != nil {
@@ -103,7 +106,7 @@ func (s *Store) ListImportedCredits(ctx context.Context, from, to time.Time) ([]
 	var out []ImportedCredit
 	for rows.Next() {
 		var c ImportedCredit
-		if err := rows.Scan(&c.Hash, &c.NeighborID, &c.Date, &c.Amount, &c.PayerIBAN, &c.ByHand); err != nil {
+		if err := rows.Scan(&c.Hash, &c.NeighborID, &c.NeighborName, &c.Year, &c.Date, &c.Amount, &c.PayerIBAN, &c.ByHand); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

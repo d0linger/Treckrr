@@ -332,11 +332,12 @@ func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
 		first  func(e *recordedImport, iban string) string
 		byHand bool // the operator assigned it to the invoice
 		second func(e *recordedImport) string
-		booked int // payments after both files
+		names  string // the account that the preview of the second file names
+		booked int    // payments after both files
 	}{
-		{"assigned to another neighbor by hand", func(*recordedImport, string) string { return "Hof;" }, true, func(*recordedImport) string { return "Hof" }, 1},
-		{"assigned by the account of the payer", func(_ *recordedImport, iban string) string { return "Hof;" + iban }, false, func(e *recordedImport) string { return e.invoice.PaymentReference }, 1},
-		{"another payer", func(*recordedImport, string) string { return "Hof;DE02120300000000202051" }, true, func(*recordedImport) string { return "Hof" }, 2},
+		{"assigned to another neighbor by hand", func(*recordedImport, string) string { return "Hof;" }, true, func(*recordedImport) string { return "Hof" }, "IT-Nachbar ", 1},
+		{"assigned by the account of the payer", func(_ *recordedImport, iban string) string { return "Hof;" + iban }, false, func(e *recordedImport) string { return e.invoice.PaymentReference }, "Payer ", 1},
+		{"another payer", func(*recordedImport, string) string { return "Hof;DE02120300000000202051" }, true, func(*recordedImport) string { return "Hof" }, "", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
@@ -373,8 +374,9 @@ func TestPaymentImportKnowsOtherAccountIntegration(t *testing.T) {
 			}
 			camt, _ := e.camt("2026-06-03", "50.00", tc.second(e), iban)
 			page := e.preview(camt)
-			if got := strings.Contains(page, ">evtl. bereits importiert<"); got != (tc.booked == 1) {
-				t.Errorf("the preview says that the credit may be imported already: %v", got)
+			hint := fmt.Sprintf(`>evtl. bereits importiert</span> <span class="muted small">Eingang vom 02.06.2026 bei %s%s, Abrechnungsjahr %d<`, tc.names, e.uname, e.year)
+			if got := strings.Contains(page, hint); got != (tc.booked == 1) {
+				t.Errorf("the preview names the credit that may be imported already: %v", got)
 			}
 			e.post("/payments/import", importForm(t, page))
 			if n := payments(); n != tc.booked {

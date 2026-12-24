@@ -53,8 +53,10 @@ type paymentImportRow struct {
 	InvoiceNumber   string
 	AlreadyImported bool
 	// MaybeImported marks a credit that an earlier import may have booked. Only
-	// the operator can tell, so it is never matched automatically.
+	// the operator can tell, so it is never matched automatically. Imported is
+	// that credit, if it came from another file.
 	MaybeImported bool
+	Imported      *store.ImportedCredit
 	// Suggested are the invoices named by a credit that is left to the operator,
 	// offered even when the list of recent invoices leaves them out.
 	Suggested []store.InvoiceRefTarget
@@ -234,26 +236,36 @@ func severalAccounts(invoices []store.InvoiceRefTarget) bool {
 // formats: one names the booking day, another the value day.
 const importedDaysApart = 5
 
-// importedElsewhere reports whether an earlier import may have booked the credit
-// from another file. The id of a credit depends on the format, so it does not
-// recognize it there. others are the imported credits that this file does not
-// list, and neighborID is whom the credit concerns, 0 if unknown.
-func importedElsewhere(t bankimport.Txn, neighborID int64, others []store.ImportedCredit) bool {
-	return slices.ContainsFunc(others, func(c store.ImportedCredit) bool {
+// importedElsewhere returns the credit that an earlier import booked from another
+// file and that may be this one, nil if there is none. The id of a credit depends
+// on the format, so it does not recognize it there. others are the imported
+// credits that this file does not list, and neighborID is whom the credit
+// concerns, 0 if unknown.
+func importedElsewhere(t bankimport.Txn, neighborID int64, others []store.ImportedCredit) *store.ImportedCredit {
+	var found *store.ImportedCredit
+	closest := 0
+	for i, c := range others {
 		days := int(c.Date.Sub(t.Date) / (24 * time.Hour))
-		if !c.Amount.Equal(t.Amount) || max(days, -days) > importedDaysApart {
-			return false
+		days = max(days, -days)
+		if !c.Amount.Equal(t.Amount) || days > importedDaysApart {
+			continue
 		}
-		if neighborID == 0 || neighborID == c.NeighborID {
-			return true
+		if neighborID != 0 && neighborID != c.NeighborID {
+			// One file may lack the payer or the reference that the other one has.
+			samePayer := c.ByHand
+			if t.IBAN != "" && c.PayerIBAN != "" {
+				samePayer = t.IBAN == c.PayerIBAN
+			}
+			if !samePayer {
+				continue
+			}
+			days += importedDaysApart + 1 // less likely than any on the own account
 		}
-		// On another neighbor's account: one file may lack the payer or the
-		// reference that the other one has.
-		if t.IBAN != "" && c.PayerIBAN != "" {
-			return t.IBAN == c.PayerIBAN
+		if found == nil || days < closest {
+			found, closest = &others[i], days
 		}
-		return c.ByHand
-	})
+	}
+	return found
 }
 
 // importedCredits returns the credits that earlier imports booked in the period
@@ -332,7 +344,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 				row.Concerns = 0
 			}
 		}
-		row.MaybeImported = states[n] == bankimport.Unclear || states[n] == bankimport.New && importedElsewhere(t, row.Concerns, others)
+		if states[n] == bankimport.New {
+			row.Imported = importedElsewhere(t, row.Concerns, others)
+		}
+		row.MaybeImported = states[n] == bankimport.Unclear || row.Imported != nil
 		switch {
 		case row.MaybeImported || severalAccounts(named):
 			row.Suggested = named

@@ -33,7 +33,7 @@
 	{{end}}
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
-	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import kann sie schon enthalten, auch aus einem anderen Dateiformat. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
+	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import kann sie schon enthalten, auch aus einem anderen Dateiformat. Bitte im Jahreskonto prüfen, beim angezeigten Nachbarn, und nur zuweisen, wenn es eine andere Zahlung ist.</p>{{end}}
 	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Für den Nachbarn ist schon eine Zahlung von Hand erfasst, die dasselbe Geld sein kann. Ist sie es, den Eingang mit ihr verknüpfen, sonst zusätzlich verbuchen. Kommen mehrere Eingänge infrage, warten alle, auch wenn nur einer zu ihr gehört. Weicht der Betrag ab oder kam das Geld in mehreren Teilen, zuerst die erfasste Zahlung im Jahreskonto berichtigen oder löschen und die Datei erneut hochladen.</p>{{end}}
 	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
@@ -61,14 +61,15 @@
 								<option value="{{.Extra}}">zusätzlich verbuchen: {{.NeighborName}}{{with .InvoiceNumber}} · {{.}}{{end}}</option>
 							</select>
 							{{else if or $.Assignable .Suggested .Links}}
-							{{if .MaybeImported}}<input type="hidden" name="warned_{{.Txn.Hash}}" value="1"><span class="tag tag--open">evtl. bereits importiert</span>{{end}}
+							{{if .MaybeImported}}<input type="hidden" name="warned_{{.Txn.Hash}}" value="1">{{template "maybe-imported" .}}{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
 								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck){{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}
 								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
 								{{range $.Assignable}}{{if not ($row.Suggests .ID)}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}{{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}{{end}}
 							</select>
-							{{else}}<span class="tag tag--open">{{if .MaybeImported}}evtl. bereits importiert{{else}}keine Rechnung gefunden{{end}}</span>{{end}}
+							{{else if .MaybeImported}}{{template "maybe-imported" .}}
+							{{else}}<span class="tag tag--open">keine Rechnung gefunden</span>{{end}}
 						</td>
 					</tr>
 					{{end}}
@@ -83,3 +84,5 @@
 	{{end}}
 </section>
 {{end}}
+
+{{define "maybe-imported"}}<span class="tag tag--open">evtl. bereits importiert</span>{{with .Imported}} <span class="muted small">Eingang vom {{date .Date}} bei {{.NeighborName}}, Abrechnungsjahr {{.Year}}</span>{{end}}{{end}}
