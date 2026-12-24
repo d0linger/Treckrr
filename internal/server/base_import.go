@@ -13,6 +13,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
+	"github.com/d0linger/treckrr/internal/web"
 )
 
 // A rate list (Bemessungsgrundlage) arrives every few years and used to be typed
@@ -302,7 +303,24 @@ type rateListPreview struct {
 	Removed                    []rateRemoved
 	New, Changed, Same, Errors int
 	SourceName                 string
+	FuelAdjustments            []models.FuelAdjustment // taken over from the comparison basis
 	Valid                      bool
+}
+
+// FuelAdjustmentText names the surcharges that the new basis takes over.
+func (p rateListPreview) FuelAdjustmentText() string { return fuelAdjustmentText(p.FuelAdjustments) }
+
+// fuelAdjustmentText lists surcharges as "Dieselzuschlag +4,20 €/h ab 01.01.2027".
+func fuelAdjustmentText(adjustments []models.FuelAdjustment) string {
+	parts := make([]string, 0, len(adjustments))
+	for _, a := range adjustments {
+		sign := ""
+		if a.AmountPerH.IsPositive() {
+			sign = "+"
+		}
+		parts = append(parts, a.Label+" "+sign+web.Money(a.AmountPerH)+"/h ab "+web.Date(a.EffectiveFrom))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // diffRateList marks every valid row as new, changed or unchanged against the
@@ -676,6 +694,7 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		loads    []models.LoadLevel
 		tractors []models.Tractor
 		machines []models.Machine
+		carried  []models.FuelAdjustment
 		source   string
 	)
 	if req.SourceID > 0 {
@@ -693,9 +712,14 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		if machines, err = s.store.ListMachines(r.Context(), req.SourceID); err != nil {
 			return rateListPreview{}, "", err
 		}
+		adjustments, err := s.store.ListFuelAdjustments(r.Context(), req.SourceID)
+		if err != nil {
+			return rateListPreview{}, "", err
+		}
+		carried = store.CarriedFuelAdjustments(adjustments, req.Year)
 	}
 	preview := diffRateList(rows, loads, tractors, machines)
-	preview.SourceName = source
+	preview.SourceName, preview.FuelAdjustments = source, carried
 	return preview, "", nil
 }
 
@@ -758,8 +782,12 @@ func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) 
 	}
 	detail := req.Name + " · aus Preisliste: " + strconv.Itoa(preview.New) + " neu, " + strconv.Itoa(preview.Changed) +
 		" geändert, " + strconv.Itoa(preview.Same) + " unverändert, " + strconv.Itoa(len(preview.Removed)) + " entfallen"
-	s.audit(r, "import", "base", result.BaseID, detail)
 	msg := "Bemessungsgrundlage " + strconv.Itoa(req.Year) + " aus der Preisliste angelegt."
+	if carried := fuelAdjustmentText(result.FuelAdjustments); carried != "" {
+		detail += " · übernommen: " + carried
+		msg += " Übernommen: " + carried + "."
+	}
+	s.audit(r, "import", "base", result.BaseID, detail)
 	if result.Gespanne > 0 {
 		msg += " " + strconv.Itoa(result.Gespanne) + " Gespann(e) übernommen."
 	}

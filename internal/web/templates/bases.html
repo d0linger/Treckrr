@@ -108,7 +108,7 @@
 	</details>
 	{{if .Bases}}<details class="card disclosure" id="anpassen">
 		<summary>Neue Grundlage mit Preisanpassung (%)</summary>
-		<p class="muted small">Übernimmt eine bestehende Grundlage mit allen Traktoren, Maschinen und Gespannen und erhöht oder senkt die Kosten je PS·h und je m·h um einen Prozentsatz. Vor dem Anlegen zeigt eine Vorschau jede geänderte Position; die Ausgangsgrundlage bleibt unverändert.</p>
+		<p class="muted small">Übernimmt eine bestehende Grundlage mit allen Traktoren, Maschinen und Gespannen und erhöht oder senkt die Kosten je PS·h und je m·h um einen Prozentsatz. Eine geltende Diesel- &amp; Betriebsmittelanpassung kommt unverändert mit. Vor dem Anlegen zeigt eine Vorschau jede geänderte Position; die Ausgangsgrundlage bleibt unverändert.</p>
 		<form method="post" action="/bases/uplift/preview" class="form">
 			<div class="form__grid">
 				<label class="field"><span>Ausgangsgrundlage</span>
@@ -129,7 +129,7 @@
 			<div class="form__grid">
 				<label class="field"><span>Preisliste (CSV, Semikolon)</span><input class="input" type="file" name="file" accept=".csv,text/csv" required></label>
 				<label class="field"><span>Gültig ab (Jahr)</span><input class="input" type="number" name="year" min="1900" max="3000" value="{{if .NextYear}}{{.NextYear}}{{end}}" required></label>
-				<label class="field"><span>Vergleichen mit (Gespanne übernehmen)</span>
+				<label class="field"><span>Vergleichen mit (Gespanne und Zuschläge übernehmen)</span>
 					<select class="select" name="source_base_id">
 						<option value="">— ohne Vergleich —</option>
 						{{range .Bases}}<option value="{{.ID}}">{{.Year}} — {{.Name}}</option>{{end}}
