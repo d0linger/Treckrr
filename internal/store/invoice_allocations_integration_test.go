@@ -349,7 +349,7 @@ func TestMultiInvoiceAllocationReversalIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if booked, err := f.store.ImportPayment(t.Context(), rows[0], hash, f.yearID, f.neighborID, f.first.ID, dec("100"), day(2026, 9, 11), "Synthetic import"); err != nil || !booked {
+	if booked, err := f.store.ImportPayment(t.Context(), rows[0], hash, f.yearID, f.neighborID, f.first.ID, dec("100"), day(2026, 9, 11), "Synthetic import", time.Now()); err != nil || !booked {
 		t.Fatalf("import booked=%t err=%v", booked, err)
 	}
 	if _, err := f.store.RecordPayment(t.Context(), store.PaymentInput{

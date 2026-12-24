@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/d0linger/treckrr/internal/bankimport"
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -55,6 +57,13 @@ type paymentImportRow struct {
 	// Changed marks a credit whose assignment in the preview no longer holds. It
 	// is not booked, whatever the statement would match now.
 	Changed bool
+	// Recorded is a payment recorded by hand that may be this credit. The row
+	// keeps the assignment that was found, but is not Matched (see hold).
+	Recorded *store.RecordedPayment
+	// Links are the recorded payments that the operator can link the credit to
+	// instead of booking it. LinkTo is the chosen one.
+	Links  []store.RecordedPayment
+	LinkTo int64
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
@@ -63,6 +72,17 @@ func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
 	r.Matched, r.MatchedBy = true, by
 	r.NeighborID, r.NeighborName, r.YearID = t.NeighborID, t.NeighborName, t.YearID
 	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
+}
+
+// hold takes back an automatic assignment because of a recorded payment.
+func (r *paymentImportRow) hold(p store.RecordedPayment) {
+	r.Matched, r.MatchedBy, r.Recorded = false, "", &p
+}
+
+// link accounts for the credit with a recorded payment.
+func (r *paymentImportRow) link(p store.RecordedPayment) {
+	*r = paymentImportRow{Txn: r.Txn, MaybeImported: r.MaybeImported, MatchedBy: "manuell",
+		NeighborID: p.NeighborID, NeighborName: p.NeighborName, YearID: p.YearID, LinkTo: p.ID}
 }
 
 // assignField and the hash of a credit name its field in the preview form.
@@ -90,16 +110,38 @@ func (r paymentImportRow) Choice() string {
 	if !r.Matched {
 		return ""
 	}
-	return fmt.Sprintf("auto-%d-%d-%d", r.NeighborID, r.YearID, r.InvoiceID)
+	return "auto-" + r.target()
 }
 
+// Extra is the operator's choice to book a held credit after all, as money that
+// came in addition to the recorded payment.
+func (r paymentImportRow) Extra() string { return "extra-" + r.target() }
+
+func (r paymentImportRow) target() string {
+	return fmt.Sprintf("%d-%d-%d", r.NeighborID, r.YearID, r.InvoiceID)
+}
+
+// linkChoice and the ID of a recorded payment are the operator's choice to link
+// the credit to it.
+const linkChoice = "link-"
+
 // confirm holds the credit to what the preview submitted: the assignment shown
-// there, the invoice chosen by the operator, or none.
+// there, the invoice or recorded payment chosen by the operator, or none.
 func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.InvoiceRefTarget) {
 	field := assignField + r.Txn.Hash
 	choice := choices.Get(field)
 	if choice == r.Choice() {
 		return
+	}
+	if r.NeighborID != 0 && choice == r.Extra() {
+		r.Matched, r.MatchedBy, r.Recorded = true, "manuell", nil
+		return
+	}
+	for _, p := range r.Links {
+		if choice == linkChoice+itoa64(p.ID) {
+			r.link(p)
+			return
+		}
 	}
 	id, _ := strconv.ParseInt(choice, 10, 64)
 	if t, ok := issued[id]; ok {
@@ -168,11 +210,12 @@ func severalAccounts(invoices []store.InvoiceRefTarget) bool {
 // matchTxns resolves each transaction by the invoice reference in the remittance
 // text, then by the payer IBAN against the neighbor master data (choosing an
 // unambiguous billing-year account for FIFO). Already-imported credits are
-// flagged and never re-booked. A possibly imported one, or one naming invoices of
-// several accounts, is left to the operator. choices is the form submitted from
-// the preview (nil when rendering it): the commit books only what it confirms.
+// flagged and never re-booked. A possibly imported one, one naming invoices of
+// several accounts, or one that may already be recorded by hand is left to the
+// operator. choices is the form submitted from the preview (nil when rendering
+// it): the commit books only what it confirms.
 func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.Values) ([]paymentImportRow, int, error) {
-	// Three set queries for the WHOLE statement — the per-transaction path (an
+	// Four set queries for the WHOLE statement — the per-transaction path (an
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
 	// same again on commit. Matching itself happens here in Go.
@@ -188,6 +231,10 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	if err != nil {
 		return nil, 0, err
 	}
+	recorded, err := s.store.ListRecordedPayments(r.Context())
+	if err != nil {
+		return nil, 0, err
+	}
 	// An IBAN identifies a neighbor, not a chosen invoice. It is an automatic
 	// account match only when that neighbor has one invoiced year.
 	patterns := refPatterns(targets)
@@ -198,7 +245,6 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	}
 
 	rows := make([]paymentImportRow, 0, len(txns))
-	importable := 0
 	states := bankimport.ImportStates(txns, seen)
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported,
@@ -216,13 +262,29 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 				row.assign(account, "IBAN")
 			}
 		}
-		if choices != nil && !row.AlreadyImported {
-			row.confirm(choices, issued)
+		rows = append(rows, row)
+	}
+	open := make(map[string]decimal.Decimal) // by paymentImportRow.target
+	err = holdRecorded(rows, recorded, func(row paymentImportRow) (decimal.Decimal, error) {
+		amount, known := open[row.target()]
+		if known {
+			return amount, nil
 		}
-		if row.Importable() {
+		amount, err := s.store.InvoicesOpen(r.Context(), row.YearID, row.NeighborID, row.InvoiceID)
+		open[row.target()] = amount
+		return amount, err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	importable := 0
+	for i := range rows {
+		if choices != nil && !rows[i].AlreadyImported {
+			rows[i].confirm(choices, issued)
+		}
+		if rows[i].Importable() {
 			importable++
 		}
-		rows = append(rows, row)
 	}
 	return rows, importable, nil
 }
@@ -330,16 +392,24 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		redirect(w, r, "/payments/import")
 		return
 	}
+	// Parked before the matching: its time then bounds what the preview shows, so
+	// the commit can tell which payments were recorded later.
+	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadPayment, s.currentUserID(r), 0, raw)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
 	rows, importable, err := s.matchTxns(r, txns, nil)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
 	// Offer manual assignment for whatever stayed unmatched.
-	unmatched, maybeImported := false, false
+	unmatched, maybeImported, maybeRecorded := false, false, false
 	for _, row := range rows {
-		unmatched = unmatched || !row.Matched && !row.AlreadyImported
+		unmatched = unmatched || !row.Matched && !row.AlreadyImported && row.Recorded == nil
 		maybeImported = maybeImported || row.MaybeImported
+		maybeRecorded = maybeRecorded || row.Recorded != nil
 	}
 	data := s.newPage(w, r, "Zahlungs-Import Vorschau", "payimport")
 	if unmatched {
@@ -350,22 +420,22 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		}
 		data["Assignable"] = assignable
 	}
-	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadPayment, s.currentUserID(r), 0, raw)
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
 	data["Rows"] = rows
 	data["Importable"] = importable
 	data["Total"] = len(rows)
 	data["Excluded"] = excluded
 	data["MaybeImported"] = maybeImported
+	data["MaybeRecorded"] = maybeRecorded
 	data["UploadToken"] = token
 	s.render(w, r, "payment_import", data)
 }
 
-// msgAssignmentChanged is the reason for not booking a paymentImportRow.Changed.
-const msgAssignmentChanged = "Zuordnung hat sich seit der Vorschau geändert"
+const (
+	// msgAssignmentChanged is the reason for not booking a paymentImportRow.Changed.
+	msgAssignmentChanged = "Zuordnung hat sich seit der Vorschau geändert"
+	// msgMaybeRecorded is the reason for leaving a paymentImportRow.Recorded.
+	msgMaybeRecorded = "Zahlung evtl. bereits erfasst"
+)
 
 // paymentImportSkip is a credit the commit could not book, with the reason.
 type paymentImportSkip struct {
@@ -387,27 +457,44 @@ func paymentImportSkipReason(err error) (string, bool) {
 		return "Abrechnungsjahr abgeschlossen", true
 	case errors.Is(err, store.ErrInvoiceLocked):
 		return "Rechnung gesperrt", true
+	case errors.Is(err, store.ErrPaymentRecordedSince):
+		return "Zahlung inzwischen von Hand erfasst", true
+	case errors.Is(err, store.ErrRecordedPaymentChanged):
+		return "Erfasste Zahlung inzwischen geändert oder schon verknüpft", true
 	}
 	return "", false
 }
 
-// paymentImportSummary is the commit's flash text: booked count first, then
-// every skipped credit with its reason (the first few by name).
-func paymentImportSummary(booked int, skipped []paymentImportSkip) string {
-	msg := itoa(booked) + " Zahlung(en) importiert und zugeordnet."
-	if len(skipped) == 0 {
+// paymentImportResult counts what became of the credits of one statement.
+type paymentImportResult struct {
+	Booked, Linked int
+	Waiting        int // may already be recorded, see holdRecorded
+	Skipped        []paymentImportSkip
+}
+
+// Summary is the commit's flash text: booked count first, then every skipped
+// credit with its reason (the first few by name).
+func (res paymentImportResult) Summary() string {
+	msg := itoa(res.Booked) + " Zahlung(en) importiert und zugeordnet."
+	if res.Linked > 0 {
+		msg += " " + itoa(res.Linked) + " mit einer erfassten Zahlung verknüpft."
+	}
+	if res.Waiting > 0 {
+		msg += " " + itoa(res.Waiting) + " nicht verbucht, weil evtl. bereits erfasst."
+	}
+	if len(res.Skipped) == 0 {
 		return msg
 	}
 	const named = 5
 	parts := make([]string, 0, named)
-	for i, sk := range skipped {
+	for i, sk := range res.Skipped {
 		if i == named {
 			parts = append(parts, "…")
 			break
 		}
 		parts = append(parts, sk.Label+" ("+sk.Reason+")")
 	}
-	return msg + " " + itoa(len(skipped)) + " übersprungen: " + strings.Join(parts, ", ") + "."
+	return msg + " " + itoa(len(res.Skipped)) + " übersprungen: " + strings.Join(parts, ", ") + "."
 }
 
 // handlePaymentImportCommit re-parses the statement parked by the preview and
@@ -426,7 +513,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	raw, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
+	upload, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, "/payments/import")
@@ -435,7 +522,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	txns, perr := bankimport.Parse(raw)
+	txns, perr := bankimport.Parse(upload.Content)
 	if perr != nil {
 		s.setFlash(w, r, "error", perr.Error())
 		redirect(w, r, "/payments/import")
@@ -459,6 +546,9 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			status, reason = store.PaymentImportDuplicate, "Bereits in einem früheren Import verbucht"
 		case row.Changed:
 			status, reason = store.PaymentImportUnmatched, msgAssignmentChanged
+		case row.LinkTo != 0:
+		case row.Recorded != nil:
+			status, reason = store.PaymentImportUnmatched, msgMaybeRecorded
 		case !row.Matched && row.MaybeImported:
 			status, reason = store.PaymentImportUnmatched, "Möglicherweise bereits importiert"
 		case !row.Matched:
@@ -471,7 +561,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			YearID: row.YearID, NeighborID: row.NeighborID, InvoiceID: row.InvoiceID,
 		})
 	}
-	sourceHash := sha256.Sum256(raw)
+	sourceHash := sha256.Sum256(upload.Content)
 	batchID, batchRowIDs, err := s.store.CreatePaymentImportBatch(
 		r.Context(), s.currentUserID(r), fmt.Sprintf("%x", sourceHash), batchRows,
 	)
@@ -479,10 +569,12 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows)
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, upload.Created)
 }
 
-func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow) {
+// commitPaymentImportBatch books or links the credits that rows assign. previewed
+// is when the operator saw them.
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, previewed time.Time) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
@@ -505,25 +597,32 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}()
-	booked := 0
-	var skipped []paymentImportSkip
-	for i, row := range rows {
-		if row.Changed {
-			skipped = append(skipped, paymentImportSkip{Label: deDecimal(row.Txn.Amount) + " €", Reason: msgAssignmentChanged})
+	// Atomic: hash + payment are booked together, so a failure never leaves the
+	// credit marked-imported-but-unbooked (which would skip it forever).
+	commit := func(rowID int64, row paymentImportRow) (bool, error) {
+		if row.LinkTo != 0 {
+			return s.store.LinkImportedPayment(r.Context(), rowID, row.Txn.Hash, row.LinkTo)
 		}
-		if !row.Importable() {
-			continue
-		}
-		note := bankImportNote(row.Txn.Reference)
 		// A statement without a parseable date carries the zero time; book it as
 		// received today. The de-dup hash is unaffected (it never uses time.Now()).
 		paidOn := row.Txn.Date
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		// Atomic: hash + payment are booked together, so a failure never leaves the
-		// credit marked-imported-but-unbooked (which would skip it forever).
-		fresh, err := s.store.ImportPayment(r.Context(), batchRowIDs[i], row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, note)
+		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), previewed)
+	}
+	var result paymentImportResult
+	for i, row := range rows {
+		if row.Changed {
+			result.Skipped = append(result.Skipped, paymentImportSkip{Label: deDecimal(row.Txn.Amount) + " €", Reason: msgAssignmentChanged})
+		}
+		if row.Recorded != nil {
+			result.Waiting++
+		}
+		if !row.Importable() && row.LinkTo == 0 {
+			continue
+		}
+		fresh, err := commit(batchRowIDs[i], row)
 		if err != nil {
 			reason, business := paymentImportSkipReason(err)
 			if !business {
@@ -538,17 +637,20 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 			if label == "" {
 				label = deDecimal(row.Txn.Amount) + " €"
 			}
-			skipped = append(skipped, paymentImportSkip{Label: label, Reason: reason})
+			result.Skipped = append(result.Skipped, paymentImportSkip{Label: label, Reason: reason})
 			if err := s.store.MarkPaymentImportRowSkipped(r.Context(), batchRowIDs[i], reason); err != nil {
 				reportFailure(err)
 				return
 			}
 			continue
 		}
-		if !fresh {
-			continue // a concurrent/earlier import already booked it
+		switch {
+		case !fresh: // a concurrent/earlier import already booked it
+		case row.LinkTo != 0:
+			result.Linked++
+		default:
+			result.Booked++
 		}
-		booked++
 	}
 	if err := finish(false); err != nil {
 		reportFailure(err)
@@ -556,10 +658,13 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 	}
 	finished = true
 	kind := "success"
-	if len(skipped) > 0 {
+	switch {
+	case len(result.Skipped) > 0:
 		kind = "error"
+	case result.Waiting > 0:
+		kind = "info"
 	}
-	s.setFlash(w, r, kind, paymentImportSummary(booked, skipped))
+	s.setFlash(w, r, kind, result.Summary())
 	redirect(w, r, resultURL)
 }
 

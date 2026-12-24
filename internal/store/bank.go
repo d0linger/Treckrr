@@ -139,10 +139,170 @@ func (s *Store) NeighborIBANMap(ctx context.Context) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
+// RecordedPayment is a payment that no bank import accounts for. A credit on a
+// statement may be the same money.
+type RecordedPayment struct {
+	ID, YearID, NeighborID int64
+	NeighborName           string
+	Amount                 decimal.Decimal
+	PaidOn                 time.Time
+}
+
+// recordedOnly selects such payments (alias p): received, not deleted, not
+// known to be cash or an offset, and in no import journal.
+const recordedOnly = `p.deleted_at IS NULL AND p.amount > 0 AND p.method NOT IN ('bar', 'verrechnung')
+	AND NOT EXISTS (SELECT 1 FROM payment_import_rows r WHERE r.payment_id=p.id)
+	AND NOT EXISTS (SELECT 1 FROM payment_imports i WHERE i.payment_id=p.id)`
+
+// ListRecordedPayments returns the payments that a bank credit may repeat,
+// oldest first. Erased neighbors are left out, as they are for the matching.
+func (s *Store) ListRecordedPayments(ctx context.Context) ([]RecordedPayment, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.id, p.billing_year_id, p.neighbor_id, n.name, p.amount, p.paid_on
+		  FROM payments p JOIN neighbors n ON n.id=p.neighbor_id
+		 WHERE NOT n.anonymized AND `+recordedOnly+`
+		 ORDER BY p.paid_on, p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RecordedPayment
+	for rows.Next() {
+		var p RecordedPayment
+		if err := rows.Scan(&p.ID, &p.YearID, &p.NeighborID, &p.NeighborName, &p.Amount, &p.PaidOn); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// InvoicesOpen returns what an invoice still lacks or, for invoice 0, all invoices
+// of the account together. An account that cannot be allocated counts as paid,
+// so that the caller asks instead of booking.
+func (s *Store) InvoicesOpen(ctx context.Context, yearID, neighborID, invoiceID int64) (decimal.Decimal, error) {
+	account, err := s.AccountInvoiceAllocations(ctx, yearID, neighborID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, errInvalidAllocationInput) {
+		return decimal.Zero, nil
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+	open := decimal.Zero
+	for _, invoice := range account.Invoices {
+		if invoiceID == 0 || invoice.InvoiceID == invoiceID {
+			open = open.Add(invoice.Remaining)
+		}
+	}
+	return open, nil
+}
+
+var (
+	// ErrPaymentRecordedSince refuses a credit when the operator recorded a
+	// payment of that neighbor after the preview, which could not show it.
+	ErrPaymentRecordedSince = errors.New("a payment was recorded since the preview")
+	// ErrRecordedPaymentChanged refuses to link a credit to a payment that was
+	// changed, deleted or linked meanwhile.
+	ErrRecordedPaymentChanged = errors.New("the recorded payment changed")
+)
+
+// claimImportRow reserves a pending row and its transaction for one outcome.
+// taken means that another import has the transaction; the row then says so. The
+// caller holds the account lock: erasure and reversal lock account, batch and
+// row in this order too.
+func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (taken bool, amount decimal.Decimal, err error) {
+	if err := touchImportBatch(ctx, tx, rowID); err != nil {
+		return false, amount, err
+	}
+	var batchID int64
+	var rowStatus string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT batch_id, status, amount FROM payment_import_rows
+		 WHERE id=$1 AND transaction_hash=$2 FOR UPDATE`, rowID, hash).Scan(&batchID, &rowStatus, &amount); errors.Is(err, sql.ErrNoRows) {
+		return false, amount, ErrNotFound
+	} else if err != nil {
+		return false, amount, err
+	}
+	if rowStatus != PaymentImportPending {
+		return false, amount, ErrNotFound
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO payment_imports (hash, batch_id, row_id)
+		VALUES ($1,$2,$3) ON CONFLICT (hash) DO NOTHING`, hash, batchID, rowID)
+	if err != nil {
+		return false, amount, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return false, amount, err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE payment_import_rows
+		   SET status='duplicate', reason='Bereits in einem anderen Import verbucht',
+		       reference='', payer_name='', payer_iban=''
+		 WHERE id=$1`, rowID)
+	return true, amount, err
+}
+
+// LinkImportedPayment accounts for a bank credit with a payment that the
+// operator had recorded before. It books nothing: the payment joins the import
+// journal, so neither the credit nor the payment is offered again. Returns false
+// when a concurrent import already took the credit, like ImportPayment.
+func (s *Store) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	yearID, neighborID, err := paymentAccount(ctx, tx, paymentID)
+	if err != nil {
+		return false, err
+	}
+	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, ErrNotFound
+	}
+	taken, amount, err := claimImportRow(ctx, tx, rowID, hash)
+	if err != nil {
+		return false, err
+	}
+	if taken {
+		return false, tx.Commit()
+	}
+	var paidOn time.Time
+	var method string
+	err = tx.QueryRowContext(ctx, `SELECT p.paid_on, p.method FROM payments p
+		WHERE p.id=$1 AND p.amount=$2 AND `+recordedOnly+` FOR UPDATE OF p`, paymentID, amount).Scan(&paidOn, &method)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrRecordedPaymentChanged
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE payment_imports SET payment_id=$2 WHERE hash=$1`, hash, paymentID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE payment_import_rows
+		   SET status='booked', payment_id=$2, billing_year_id=$3, neighbor_id=$4, invoice_id=NULL,
+		       reason='Mit erfasster Zahlung vom ' || to_char($5::date,'DD.MM.YYYY') || ' verknüpft, nicht erneut verbucht'
+		 WHERE id=$1`, rowID, paymentID, yearID, neighborID, paidOn); err != nil {
+		return false, err
+	}
+	if err := addAuditTx(ctx, tx, "payment_import_link", "payment", strconv.FormatInt(paymentID, 10),
+		paymentAuditState(amount, paidOn, method)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // ImportPayment books a bank credit and records its de-dup hash, payment and
 // batch-row outcome atomically. Returns false when a concurrent import already
 // booked the hash; that row is retained as a duplicate in its own batch.
-func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string) (bool, error) {
+// previewed is when the operator saw the credit next to the recorded payments.
+func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, previewed time.Time) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -157,7 +317,6 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Match erasure and reversal lock order: account, batch, then import row.
 	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
 	if err != nil {
 		return false, err
@@ -165,40 +324,20 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if !ok {
 		return false, ErrNotFound
 	}
-	if err := touchImportBatch(ctx, tx, rowID); err != nil {
-		return false, err
-	}
-	var batchID int64
-	var rowStatus string
-	if err := tx.QueryRowContext(ctx, `
-		SELECT batch_id, status FROM payment_import_rows
-		 WHERE id=$1 AND transaction_hash=$2 FOR UPDATE`, rowID, hash).Scan(&batchID, &rowStatus); errors.Is(err, sql.ErrNoRows) {
-		return false, ErrNotFound
-	} else if err != nil {
-		return false, err
-	}
-	if rowStatus != PaymentImportPending {
-		return false, ErrNotFound
-	}
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO payment_imports (hash, batch_id, row_id)
-		VALUES ($1,$2,$3) ON CONFLICT (hash) DO NOTHING`, hash, batchID, rowID)
+	taken, _, err := claimImportRow(ctx, tx, rowID, hash)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if n == 0 {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE payment_import_rows
-			   SET status='duplicate', reason='Bereits in einem anderen Import verbucht',
-			       reference='', payer_name='', payer_iban=''
-			 WHERE id=$1`, rowID); err != nil {
-			return false, err
-		}
+	if taken {
 		return false, tx.Commit()
+	}
+	var recordedSince bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM payments p
+		WHERE p.neighbor_id=$1 AND p.created_at >= $2 AND `+recordedOnly+`)`, neighborID, previewed).Scan(&recordedSince); err != nil {
+		return false, err
+	}
+	if recordedSince {
+		return false, ErrPaymentRecordedSince
 	}
 	if invoiceID != 0 {
 		var valid bool

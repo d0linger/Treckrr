@@ -143,7 +143,7 @@ func TestPaymentsRequireDate(t *testing.T) {
 			return err
 		},
 		"import": func() error {
-			_, err := st.ImportPayment(ctx, 1, "hash", yearID, neighborID, 0, dec("1"), zero, "")
+			_, err := st.ImportPayment(ctx, 1, "hash", yearID, neighborID, 0, dec("1"), zero, "", time.Now())
 			return err
 		},
 	} {

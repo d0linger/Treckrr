@@ -79,7 +79,8 @@ func TestImportCommitSkipReason(t *testing.T) {
 // TestPaymentImportSkipReasonAndSummary pins WEB-04: a refused credit is
 // reported by name, the rest of the statement is still booked.
 func TestPaymentImportSkipReasonAndSummary(t *testing.T) {
-	for _, err := range []error{store.ErrNeighborAnonymized, store.ErrNotFound, store.ErrYearCompleted, store.ErrInvoiceLocked} {
+	for _, err := range []error{store.ErrNeighborAnonymized, store.ErrNotFound, store.ErrYearCompleted, store.ErrInvoiceLocked,
+		store.ErrPaymentRecordedSince, store.ErrRecordedPaymentChanged} {
 		if _, ok := paymentImportSkipReason(fmt.Errorf("wrapped: %w", err)); !ok {
 			t.Errorf("%v not treated as a per-credit refusal", err)
 		}
@@ -87,12 +88,19 @@ func TestPaymentImportSkipReasonAndSummary(t *testing.T) {
 	if _, ok := paymentImportSkipReason(errors.New("connection reset")); ok {
 		t.Error("an infrastructure error was treated as a per-credit refusal")
 	}
-	msg := paymentImportSummary(2, []paymentImportSkip{{Label: "2026-001", Reason: "Nachbar anonymisiert"}})
-	if msg != "2 Zahlung(en) importiert und zugeordnet. 1 übersprungen: 2026-001 (Nachbar anonymisiert)." {
-		t.Errorf("summary = %q", msg)
-	}
-	if msg := paymentImportSummary(1, nil); msg != "1 Zahlung(en) importiert und zugeordnet." {
-		t.Errorf("clean summary = %q", msg)
+	for _, tc := range []struct {
+		result paymentImportResult
+		want   string
+	}{
+		{paymentImportResult{Booked: 2, Skipped: []paymentImportSkip{{Label: "2026-001", Reason: "Nachbar anonymisiert"}}},
+			"2 Zahlung(en) importiert und zugeordnet. 1 übersprungen: 2026-001 (Nachbar anonymisiert)."},
+		{paymentImportResult{Booked: 1}, "1 Zahlung(en) importiert und zugeordnet."},
+		{paymentImportResult{Linked: 2, Waiting: 3},
+			"0 Zahlung(en) importiert und zugeordnet. 2 mit einer erfassten Zahlung verknüpft. 3 nicht verbucht, weil evtl. bereits erfasst."},
+	} {
+		if msg := tc.result.Summary(); msg != tc.want {
+			t.Errorf("summary = %q, want %q", msg, tc.want)
+		}
 	}
 }
 

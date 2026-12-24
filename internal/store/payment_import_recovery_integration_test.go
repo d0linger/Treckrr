@@ -104,7 +104,7 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	book := func(ctx context.Context, id int64, row store.PaymentImportRowInput) (bool, error) {
-		return st.ImportPayment(ctx, id, row.TransactionHash, year, neighbor, 0, row.Amount, day(2026, 9, 1), "")
+		return st.ImportPayment(ctx, id, row.TransactionHash, year, neighbor, 0, row.Amount, day(2026, 9, 1), "", time.Now())
 	}
 	request, cancel := context.WithCancel(ctx)
 	if fresh, err := book(request, ids[0], rows[0]); err != nil || !fresh {

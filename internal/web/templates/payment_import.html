@@ -7,7 +7,7 @@
 	</div>
 
 	{{if not .Rows}}
-	<p class="muted small">Lade einen Bank-Export hoch (CSV, camt.052/053/054 oder MT940). Zahlungseingänge werden über den Verwendungszweck der Rechnung zugeordnet (Rechnungsnummer = Zahlungsreferenz), ersatzweise über die beim Nachbarn hinterlegte IBAN. Was offen bleibt, kann in der Vorschau manuell zugewiesen werden. Bereits importierte Zahlungen werden übersprungen.</p>
+	<p class="muted small">Lade einen Bank-Export hoch (CSV, camt.052/053/054 oder MT940). Zahlungseingänge werden über den Verwendungszweck der Rechnung zugeordnet (Rechnungsnummer = Zahlungsreferenz), ersatzweise über die beim Nachbarn hinterlegte IBAN. Was offen bleibt, kann in der Vorschau manuell zugewiesen werden. Bereits importierte Zahlungen werden übersprungen. Ein Eingang, der schon von Hand erfasst sein könnte, wartet auf deine Entscheidung.</p>
 	{{if .User.CanWrite}}<form method="post" action="/payments/import/preview" enctype="multipart/form-data" class="card form">
 		<label class="field"><span>Datei (CSV, camt-XML oder MT940, höchstens 4 MB)</span>
 			<input class="input" type="file" name="file" accept=".csv,.xml,.sta,.mt940,.txt,text/csv,application/xml,text/xml,text/plain" required></label>
@@ -34,6 +34,7 @@
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
 	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import lässt sich ihnen nicht eindeutig zuordnen. Bitte im Jahreskonto prüfen und nur zuweisen, wenn die Zahlung dort fehlt.</p>{{end}}
+	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Für den Nachbarn ist um diese Zeit schon eine Zahlung von Hand erfasst. Ist es dasselbe Geld, den Eingang mit ihr verknüpfen, sonst zusätzlich verbuchen. Weicht nur der Betrag ab, zuerst die erfasste Zahlung im Jahreskonto berichtigen und die Datei erneut hochladen.</p>{{end}}
 	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
 	{{if .Unreadable}}<p class="muted small"><strong>{{.Unreadable}} Eintrag/Einträge ohne eindeutigen Eurobetrag wurden ausgelassen.</strong> Bitte in der Bankdatei prüfen und Zahlungen bei Bedarf von Hand verbuchen.</p>{{end}}
@@ -53,11 +54,18 @@
 						<td>
 							{{if .AlreadyImported}}<span class="tag">bereits importiert</span>
 							{{else if .Matched}}<input type="hidden" name="assign_{{.Txn.Hash}}" value="{{.Choice}}"><span class="tag tag--paid">{{.NeighborName}} · {{.InvoiceNumber}}</span>{{if ne .MatchedBy "Referenz"}} <span class="tag">per {{.MatchedBy}}</span>{{end}}
-							{{else if or $.Assignable .Suggested}}
+							{{else if .Recorded}}<span class="tag tag--open">evtl. bereits erfasst</span> <span class="muted small">Zahlung vom {{date .Recorded.PaidOn}} über {{money .Recorded.Amount}}</span>
+							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Eingang verknüpfen oder verbuchen">
+								<option value="">— nicht verbuchen —</option>
+								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung vom {{date .PaidOn}}</option>{{end}}
+								<option value="{{.Extra}}">zusätzlich verbuchen: {{.NeighborName}}{{with .InvoiceNumber}} · {{.}}{{end}}</option>
+							</select>
+							{{else if or $.Assignable .Suggested .Links}}
 							{{if .MaybeImported}}<span class="tag tag--open">evtl. bereits importiert</span>{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
 								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck)</option>{{end}}
+								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}}</option>{{end}}
 								{{range $.Assignable}}{{if not ($row.Suggests .ID)}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}</option>{{end}}{{end}}
 							</select>
 							{{else}}<span class="tag tag--open">{{if .MaybeImported}}evtl. bereits importiert{{else}}keine Rechnung gefunden{{end}}</span>{{end}}
