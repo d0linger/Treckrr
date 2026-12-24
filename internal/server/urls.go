@@ -71,9 +71,15 @@ func neighborPaymentsURL(id, yearID int64) string {
 	return neighborSectionURL(id, yearID, "payments")
 }
 
-// newBookingURL is the capture view of the account that a booking form names.
+// newBookingURL is the capture view of the account that a booking form names,
+// and of the portal request it answers. Apart from the request, the work would
+// be booked and the request would stay open.
 func newBookingURL(r *http.Request) string {
-	return neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id"))
+	back := neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id"))
+	if id := formInt64(r, "portal_request"); id > 0 {
+		back += "&anfrage=" + itoa64(id)
+	}
+	return back
 }
 
 // entryEditURL and ledgerEditURL open a stored booking or account posting.

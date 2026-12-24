@@ -577,6 +577,14 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 		t.Fatalf("a foreign booking closed the request: %+v err=%v", req, err)
 	}
 	owned := booking(nid)
+	// A refused booking returns to the form of the request. Entered again on the
+	// plain form, the work would be booked and the request would stay open.
+	owned.Set("hours", "0")
+	refused := e.bookingResponse("/entries", owned, false, true).header.Get("Location")
+	if form := e.get(refused); !strings.Contains(form, `name="portal_request" value="`+itoa64(job.ID)+`"`) || !strings.Contains(form, "gültige Stunden") {
+		t.Errorf("a refused booking leads to %q, away from the request", refused)
+	}
+	owned.Set("hours", "3.5")
 	owned.Set("idempotency_key", "portal-fulfillment")
 	if got := e.replay("/entries", owned, true); got.status != http.StatusNoContent {
 		t.Fatalf("portal booking = %d, %s", got.status, got.body)
@@ -620,6 +628,10 @@ func TestNeighborPortalRequestsIntegration(t *testing.T) {
 	}
 	if _, mine = public.get(base + "/anfragen"); !strings.Contains(mine, "gebucht") {
 		t.Fatal("neighbor does not see that the work was booked")
+	}
+	// The browser names the request after every answer. A booked one changes nothing.
+	if account := e.get(neighborBookingsURL(nid, yid) + "&anfrage=" + itoa64(job.ID)); strings.Contains(account, "data-unified-booking") {
+		t.Error("the account opens the booking form of a request that is done")
 	}
 	if done := e.get("/anfragen?ansicht=erledigt"); !strings.Contains(done, "Buchung ansehen") || strings.Contains(e.get("/anfragen"), "Tor ist offen") {
 		t.Fatal("booked request is not filed under Erledigt")
