@@ -3,8 +3,11 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"html"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,5 +125,44 @@ func TestCatalogHoursPrecisionConsistentAcrossEntryWorkflows(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("unrepresentable hours created %d entries", len(entries))
+	}
+}
+
+// TestPreviewKnowsInactiveEquipmentIntegration: a rig can be booked although one
+// of its parts was switched off, and so can a change of a booking with that part.
+// The prices for the preview left it out, and the preview showed less than was
+// billed, or no price at all.
+func TestPreviewKnowsInactiveEquipmentIntegration(t *testing.T) {
+	e := newItEnv(t)
+	if err := e.st.SetMachineActive(e.ctx, e.baseID64, e.machineID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetTractorActive(e.ctx, e.baseID64, e.tractorID, false); err != nil {
+		t.Fatal(err)
+	}
+	e.post("/entries", url.Values{
+		"year_id": {itoa64(e.yearID64)}, "neighbor_id": {itoa64(e.neighborID)}, "gespann_id": {itoa64(e.gespannID)},
+		"entry_date": {"2026-05-10"}, "hours": {"2"}, "unit": {"h"},
+	})
+	if booked := e.bookings(); len(booked) != 1 || booked[0].HourlyRate.StringFixed(2) != "46.00" {
+		t.Fatalf("booked %+v, want the full rate of the rig", booked)
+	}
+	type item struct{ ID int64 }
+	var prices struct {
+		Tractors, Machines []item
+		Gespanne           []struct {
+			Tractor  int64
+			Machines []int64
+		}
+	}
+	if err := json.Unmarshal([]byte(e.get(fmt.Sprintf("/api/base/%d/pricing", e.baseID64))), &prices); err != nil {
+		t.Fatal(err)
+	}
+	if len(prices.Gespanne) != 1 || len(prices.Gespanne[0].Machines) != 1 {
+		t.Fatalf("rigs: %+v", prices.Gespanne)
+	}
+	rig := prices.Gespanne[0]
+	if !slices.Contains(prices.Tractors, item{rig.Tractor}) || !slices.Contains(prices.Machines, item{rig.Machines[0]}) {
+		t.Errorf("the preview gets no price for the parts of the rig: %+v", prices)
 	}
 }

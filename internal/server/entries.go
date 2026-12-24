@@ -494,14 +494,15 @@ func summarizeByTask(entries []models.Entry) []taskSummary {
 }
 
 // handlePricingAPI returns the pricing data of a base as JSON for live client
-// side rate previews in the entry form.
+// side rate previews in the entry form. It has the inactive items too: they are
+// billed in a rig or a booking that has them.
 func (s *Server) handlePricingAPI(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
-	catalog, err := s.loadPriceCatalog(r.Context(), id, true)
+	catalog, err := s.loadPriceCatalog(r.Context(), id, false)
 	if err != nil {
 		s.serverError(w, "pricing api: catalog", err)
 		return
