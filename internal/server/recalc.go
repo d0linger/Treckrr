@@ -30,12 +30,15 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 		return
 	}
 	var oldTotal, newTotal decimal.Decimal
-	count := 0
+	count, unresolved := 0, 0
 	for _, ro := range rows {
 		if ro.Changed {
 			count++
 			oldTotal = oldTotal.Add(ro.OldCost)
 			newTotal = newTotal.Add(ro.NewCost)
+		}
+		if ro.Unresolved {
+			unresolved++
 		}
 	}
 	// Warn when the change touches already-settled neighbors. Surface a lookup
@@ -63,6 +66,7 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 	data["YearLabel"] = year.Year
 	data["Rows"] = rows
 	data["Count"] = count
+	data["Unresolved"] = unresolved
 	data["OldTotal"] = oldTotal
 	data["NewTotal"] = newTotal
 	data["Diff"] = newTotal.Sub(oldTotal)

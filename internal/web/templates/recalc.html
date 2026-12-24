@@ -6,6 +6,7 @@
 		<h2 class="pagehead__t">Kosten neu berechnen {{template "help-link" "neuberechnung"}}</h2>
 	</div>
 	<p class="muted small">{{.YearLabel}}{{if not .YearScope}} · {{.Scope}}{{end}}</p>
+	{{if .Unresolved}}<div class="flash flash--info">{{.Unresolved}} Buchung(en) bleiben unverändert: Ihr Traktor oder ihre Maschinen gehören nicht zur Grundlage dieses Jahres, zum Beispiel bei einer Serie aus dem Vorjahr. Für aktuelle Preise die Buchung bearbeiten und neu auswählen.</div>{{end}}
 
 	{{if .Count}}
 	<p class="sub muted">Die aktuelle Grundlage ergibt für <strong>{{.Count}}</strong> Buchung(en) andere Kosten (gleiche Traktoren/Maschinen wie gebucht, aber aktuelle Preise). Prüfe die Änderungen und übernimm sie.</p>
@@ -44,7 +45,7 @@
 		</div>
 	</form>{{end}}
 	{{else}}
-	<div class="card"><p class="muted center">Alle Buchungen sind bereits auf dem Stand der aktuellen Grundlage – nichts zu tun.</p></div>
+	<div class="card"><p class="muted center">{{if .Unresolved}}Sonst ist nichts zu tun.{{else}}Alle Buchungen sind bereits auf dem Stand der aktuellen Grundlage – nichts zu tun.{{end}}</p></div>
 	{{end}}
 </section>
 {{end}}

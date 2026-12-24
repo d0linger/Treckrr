@@ -32,6 +32,8 @@ var (
 // is Hours billed by the basis' increment and minimum (equal to Hours without a
 // rule or when the booking already satisfies it). PriceTerm* is the neighbor's
 // standing price term effective on the booking date, already in NewRate.
+// Unresolved is a rig that the basis does not have (any more): nobody can say
+// what the booking would cost today, so it stays as it is.
 type RecalcRow struct {
 	EntryID             int64
 	Date                time.Time
@@ -53,6 +55,7 @@ type RecalcRow struct {
 	LoadLabel           string
 	MachineLabels       string
 	Changed             bool
+	Unresolved          bool
 }
 
 // RecalcPreview recomputes each non-voided booking of a year (optionally a single
@@ -174,6 +177,9 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		if len(ms) < len(emMap[e.ID]) || len(ms) == 0 && e.MachineLabels != "" {
 			priceable = false
 		}
+		// Machine labels alone may be an agreed rate for equipment outside the basis.
+		row.Unresolved = hourly && !priceable &&
+			(e.TractorID != nil || e.TractorLabel != "" || e.LoadLabel != "" || len(emMap[e.ID]) > 0)
 		if priceable {
 			adjustment := EffectiveFuelAdjustment(adjustments, e.Date)
 			adjustmentAmount := decimal.Zero
