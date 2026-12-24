@@ -167,19 +167,33 @@ func scanYear(years []models.BillingYear, askedID int64, today time.Time) *model
 	return current
 }
 
-// scanYears returns the open years whose price basis has the item, and the current
-// calendar year if it is open but lacks the item: the scan then opens another year.
-func scanYears(years []models.BillingYear, items map[int64]int64, today time.Time) (eligible []models.BillingYear, lacking *models.BillingYear) {
-	for i := range years {
-		switch year := &years[i]; {
+// Why a scan cannot open the current calendar year.
+const (
+	scanYearMissing   = "missing"    // no billing year for it
+	scanYearCompleted = "completed"  // closed
+	scanYearLacksItem = "lacks-item" // its price basis does not have the item
+)
+
+// scanYears returns the open years whose price basis has the item. If the current
+// calendar year is not one of them, the scan opens another year, and why tells
+// the reason.
+func scanYears(years []models.BillingYear, items map[int64]int64, today time.Time) (eligible []models.BillingYear, why string) {
+	why = scanYearMissing
+	for _, year := range years {
+		reason := ""
+		switch {
 		case year.Completed():
-		case items[year.BaseID] != 0:
-			eligible = append(eligible, *year)
-		case year.Year == today.Year():
-			lacking = year
+			reason = scanYearCompleted
+		case items[year.BaseID] == 0:
+			reason = scanYearLacksItem
+		default:
+			eligible = append(eligible, year)
+		}
+		if year.Year == today.Year() {
+			why = reason
 		}
 	}
-	return eligible, lacking
+	return eligible, why
 }
 
 // renderScan shows the scan landing: the open years whose price basis has the
@@ -197,9 +211,10 @@ func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, scanned scan
 		s.serverError(w, "scan: counterparts", err)
 		return
 	}
-	eligible, lacking := scanYears(years, items, time.Now())
+	today := time.Now()
+	eligible, notThisYear := scanYears(years, items, today)
 	askedID, _ := strconv.ParseInt(r.URL.Query().Get("year"), 10, 64)
-	selected := scanYear(eligible, askedID, time.Now())
+	selected := scanYear(eligible, askedID, today)
 	target := scanned
 	if selected != nil && items[selected.BaseID] != scanned.ID {
 		var ok bool
@@ -227,7 +242,8 @@ func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, scanned scan
 	data["ScanPath"] = scanned.BookPath()
 	data["OtherBase"] = target.BaseID != scanned.BaseID
 	data["OpenYears"] = slices.ContainsFunc(years, func(y models.BillingYear) bool { return !y.Completed() })
-	data["MachineYears"], data["LackingYear"] = eligible, lacking
+	data["MachineYears"] = eligible
+	data["ThisYear"], data["NotThisYear"] = today.Year(), notThisYear
 	data["SelectedYear"] = selected
 	data["Neighbors"] = neighbors
 	s.render(w, r, "machine_book", data)

@@ -19,7 +19,7 @@
 	<nav class="machine-scan__years" aria-label="Abrechnungsjahr wählen">
 		{{range .MachineYears}}<a class="yearpill {{if eq .ID $.SelectedYear.ID}}is-active{{end}}" href="{{$.ScanPath}}?year={{.ID}}" {{if eq .ID $.SelectedYear.ID}}aria-current="page"{{end}}>{{.Year}}</a>{{end}}
 	</nav>
-	{{with .LackingYear}}<div class="flash flash--info">{{$.Scan.KindLabel}} „{{$.Scan.Name}}“ fehlt in der Kostengrundlage für {{.Year}}. Gebucht wird hier deshalb für {{$.SelectedYear.Year}}. Für {{.Year}} bitte zuerst dort anlegen.</div>{{end}}
+	{{if .NotThisYear}}<div class="flash flash--info">{{if eq .NotThisYear "lacks-item"}}{{.Scan.KindLabel}} „{{.Scan.Name}}“ fehlt in der Kostengrundlage für {{.ThisYear}}.{{else if eq .NotThisYear "completed"}}Das Abrechnungsjahr {{.ThisYear}} ist abgeschlossen.{{else}}Für {{.ThisYear}} gibt es noch kein Abrechnungsjahr.{{end}} Gebucht wird hier deshalb für {{.SelectedYear.Year}}.{{if eq .NotThisYear "lacks-item"}} Für {{.ThisYear}} bitte zuerst dort anlegen.{{end}}</div>{{end}}
 	{{if .OtherBase}}<p class="muted small">Das Etikett stammt aus einer anderen Kostengrundlage. Für {{.SelectedYear.Year}} gilt „{{.SelectedYear.Base.Name}}“.</p>{{end}}
 	{{if not .Scan.Active}}
 	<div class="flash flash--info">{{.Scan.KindLabel}} „{{.Scan.Name}}“ ist für neue Buchungen deaktiviert. Das Etikett bleibt bewusst auflösbar, legt aber keinen Entwurf an.</div>

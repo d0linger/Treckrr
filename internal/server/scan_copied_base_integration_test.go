@@ -4,8 +4,10 @@ package server
 
 import (
 	"fmt"
+	"html"
 	"strings"
 	"testing"
+	"time"
 )
 
 // copiedYear opens the year after the test year on a copy of its price basis,
@@ -88,6 +90,44 @@ func TestScanAfterBaseCopyIntegration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScanNamesAnotherYearIntegration: a scan is for work that is being done now.
+// When it opens another year than this one, the page says which and why.
+func TestScanNamesAnotherYearIntegration(t *testing.T) {
+	e := newItEnv(t)
+	now := time.Now().Year()
+	other := fmt.Sprintf("Gebucht wird hier deshalb für %d.", e.year)
+	notice := func(state, reason string) {
+		t.Helper()
+		page := html.UnescapeString(e.get(fmt.Sprintf("/machines/%d/book", e.machineID)))
+		if named := strings.Contains(page, "Gebucht wird hier deshalb"); named != (reason != "") || !strings.Contains(page, reason) || named && !strings.Contains(page, other) {
+			t.Errorf("%s: the page does not say %q", state, reason)
+		}
+	}
+	notice("no billing year", fmt.Sprintf("Für %d gibt es noch kein Abrechnungsjahr.", now))
+
+	empty, err := e.st.CreateEmptyBase(e.ctx, now, "Leer "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yearID, err := e.st.CreateBillingYear(e.ctx, now, empty, "Jetzt "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM billing_years WHERE id=$1`, yearID)
+		_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, empty)
+	})
+	notice("basis without the machine", fmt.Sprintf("fehlt in der Kostengrundlage für %d.", now))
+	if err := e.st.SetYearStatus(e.ctx, yearID, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	notice("completed", fmt.Sprintf("Das Abrechnungsjahr %d ist abgeschlossen.", now))
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE billing_years SET status='in_progress', base_id=$2 WHERE id=$1`, yearID, e.baseID64); err != nil {
+		t.Fatal(err)
+	}
+	notice("this year", "")
 }
 
 // TestScanWithoutCounterpartIntegration: an item that the open years do not have
