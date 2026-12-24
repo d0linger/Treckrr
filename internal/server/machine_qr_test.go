@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +33,43 @@ func TestScanYear(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("year %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestScanYears: a year whose price basis lacks the item is not offered. When it
+// is the current one, the scan opens another year and has to say so.
+func TestScanYears(t *testing.T) {
+	years := []models.BillingYear{{ID: 4, Year: 2027, BaseID: 14}, {ID: 3, Year: 2026, BaseID: 13}, {ID: 2, Year: 2025, BaseID: 12},
+		{ID: 1, Year: 2024, BaseID: 11, Status: models.YearCompleted}}
+	for _, tc := range []struct {
+		name    string
+		bases   []int64 // that have the item
+		want    []int64
+		lacking int64
+	}{
+		{"everywhere", []int64{11, 12, 13, 14}, []int64{4, 3, 2}, 0},
+		{"not in the current year", []int64{12, 14}, []int64{4, 2}, 3},
+		{"not in the next year", []int64{12, 13}, []int64{3, 2}, 0},
+		{"in a completed year only", []int64{11}, nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := make(map[int64]int64)
+			for _, id := range tc.bases {
+				items[id] = 1
+			}
+			eligible, lacking := scanYears(years, items, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+			var got []int64
+			for _, year := range eligible {
+				got = append(got, year.ID)
+			}
+			var lackingID int64
+			if lacking != nil {
+				lackingID = lacking.ID
+			}
+			if !slices.Equal(got, tc.want) || lackingID != tc.lacking {
+				t.Errorf("years %v, lacking in %d, want %v and %d", got, lackingID, tc.want, tc.lacking)
 			}
 		})
 	}

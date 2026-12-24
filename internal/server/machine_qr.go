@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -166,6 +167,21 @@ func scanYear(years []models.BillingYear, askedID int64, today time.Time) *model
 	return current
 }
 
+// scanYears returns the open years whose price basis has the item, and the current
+// calendar year if it is open but lacks the item: the scan then opens another year.
+func scanYears(years []models.BillingYear, items map[int64]int64, today time.Time) (eligible []models.BillingYear, lacking *models.BillingYear) {
+	for i := range years {
+		switch year := &years[i]; {
+		case year.Completed():
+		case items[year.BaseID] != 0:
+			eligible = append(eligible, *year)
+		case year.Year == today.Year():
+			lacking = year
+		}
+	}
+	return eligible, lacking
+}
+
 // renderScan shows the scan landing: the open years whose price basis has the
 // item and their active neighbors, each linking to a prefilled booking draft. The
 // label names the item of one basis; in a year on another basis its counterpart
@@ -181,16 +197,7 @@ func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, scanned scan
 		s.serverError(w, "scan: counterparts", err)
 		return
 	}
-	eligible, openYears := years[:0], false
-	for _, year := range years {
-		if year.Completed() {
-			continue
-		}
-		openYears = true
-		if items[year.BaseID] != 0 {
-			eligible = append(eligible, year)
-		}
-	}
+	eligible, lacking := scanYears(years, items, time.Now())
 	askedID, _ := strconv.ParseInt(r.URL.Query().Get("year"), 10, 64)
 	selected := scanYear(eligible, askedID, time.Now())
 	target := scanned
@@ -219,8 +226,8 @@ func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, scanned scan
 	data["Scan"] = target
 	data["ScanPath"] = scanned.BookPath()
 	data["OtherBase"] = target.BaseID != scanned.BaseID
-	data["OpenYears"] = openYears
-	data["MachineYears"] = eligible
+	data["OpenYears"] = slices.ContainsFunc(years, func(y models.BillingYear) bool { return !y.Completed() })
+	data["MachineYears"], data["LackingYear"] = eligible, lacking
 	data["SelectedYear"] = selected
 	data["Neighbors"] = neighbors
 	s.render(w, r, "machine_book", data)
