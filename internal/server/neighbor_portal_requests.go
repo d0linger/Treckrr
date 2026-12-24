@@ -224,7 +224,7 @@ func (s *Server) renderPortalForm(w http.ResponseWriter, r *http.Request, access
 func portalFormValues(r *http.Request, names ...string) map[string]string {
 	values := make(map[string]string, len(names))
 	for _, name := range names {
-		value := formText(r, name)
+		value := trimmed(r, name)
 		if utf8.RuneCountInString(value) > maxNoteLen {
 			value = string([]rune(value)[:maxNoteLen])
 		}
@@ -264,7 +264,7 @@ func portalHours(r *http.Request) (decimal.NullDecimal, string) {
 
 // portalNote reads the optional free-text note.
 func portalNote(r *http.Request) (string, string) {
-	note := formText(r, "note")
+	note := trimmed(r, "note")
 	if utf8.RuneCountInString(note) > maxNoteLen {
 		return "", "Der Hinweis ist zu lang (höchstens 500 Zeichen)."
 	}
@@ -508,7 +508,7 @@ func (s *Server) handlePortalContactCreate(w http.ResponseWriter, r *http.Reques
 	values := portalFormValues(r, "email", "address", "note")
 	reject := func(msg string) { s.renderPortalRequests(w, r, access, msg, values) }
 	req := store.PortalRequest{Kind: store.PortalKindContact, ItemLabel: "Kontaktdaten"}
-	email, address := trimmed(r, "email"), formText(r, "address")
+	email, address := trimmed(r, "email"), trimmed(r, "address")
 	if email != "" {
 		parsed, err := netmail.ParseAddress(email)
 		if err != nil || parsed.Address != email || utf8.RuneCountInString(email) > maxNameLen {
@@ -560,7 +560,7 @@ func (s *Server) handlePortalRequestReply(w http.ResponseWriter, r *http.Request
 		s.badRequest(w, "Ungültige Antwort.")
 		return
 	}
-	reply := formText(r, "reply")
+	reply := trimmed(r, "reply")
 	if utf8.RuneCountInString(reply) > maxNoteLen {
 		s.badRequest(w, "Die Antwort ist zu lang (höchstens 500 Zeichen).")
 		return

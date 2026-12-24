@@ -11,13 +11,13 @@
 		<h3 class="form-section__title">Absender & Zahlung</h3>
 		<div class="form__grid form__grid--two">
 		<label class="field"><span>Betriebsname</span>
-			<input class="input" name="name" value="{{.Name}}" placeholder="z. B. Hof Bergmann"></label>
+			<input class="input" name="name" maxlength="100" value="{{.Name}}" placeholder="z. B. Hof Bergmann"></label>
 		<label class="field"><span>Adresse</span>
-			<textarea class="input" name="address" rows="2" placeholder="Straße, PLZ Ort">{{.Address}}</textarea></label>
+			<textarea class="input" name="address" maxlength="500" rows="2" placeholder="Straße, PLZ Ort">{{.Address}}</textarea></label>
 		<label class="field"><span>UID / Steuernummer</span>
-			<input class="input" name="tax_id" value="{{.TaxID}}" placeholder="z. B. ATU12345678"></label>
+			<input class="input" name="tax_id" maxlength="100" value="{{.TaxID}}" placeholder="z. B. ATU12345678"></label>
 		<label class="field"><span>IBAN (für Zahlungshinweis auf der Rechnung)</span>
-			<input class="input" name="iban" value="{{.IBAN}}" placeholder="z. B. AT61 1904 3002 3457 3201 – leer lassen: kein IBAN-Ausweis"></label>
+			<input class="input" name="iban" maxlength="100" value="{{.IBAN}}" placeholder="z. B. AT61 1904 3002 3457 3201 – leer lassen: kein IBAN-Ausweis"></label>
 		<label class="field"><span>Zahlungsziel (Tage) – für das Mahnwesen</span>
 			<input class="input" type="number" min="0" max="365" step="1" name="payment_term_days" value="{{.PaymentTermDays}}" placeholder="14"></label>
 		</div>
@@ -36,7 +36,7 @@
 		<label class="field"><span>Kleinunternehmergrenze (€/Kalenderjahr, 0 = keine Überwachung)</span>
 			<input class="input" name="small_business_limit" inputmode="decimal" value="{{numInput .SmallBusinessLimit}}"></label>
 		<label class="field"><span>Steuerhinweis auf der Rechnung</span>
-			<textarea class="input" name="tax_note" rows="3">{{.TaxNote}}</textarea></label>
+			<textarea class="input" name="tax_note" maxlength="500" rows="3">{{.TaxNote}}</textarea></label>
 		</div>
 		</section>
 		<details class="disclosure form-details">
@@ -82,18 +82,18 @@
 			<summary>E-Mail-Versand <span class="muted small">Signatur & Kopie</span></summary>
 		<div class="form__grid form__grid--two">
 		<label class="field"><span>E-Mail-Signatur (leer = „Mit freundlichen Grüßen“ + Betriebsname)</span>
-			<textarea class="input" name="mail_signature" rows="3" placeholder="Mit freundlichen Grüßen&#10;Hof Bergmann&#10;Tel. 0664 …">{{.MailSignature}}</textarea></label>
+			<textarea class="input" name="mail_signature" maxlength="500" rows="3" placeholder="Mit freundlichen Grüßen&#10;Hof Bergmann&#10;Tel. 0664 …">{{.MailSignature}}</textarea></label>
 		<label class="field"><span>Kopie an (CC bei Beleg- und Mahnungs-Mails, optional)</span>
-			<input class="input" type="email" name="mail_cc" value="{{.MailCC}}" placeholder="steuerberater@example.at" autocomplete="off"></label>
+			<input class="input" type="email" name="mail_cc" maxlength="100" value="{{.MailCC}}" placeholder="steuerberater@example.at" autocomplete="off"></label>
 		</div>
 		</details>
 		<details class="disclosure form-details" {{if or .EInvoiceStreet .EInvoiceZIP .EInvoiceTown}}open{{end}}>
 			<summary>Strukturierte E-Rechnung <span class="muted small">ebInterface 6.1</span></summary>
 			<p class="muted small">Diese Felder werden bei der nächsten Festschreibung unveränderlich in den Rechnungssnapshot übernommen. Die bisherige Druckadresse bleibt unverändert.</p>
 			<div class="form__grid form__grid--two">
-			<label class="field"><span>Straße und Hausnummer</span><input class="input" name="einvoice_street" value="{{.EInvoiceStreet}}"></label>
-			<label class="field"><span>PLZ</span><input class="input" name="einvoice_zip" value="{{.EInvoiceZIP}}"></label>
-			<label class="field"><span>Ort</span><input class="input" name="einvoice_town" value="{{.EInvoiceTown}}"></label>
+			<label class="field"><span>Straße und Hausnummer</span><input class="input" name="einvoice_street" maxlength="100" value="{{.EInvoiceStreet}}"></label>
+			<label class="field"><span>PLZ</span><input class="input" name="einvoice_zip" maxlength="100" value="{{.EInvoiceZIP}}"></label>
+			<label class="field"><span>Ort</span><input class="input" name="einvoice_town" maxlength="100" value="{{.EInvoiceTown}}"></label>
 			<label class="field"><span>Ländercode</span><input class="input" name="einvoice_country_code" value="{{.EInvoiceCountryCode}}" maxlength="2" placeholder="AT"></label>
 			</div>
 		</details>

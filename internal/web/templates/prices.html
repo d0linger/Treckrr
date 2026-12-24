@@ -119,7 +119,7 @@
 				<input type="hidden" name="base_id" value="{{$.Base.ID}}">
 				<input type="hidden" name="id" value="{{.ID}}">
 				<div class="form__grid">
-					<label class="field"><span>Name</span><input class="input" name="name" value="{{.Name}}" required></label>
+					<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" value="{{.Name}}" required></label>
 					<label class="field"><span>€ / PS·h</span><input class="input" name="cost_per_ps" inputmode="decimal" value="{{numEdit .CostPerPS}}" required></label>
 					<label class="field"><span>Reihenfolge</span><input class="input" type="number" name="sort_order" value="{{.SortOrder}}"></label>
 				</div>
@@ -141,7 +141,7 @@
 		<form method="post" action="/prices/loadlevels" class="form">
 			<input type="hidden" name="base_id" value="{{.Base.ID}}">
 			<div class="form__grid">
-				<label class="field"><span>Name</span><input class="input" name="name" placeholder="leicht" required></label>
+				<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" placeholder="leicht" required></label>
 				<label class="field"><span>€ / PS·h</span><input class="input" name="cost_per_ps" inputmode="decimal" placeholder="0,33" required></label>
 				<label class="field"><span>Reihenfolge</span><input class="input" type="number" name="sort_order" value="0"></label>
 			</div>
@@ -178,8 +178,8 @@
 				<input type="hidden" name="base_id" value="{{$.Base.ID}}">
 				<input type="hidden" name="id" value="{{.Tractor.ID}}">
 				<div class="form__grid">
-					<label class="field"><span>Bezeichnung</span><input class="input" name="ident" value="{{.Tractor.Ident}}" required></label>
-					<label class="field"><span>Name</span><input class="input" name="name" value="{{.Tractor.Name}}"></label>
+					<label class="field"><span>Bezeichnung</span><input class="input" name="ident" maxlength="100" value="{{.Tractor.Ident}}" required></label>
+					<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" value="{{.Tractor.Name}}"></label>
 					<label class="field"><span>PS</span><input class="input" name="ps" inputmode="decimal" value="{{numEdit .Tractor.PS}}" required></label>
 					<label class="field"><span>Reihenfolge</span><input class="input" type="number" name="sort_order" value="{{.Tractor.SortOrder}}"></label>
 				</div>
@@ -208,8 +208,8 @@
 		<form method="post" action="/prices/tractors" class="form">
 			<input type="hidden" name="base_id" value="{{.Base.ID}}">
 			<div class="form__grid">
-				<label class="field"><span>Bezeichnung</span><input class="input" name="ident" placeholder="4095" required></label>
-				<label class="field"><span>Name</span><input class="input" name="name" placeholder="optional"></label>
+				<label class="field"><span>Bezeichnung</span><input class="input" name="ident" maxlength="100" placeholder="4095" required></label>
+				<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" placeholder="optional"></label>
 				<label class="field"><span>PS</span><input class="input" name="ps" inputmode="decimal" placeholder="100" required></label>
 				<label class="field"><span>Reihenfolge</span><input class="input" type="number" name="sort_order" value="0"></label>
 			</div>
@@ -278,10 +278,10 @@
 				<input type="hidden" name="base_id" value="{{$.Base.ID}}">
 				<input type="hidden" name="id" value="{{.Machine.ID}}">
 				<div class="form__grid">
-					<label class="field"><span>Name</span><input class="input" name="name" value="{{.Machine.Name}}" required></label>
+					<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" value="{{.Machine.Name}}" required></label>
 					<label class="field"><span>Arbeitsbreite (m)</span><input class="input" name="working_width" inputmode="decimal" value="{{numEdit .Machine.WorkingWidth}}" required></label>
 					<label class="field"><span>€ / AB·h</span><input class="input" name="cost_per_ab" inputmode="decimal" value="{{numEdit .Machine.CostPerAB}}" required></label>
-					<label class="field"><span>Kategorie</span><input class="input" name="category" value="{{.Machine.Category}}" list="machine-cats" placeholder="z. B. Mähen"></label>
+					<label class="field"><span>Kategorie</span><input class="input" name="category" maxlength="100" value="{{.Machine.Category}}" list="machine-cats" placeholder="z. B. Mähen"></label>
 				</div>
 				<details class="disclosure form-details">
 					<summary>Sortierung & Selbstkosten <span class="muted small">Position {{.Machine.SortOrder}} · {{money .Machine.SelfCostPerH}}/h</span></summary>
@@ -334,10 +334,10 @@
 		<form method="post" action="/prices/machines" class="form">
 			<input type="hidden" name="base_id" value="{{.Base.ID}}">
 			<div class="form__grid">
-				<label class="field"><span>Name</span><input class="input" name="name" placeholder="Schwader" required></label>
+				<label class="field"><span>Name</span><input class="input" name="name" maxlength="100" placeholder="Schwader" required></label>
 				<label class="field"><span>Arbeitsbreite (m)</span><input class="input" name="working_width" inputmode="decimal" placeholder="3,8" required></label>
 				<label class="field"><span>€ / AB·h</span><input class="input" name="cost_per_ab" inputmode="decimal" placeholder="5" required></label>
-				<label class="field"><span>Kategorie</span><input class="input" name="category" list="machine-cats" placeholder="z. B. Mähen"></label>
+				<label class="field"><span>Kategorie</span><input class="input" name="category" maxlength="100" list="machine-cats" placeholder="z. B. Mähen"></label>
 			</div>
 			<details class="disclosure form-details">
 				<summary>Sortierung & Selbstkosten <span class="muted small">optional</span></summary>

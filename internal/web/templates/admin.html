@@ -24,9 +24,9 @@
 			<form method="post" action="/admin/users/{{.ID}}/update" class="form">
 				<div class="form__grid form__grid--two">
 				<label class="field"><span>Benutzername</span>
-					<input class="input" name="username" value="{{.Username}}" autocomplete="off" required></label>
+					<input class="input" name="username" maxlength="100" value="{{.Username}}" autocomplete="off" required></label>
 				<label class="field"><span>E‑Mail</span>
-					<input class="input" type="email" name="email" value="{{.Email}}" placeholder="name@example.at" autocomplete="off"></label>
+					<input class="input" type="email" name="email" maxlength="254" value="{{.Email}}" placeholder="name@example.at" autocomplete="off"></label>
 				</div>
 				<div class="form__row"><button class="btn btn--primary btn--sm" type="submit">Zugangsdaten speichern</button></div>
 			</form>
@@ -92,7 +92,7 @@
 		<summary>{{template "ic-plus"}} Benutzer anlegen</summary>
 		<form method="post" action="/admin/users" class="form">
 			<label class="field"><span>Benutzername</span>
-				<input class="input" name="username" autocomplete="off" required></label>
+				<input class="input" name="username" maxlength="100" autocomplete="off" required></label>
 			<label class="field"><span>Passwort</span>
 				<div class="pwwrap">
 					<input class="input" type="password" name="password" minlength="8" autocomplete="new-password" required>

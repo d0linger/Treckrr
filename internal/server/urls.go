@@ -6,17 +6,13 @@ import (
 	"strings"
 )
 
-// trimmed returns the trimmed value of a form field.
+// trimmed returns the trimmed value of a form field, with a line break as one
+// character: the browser counts it as one for maxlength, but sends two (CR LF).
 func trimmed(r *http.Request, name string) string {
-	return strings.TrimSpace(r.FormValue(name))
+	return strings.TrimSpace(singleBreaks(r.FormValue(name)))
 }
 
-// formText reads a text area like trimmed, with a line break as one character:
-// the browser counts it as one for maxlength, but sends two (CR LF).
-func formText(r *http.Request, name string) string {
-	return singleBreaks(trimmed(r, name))
-}
-
+// singleBreaks makes texts comparable: those from earlier versions have CR LF.
 func singleBreaks(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
 
 func itoa(n int) string { return strconv.Itoa(n) }

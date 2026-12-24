@@ -33,7 +33,7 @@
 				<form method="post" action="/bases/{{$b.ID}}/update" class="form">
 					<div class="form__grid">
 						<label class="field"><span>Name</span>
-							<input class="input" name="name" value="{{$b.Name}}" required></label>
+							<input class="input" name="name" maxlength="100" value="{{$b.Name}}" required></label>
 						<label class="field"><span>Gültig ab (Jahr)</span>
 							<input class="input" type="number" name="year" value="{{$b.Year}}" required{{if $b.Locked}} readonly{{end}}></label>
 					</div>
@@ -101,7 +101,7 @@
 			<details class="disclosure form-details">
 				<summary>Name hinzufügen <span class="muted small">optional</span></summary>
 				<label class="field"><span>Name</span>
-					<input class="input" name="name" placeholder="Bemessungsgrundlage"></label>
+					<input class="input" name="name" maxlength="100" placeholder="Bemessungsgrundlage"></label>
 			</details>
 			<button class="btn btn--primary" type="submit">Anlegen</button>
 		</form>

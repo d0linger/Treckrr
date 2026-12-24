@@ -16,7 +16,7 @@
 			<label class="field"><span>Datum</span>
 				<input class="input" type="date" name="posting_date" value="{{dateInput .Ledger.Date}}"></label>
 			<label class="field"><span>Beschreibung</span>
-				<input class="input" name="description" value="{{.Ledger.Description}}" placeholder="z. B. Gegenleistung Heuernte"></label>
+				<input class="input" name="description" maxlength="500" value="{{.Ledger.Description}}" placeholder="z. B. Gegenleistung Heuernte"></label>
 		</div>
 		<div class="segmented" role="radiogroup" aria-label="Richtung">
 			<label class="segmented__item">

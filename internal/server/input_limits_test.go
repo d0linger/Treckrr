@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 
 	"github.com/d0linger/treckrr/internal/config"
 	"github.com/d0linger/treckrr/internal/models"
@@ -27,13 +30,63 @@ func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
 	}
 	limits := regexp.MustCompile(`name="([^"]+)"[^>]* maxlength="(\d+)"`)
 	for _, page := range pages {
-		html, err := os.ReadFile(page)
+		raw, err := os.ReadFile(page)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, field := range limits.FindAllStringSubmatch(string(html), -1) {
+		for _, field := range limits.FindAllStringSubmatch(string(raw), -1) {
 			if n, err := strconv.Atoi(field[2]); err != nil || n > maxNoteLen {
 				t.Errorf("%s: %q allows %s characters, the server takes %d", filepath.Base(page), field[1], field[2], maxNoteLen)
+			}
+		}
+	}
+}
+
+// TestEveryFreeTextFieldHasALimit: without a maxlength the page takes any text,
+// and the server refuses it only after everything was typed.
+func TestEveryFreeTextFieldHasALimit(t *testing.T) {
+	pages, err := filepath.Glob("../web/templates/*.html")
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("%d templates, err=%v", len(pages), err)
+	}
+	// Not kept as typed: a repeated word, a schedule and a file.
+	exempt := []string{"confirm", "volume_cron", "s3_cron", "csv"}
+	for _, page := range pages {
+		if filepath.Base(page) == "login.html" {
+			continue
+		}
+		file, err := os.Open(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		method := ""
+		for tokens := html.NewTokenizer(file); ; {
+			kind := tokens.Next()
+			if kind == html.ErrorToken {
+				break
+			}
+			tag := tokens.Token()
+			attr := map[string]string{}
+			for _, a := range tag.Attr {
+				attr[a.Key] = a.Val
+			}
+			switch tag.Data {
+			case "form":
+				method = attr["method"]
+				continue
+			case "input", "textarea":
+			default:
+				continue
+			}
+			if kind == html.EndTagToken || method != "post" && method != "dialog" || attr["inputmode"] == "decimal" || attr["inputmode"] == "numeric" {
+				continue
+			}
+			switch attr["type"] {
+			case "", "text", "email", "tel", "url", "search":
+				if attr["maxlength"] == "" && !slices.Contains(exempt, attr["name"]) {
+					t.Errorf("%s: <%s name=%q> has no maxlength", filepath.Base(page), tag.Data, attr["name"])
+				}
 			}
 		}
 	}

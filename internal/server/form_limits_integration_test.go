@@ -4,6 +4,7 @@ package server
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shopspring/decimal"
+	"golang.org/x/net/html"
 
 	"github.com/d0linger/treckrr/internal/store"
 )
@@ -32,6 +36,160 @@ func longestText(t *testing.T, page, element, name string) string {
 		return strings.Repeat("ä", n-6) + strings.Repeat("\r\nä", 3)
 	}
 	return strings.Repeat("ä", n)
+}
+
+// saveLongest fills every form of the page that posts to the action, each text as
+// long as the page allows, and saves it. set replaces the values of single fields.
+func (e *itEnv) saveLongest(page, action string, set url.Values) {
+	e.t.Helper()
+	doc, err := html.Parse(strings.NewReader(e.get(page)))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	attr := func(n *html.Node, key string) (value string, ok bool) {
+		for _, a := range n.Attr {
+			if a.Key == key {
+				return a.Val, true
+			}
+		}
+		return "", false
+	}
+	var forms []url.Values
+	for target := range doc.Descendants() {
+		if to, _ := attr(target, "action"); target.Data != "form" || to != action {
+			continue
+		}
+		form := url.Values{}
+		for n := range target.Descendants() {
+			name, _ := attr(n, "name")
+			value, _ := attr(n, "value")
+			kind, _ := attr(n, "type")
+			_, checked := attr(n, "checked")
+			limit, _ := attr(n, "maxlength")
+			longest, _ := strconv.Atoi(limit)
+			switch {
+			case name == "" || kind == "file" || (kind == "checkbox" || kind == "radio") && !checked:
+			case set.Has(name):
+				form[name] = set[name]
+			case longest > 10: // a shorter one is a code
+				// The number keeps names apart, and the browser sends two characters
+				// for the one that it counts for a line break.
+				value = strconv.Itoa(rand.IntN(900)+100) + strings.Repeat("ä", longest-3)
+				if n.Data == "textarea" {
+					value = value[:len(value)-len("ää")] + "\r\nä"
+				}
+				form.Set(name, value)
+			case n.Data == "input":
+				form.Set(name, value)
+			case n.Data == "select":
+				for o := range n.Descendants() {
+					if _, selected := attr(o, "selected"); o.Data == "option" && (selected || !form.Has(name)) {
+						value, _ = attr(o, "value")
+						form.Set(name, value)
+					}
+				}
+			}
+		}
+		forms = append(forms, form)
+	}
+	if len(forms) == 0 {
+		e.t.Fatalf("%s has no form for %s", page, action)
+	}
+	message := regexp.MustCompile(`(?s)class="toast toast--(\w+)".*?toast__msg">(.*?)</span>`)
+	for _, form := range forms {
+		if m := message.FindStringSubmatch(e.post(action, form)); m == nil || m[1] != "success" {
+			e.t.Errorf("%s on %s refuses what the page allows: %.200q", action, page, m)
+		}
+	}
+}
+
+// TestLongestTextOfEveryFormIsSavedIntegration: the forms of the operator allow
+// exactly what the server takes.
+func TestLongestTextOfEveryFormIsSavedIntegration(t *testing.T) {
+	e := newItEnv(t)
+	company, err := e.st.GetCompany(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, _, err := e.st.ChangeCompany(e.ctx, company); err != nil {
+			t.Error(err)
+		}
+	})
+	neighbor, base, year := itoa64(e.neighborID), itoa64(e.baseID64), itoa64(e.yearID64)
+	account := "/neighbors/" + neighbor + "?year=" + year + "&view="
+	today := fmt.Sprintf("%d-06-01", e.year)
+	const iban = "AT61 1904 3002 3457 3201"
+	e.saveLongest("/admin/company", "/admin/company", url.Values{"iban": {iban}, "mail_cc": {"copy@example.invalid"}, "travel_flat": {"10"}, "invoice_prefix": {""}})
+	e.saveLongest("/neighbors", "/neighbors/"+neighbor+"/update", url.Values{"iban": {iban}, "email": {strings.Repeat("m", 64) + "@" + strings.Repeat("a.", 14) + "invalid"}})
+	e.saveLongest("/neighbors", "/neighbors/create", nil)
+	e.saveLongest(account+"payments", "/neighbors/"+neighbor+"/payments", url.Values{"amount": {"5"}, "paid_on": {today}})
+	e.saveLongest(account+"payments", "/neighbors/"+neighbor+"/installments", url.Values{"amount": {"5"}, "due_on": {today}})
+	e.saveLongest(account+"bookings", "/neighbors/"+neighbor+"/anfahrt", url.Values{"entry_date": {today}})
+	payment := "/payments/" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1`, e.neighborID))
+	e.saveLongest(payment+"/edit", payment+"/update", nil)
+	posting, err := e.st.AddNeighborLedger(e.ctx, e.yearID64, e.neighborID, decimal.NewFromInt(5), "x", time.Date(e.year, 6, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := "/ledger/" + itoa64(posting)
+	e.saveLongest(ledger+"/edit", ledger+"/update", nil)
+	e.saveLongest("/bases", "/bases/"+base+"/update", url.Values{"year": {"2999"}})
+	e.saveLongest("/years", "/years/"+year+"/update", nil)
+	e.saveLongest("/gespanne?base="+base, "/gespanne", url.Values{"tractor_id": {itoa64(e.tractorID)}, "load_level_id": {itoa64(e.loadID)}})
+	e.saveLongest("/personen", "/personen", url.Values{"hourly_rate": {"20"}})
+	person := e.rowID(`SELECT max(id) FROM persons WHERE archived=$1`, false)
+	t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM persons WHERE id=$1`, person) })
+	e.saveLongest("/personen", "/personen/"+itoa64(person)+"/update", url.Values{"hourly_rate": {"20"}})
+	for section, set := range map[string]url.Values{
+		"loads": {"cost_per_ps": {"1"}}, "tractors": {"ps": {"100"}}, "machines": {"working_width": {"1"}, "cost_per_ab": {"1"}},
+	} {
+		action := map[string]string{"loads": "/prices/loadlevels", "tractors": "/prices/tractors", "machines": "/prices/machines"}[section]
+		e.saveLongest("/prices?base="+base+"&mode=edit&section="+section, action, set)
+	}
+}
+
+// TestSameLineBreaksAreNoChangeIntegration: a browser sends CR LF for a line
+// break. Texts are stored with LF, those from earlier versions with CR LF, and
+// saving a form again wrote a change of the address into the audit log.
+func TestSameLineBreaksAreNoChangeIntegration(t *testing.T) {
+	e := newItEnv(t)
+	company, err := e.st.GetCompany(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, _, err := e.st.ChangeCompany(e.ctx, company); err != nil {
+			t.Error(err)
+		}
+	})
+	const sent = "Feldweg 1\r\n4710 Testdorf"
+	for _, stored := range []string{"Feldweg 1\r\n4710 Testdorf", "Feldweg 1\n4710 Testdorf"} {
+		if _, err := e.pool.ExecContext(e.ctx, `UPDATE neighbors SET address=$2 WHERE id=$1`, e.neighborID, stored); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.pool.ExecContext(e.ctx, `UPDATE company SET address=$1, tax_note=$1, mail_signature=$1`, stored); err != nil {
+			t.Fatal(err)
+		}
+		e.post("/neighbors/"+itoa64(e.neighborID)+"/update", url.Values{"name": {e.uname}, "address": {sent}})
+		e.post("/admin/company", url.Values{"name": {company.Name}, "address": {sent}, "tax_note": {sent}, "mail_signature": {sent},
+			"tax_mode": {company.TaxMode}, "invoice_prefix": {company.InvoicePrefix}})
+		neighbor, err := e.st.GetNeighbor(e.ctx, e.neighborID)
+		if err != nil || neighbor.Address != "Feldweg 1\n4710 Testdorf" {
+			t.Errorf("stored address %q, %v", neighbor.Address, err)
+		}
+	}
+	details := append(e.auditDetails("update", "neighbor", e.neighborID), e.auditDetails("update", "company", 1)...)
+	if len(details) < 4 {
+		t.Fatalf("audit = %q", details)
+	}
+	for _, detail := range details {
+		for _, label := range []string{"Adresse:", "Steuerhinweis:", "Signatur:"} {
+			if strings.Contains(detail, label) {
+				t.Errorf("a line break counts as a change: %q", detail)
+			}
+		}
+	}
 }
 
 // TestLongestFormTextIsAcceptedIntegration sends each free text as long as its
