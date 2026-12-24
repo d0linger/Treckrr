@@ -4,8 +4,9 @@ import path from "node:path";
 
 const web = path.resolve(__dirname, "../../internal/web");
 
-/** Supplies the complete DOM contract required by the shared booking controllers. */
-function fixture(formAttributes = ""): string {
+/** Supplies the complete DOM contract required by the shared booking controllers.
+ *  edit is the fixed direction of a stored booking, which includes one person. */
+function fixture(formAttributes = "", edit = ""): string {
   const personRow = `<fieldset data-person-row><legend>Person</legend>
     <input type="hidden" name="person_row_id" value="">
     <label data-person-name-field>Name der Person<input name="person_name"></label>
@@ -49,16 +50,22 @@ function fixture(formAttributes = ""): string {
     <button class="btn btn--primary" type="submit">Buchung speichern</button><button type="button" data-defaults-reset>Gemerkte Vorgaben löschen</button>
     <template data-person-template>${personRow}</template>
   </form>`;
-  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="user-id" content="7"><link rel="stylesheet" href="/static/css/app.css"></head><body><main class="main"><h1>Buchung erfassen</h1>${form}</main>
+  const stored = !edit ? form : form.replace("data-entry-create data-entry-defaults", "data-entry-edit")
+    .replace(/<fieldset><legend>Wer verrechnet wem[^]*?<\/fieldset>/, `<input type="hidden" name="booking_direction" value="${edit}">`)
+    .replace(personRow, personRow.replace("data-person-row", "data-person-row data-person-existing")
+      .replace('name="person_row_id" value=""', 'name="person_row_id" value="5"').replace('value="1" data-person-rate', 'value="1" selected data-person-rate')
+      .replace('name="person_name"', 'name="person_name" value="E2E Helfer"').replace('name="person_hours"', 'name="person_hours" value="2"')
+      .replace('name="person_rate"', 'name="person_rate" value="15"'));
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="user-id" content="7"><link rel="stylesheet" href="/static/css/app.css"></head><body><main class="main"><h1>Buchung erfassen</h1>${stored}</main>
     <script src="/static/js/app.js"></script><script src="/static/js/form-ux.js"></script><script src="/static/js/offline.js"></script><script src="/static/js/capture.js"></script><script src="/static/js/unified-booking.js"></script><script src="/static/js/entry-form.js"></script></body></html>`;
 }
 
 /** Intercepts every request so GUI unit scenarios never reach a real app or database. */
-async function mockPage(page: Page, failedPricing = false, adjustments: Array<{effective_from: string, label: string, amount: number}> = [], formAttributes = "") {
+async function mockPage(page: Page, failedPricing = false, adjustments: Array<{effective_from: string, label: string, amount: number}> = [], formAttributes = "", edit = "") {
   page.on("pageerror", error => { throw error; });
   await page.route("**/*", route => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname === "/fixture") return route.fulfill({ contentType: "text/html", body: fixture(formAttributes) });
+    if (pathname === "/fixture") return route.fulfill({ contentType: "text/html", body: fixture(formAttributes, edit) });
     if (pathname.startsWith("/static/js/") || pathname === "/static/css/app.css") {
       return route.fulfill({ contentType: pathname.endsWith(".css") ? "text/css" : "application/javascript", body: readFileSync(path.join(web, pathname), "utf8") });
     }
@@ -519,6 +526,26 @@ test("the preview keeps a minimum between two steps", async ({ page }) => {
     await form.locator('[name="hours"]').fill(hours);
     await expect(form.locator("[data-booking-preview]")).toContainText(`${billed} × 46,00 €`);
   }
+});
+
+/** The edit form has its direction in a hidden field, and the server keeps the rate agreed with a booked person. */
+test("the preview of a stored booking applies the same rates as the server", async ({ page }) => {
+  const terms = `data-price-terms='[{"from":"2026-09-01","pct":15,"label":"Familienrabatt"}]'`;
+  let form = await mockPage(page, false, [], terms, "out");
+  await ownEquipment(form);
+  await expect(form.locator("[data-cost]")).toHaveText("78,20 €");
+  await expect(form.locator("[data-booking-preview]")).toContainText("abzgl. 15 % Familienrabatt");
+  await expect(form.locator("[data-booking-preview]")).toContainText("2 × 15,00 €");
+  await form.locator("[data-person-details] > summary").click();
+  await person(form).locator('[name="person_rate"]').fill("");
+  await expect(form.locator("[data-booking-preview]")).toContainText("2 × 15,00 €");
+  await person(form).locator("[data-person-use-rate]").click();
+  await expect(form.locator("[data-booking-preview]")).toContainText("2 × 18,00 €");
+
+  form = await mockPage(page, false, [], terms, "in");
+  await ownEquipment(form);
+  await expect(form.locator("[data-cost]")).toHaveText("92,00 €");
+  await expect(form.locator("[data-booking-preview]")).not.toContainText("Familienrabatt");
 });
 
 /** Mirrors the neighbor's standing price term: own catalog hours in range are discounted, incoming work is not. */

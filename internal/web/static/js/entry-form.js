@@ -54,7 +54,8 @@
 	var priceTerms = [];
 	try { priceTerms = JSON.parse(form.dataset.priceTerms || "[]"); } catch (_) { priceTerms = []; }
 	function effectivePriceTerm() {
-		var direction = form.querySelector('[name="booking_direction"]:checked');
+		// A stored booking has its fixed direction in a hidden field.
+		var direction = form.querySelector('[name="booking_direction"]:checked, [name="booking_direction"][type="hidden"]');
 		if (direction && direction.value !== "out") return null;
 		var date = (form.querySelector('[name="entry_date"]') || {}).value || "";
 		var selected = null;

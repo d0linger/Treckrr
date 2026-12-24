@@ -96,6 +96,9 @@ func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *mode
 			return err
 		}
 	}
+	if err := s.priceTermsData(r.Context(), data, entry.NeighborID); err != nil {
+		return err
+	}
 	fields, err := s.store.ListFields(r.Context(), entry.NeighborID)
 	if err != nil {
 		return err
@@ -165,6 +168,9 @@ func (s *Server) setLedgerBookingForm(r *http.Request, data pageData, entry *mod
 		return nil
 	}
 	if err := s.loadBookingCatalog(r, data, year); err != nil {
+		return err
+	}
+	if err := s.priceTermsData(r.Context(), data, neighborID); err != nil {
 		return err
 	}
 	b := entry.Booking
