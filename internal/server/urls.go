@@ -11,6 +11,14 @@ func trimmed(r *http.Request, name string) string {
 	return strings.TrimSpace(r.FormValue(name))
 }
 
+// formText reads a text area like trimmed, with a line break as one character:
+// the browser counts it as one for maxlength, but sends two (CR LF).
+func formText(r *http.Request, name string) string {
+	return singleBreaks(trimmed(r, name))
+}
+
+func singleBreaks(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // plural renders "<n> <singular|plural>" choosing the form by count.

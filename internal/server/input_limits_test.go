@@ -7,12 +7,37 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/d0linger/treckrr/internal/config"
 	"github.com/d0linger/treckrr/internal/models"
 )
+
+// TestFormsAllowNoMoreThanTheServerTakes compares every maxlength of the pages
+// with maxNoteLen, the longest free text any handler takes.
+func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
+	pages, err := filepath.Glob("../web/templates/*.html")
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("%d templates, err=%v", len(pages), err)
+	}
+	limits := regexp.MustCompile(`name="([^"]+)"[^>]* maxlength="(\d+)"`)
+	for _, page := range pages {
+		html, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range limits.FindAllStringSubmatch(string(html), -1) {
+			if n, err := strconv.Atoi(field[2]); err != nil || n > maxNoteLen {
+				t.Errorf("%s: %q allows %s characters, the server takes %d", filepath.Base(page), field[1], field[2], maxNoteLen)
+			}
+		}
+	}
+}
 
 // TestInvoiceInputLimits rejects oversized values before any database work.
 func TestInvoiceInputLimits(t *testing.T) {

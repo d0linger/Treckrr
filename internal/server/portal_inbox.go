@@ -152,7 +152,7 @@ func (s *Server) portalInboxAction(w http.ResponseWriter, r *http.Request) (int6
 		s.notFound(w, r)
 		return 0, "", false
 	}
-	note := trimmed(r, "note")
+	note := formText(r, "note")
 	if utf8.RuneCountInString(note) > maxNoteLen {
 		s.setFlash(w, r, "error", "Die Nachricht ist zu lang (höchstens 500 Zeichen).")
 		redirect(w, r, "/anfragen#anfrage-"+itoa64(id))
