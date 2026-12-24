@@ -96,7 +96,8 @@ func TestRateListRoundTripIntegration(t *testing.T) {
 }
 
 // TestRateListPreviewOutdatedIntegration: the new basis takes over the surcharges
-// of the comparison basis. One added after the preview came along unseen.
+// and the billing rule of the comparison basis. What changed after the preview
+// came along unseen.
 func TestRateListPreviewOutdatedIntegration(t *testing.T) {
 	e := newItEnv(t)
 	name := "IT-Veraltet " + e.uname
@@ -104,10 +105,6 @@ func TestRateListPreviewOutdatedIntegration(t *testing.T) {
 	form := rateImportForm(e.post("/bases/uplift/preview", url.Values{
 		"source_base_id": {itoa64(e.baseID64)}, "year": {"2999"}, "name": {name}, "pct_load": {"10"}, "round": {"0.01"},
 	}))
-	if err := e.st.SaveFuelAdjustment(e.ctx, &models.FuelAdjustment{BaseID: e.baseID64, Label: "Dieselzuschlag",
-		EffectiveFrom: time.Date(2998, 10, 1, 0, 0, 0, 0, time.UTC), AmountPerH: decimal.RequireFromString("4.2")}); err != nil {
-		t.Fatal(err)
-	}
 	created := func() (n int) {
 		t.Helper()
 		if err := e.pool.QueryRowContext(e.ctx, `SELECT count(*) FROM price_bases WHERE name=$1`, name).Scan(&n); err != nil {
@@ -115,14 +112,30 @@ func TestRateListPreviewOutdatedIntegration(t *testing.T) {
 		}
 		return n
 	}
-	page := e.post("/bases/import", form)
-	if n := created(); n != 0 {
-		t.Fatal("a basis was created from an outdated preview")
+	outdatedBy := func(change string) (text string) {
+		t.Helper()
+		page := e.post("/bases/import", form)
+		if n := created(); n != 0 {
+			t.Fatalf("a basis was created from the preview before %s", change)
+		}
+		form, text = rateImportForm(page), html.UnescapeString(page)
+		if !strings.Contains(text, "seit der Vorschau geändert") {
+			t.Errorf("the page does not mention %s", change)
+		}
+		return text
 	}
-	if text := html.UnescapeString(page); !strings.Contains(text, "seit der Vorschau geändert") || !strings.Contains(text, "Dieselzuschlag +4,20 €/h") {
+	if err := e.st.SaveFuelAdjustment(e.ctx, &models.FuelAdjustment{BaseID: e.baseID64, Label: "Dieselzuschlag",
+		EffectiveFrom: time.Date(2998, 10, 1, 0, 0, 0, 0, time.UTC), AmountPerH: decimal.RequireFromString("4.2")}); err != nil {
+		t.Fatal(err)
+	}
+	if text := outdatedBy("the surcharge"); !strings.Contains(text, "Dieselzuschlag +4,20 €/h") {
 		t.Error("the page does not show the current preview")
 	}
-	e.post("/bases/import", rateImportForm(page))
+	if err := e.st.UpdateBaseBillingRule(e.ctx, e.baseID64, decimal.RequireFromString("0.25"), decimal.NewFromInt(1)); err != nil {
+		t.Fatal(err)
+	}
+	outdatedBy("the billing rule")
+	e.post("/bases/import", form)
 	if n := created(); n != 1 {
 		t.Errorf("%d bases were created from the current preview, want 1", n)
 	}

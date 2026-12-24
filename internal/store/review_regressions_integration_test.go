@@ -138,7 +138,11 @@ func TestRateImportPreservesCaseDistinctRigPartsAndOwnCostsIntegration(t *testin
 		}
 		list.Machines = append(list.Machines, store.RateMachine{Name: name, Width: decimal.NewFromInt(2), CostPerAB: decimal.NewFromInt(5), Active: true})
 	}
-	result, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", list, base)
+	seen, err := st.BaseRevision(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", list, base, seen)
 	if err != nil || result.Gespanne != 2 {
 		t.Fatalf("import rigs: %+v %v", result, err)
 	}
@@ -152,5 +156,44 @@ func TestRateImportPreservesCaseDistinctRigPartsAndOwnCostsIntegration(t *testin
 		if part != name || !cost.Equal(decimal.NewFromInt(int64(i+1))) {
 			t.Fatalf("case-distinct catalog changed: %q -> %q, own cost %s", name, part, cost)
 		}
+	}
+}
+
+// TestRateImportRefusesChangedSourceIntegration: the operator confirmed the
+// comparison basis as it was. A change since then must not come along unseen.
+func TestRateImportRefusesChangedSourceIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := t.Context()
+	base, err := st.CreateEmptyBase(ctx, 2020, "Synthetic source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := st.BaseRevision(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(change string) {
+		t.Helper()
+		if _, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", store.RateList{}, base, seen); !errors.Is(err, store.ErrBaseChanged) {
+			t.Errorf("copy after %s = %v, want ErrBaseChanged", change, err)
+		}
+	}
+	if err := st.UpdateBaseBillingRule(ctx, base, dec("0.25"), dec("1")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a change")
+	if seen, err = st.BaseRevision(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", store.RateList{}, base, seen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM price_bases WHERE id=$1`, base); err != nil {
+		t.Fatal(err)
+	}
+	refused("the deletion")
+	var copies int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM price_bases WHERE name='Synthetic import'`).Scan(&copies); err != nil || copies != 1 {
+		t.Errorf("%d copies (%v), want 1", copies, err)
 	}
 }

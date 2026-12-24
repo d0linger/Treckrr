@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -306,7 +307,8 @@ type rateListPreview struct {
 	Removed                    []rateRemoved
 	New, Changed, Same, Errors int
 	SourceName                 string
-	FuelAdjustments            []models.FuelAdjustment // taken over from the comparison basis
+	SourceRevision             time.Time               // of the comparison basis
+	FuelAdjustments            []models.FuelAdjustment // taken over from it
 	Valid                      bool
 }
 
@@ -314,7 +316,8 @@ type rateListPreview struct {
 func (p rateListPreview) FuelAdjustmentText() string { return fuelAdjustmentText(p.FuelAdjustments) }
 
 // fingerprint names the dry run that the operator saw. Its form submits it, so a
-// change of the comparison basis does not slip into the confirmed list.
+// change of the comparison basis does not slip into the confirmed list, not even
+// one that the page does not show, such as a cost model.
 func (p rateListPreview) fingerprint() string {
 	shown, _ := json.Marshal(p) // plain values only
 	sum := sha256.Sum256(shown)
@@ -707,11 +710,20 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		machines []models.Machine
 		carried  []models.FuelAdjustment
 		source   string
+		revision time.Time
 	)
 	if req.SourceID > 0 {
-		base, err := s.store.GetBase(r.Context(), req.SourceID)
-		if err != nil {
+		// The revision first, so that a change while the basis is read is noticed.
+		var base *models.PriceBase
+		var err error
+		if revision, err = s.store.BaseRevision(r.Context(), req.SourceID); err == nil {
+			base, err = s.store.GetBase(r.Context(), req.SourceID)
+		}
+		if errors.Is(err, store.ErrNotFound) {
 			return rateListPreview{}, "Die Vergleichsgrundlage existiert nicht mehr.", nil
+		}
+		if err != nil {
+			return rateListPreview{}, "", err
 		}
 		source = strconv.Itoa(base.Year) + " — " + base.Name
 		if loads, err = s.store.ListLoadLevels(r.Context(), req.SourceID); err != nil {
@@ -730,7 +742,7 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		carried = store.CarriedFuelAdjustments(adjustments, req.Year)
 	}
 	preview := diffRateList(rows, loads, tractors, machines)
-	preview.SourceName, preview.FuelAdjustments = source, carried
+	preview.SourceName, preview.SourceRevision, preview.FuelAdjustments = source, revision.UTC(), carried
 	return preview, "", nil
 }
 
@@ -787,7 +799,12 @@ func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) 
 		s.renderRateImport(w, r, req, preview, outdated)
 		return
 	}
-	result, err := s.store.CreateBaseFromRateList(r.Context(), req.Year, req.Name, rateList(preview.Rows), req.SourceID)
+	result, err := s.store.CreateBaseFromRateList(r.Context(), req.Year, req.Name, rateList(preview.Rows), req.SourceID, preview.SourceRevision)
+	if errors.Is(err, store.ErrBaseChanged) {
+		s.setFlash(w, r, "error", "Die Vergleichsgrundlage wurde gerade geändert. Es wurde nichts angelegt. Bitte die Vorschau neu erstellen.")
+		redirect(w, r, "/bases")
+		return
+	}
 	if err != nil {
 		s.serverError(w, "base import: create", err)
 		return

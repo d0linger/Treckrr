@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -15,6 +16,9 @@ import (
 
 // ErrBaseLocked refuses a catalog change in a locked pricing basis.
 var ErrBaseLocked = errors.New("price basis is locked")
+
+// ErrBaseChanged refuses to copy a price basis that is not as the operator saw it.
+var ErrBaseChanged = errors.New("price basis changed since preview")
 
 // inUnlockedBase runs one catalog write of baseID in a transaction that holds
 // the basis row FOR SHARE: a concurrent SetBaseLocked waits for the write, and
@@ -87,6 +91,19 @@ func (s *Store) GetBase(ctx context.Context, id int64) (*models.PriceBase, error
 	}
 	return &b, err
 }
+
+// BaseRevision tells when a price basis last changed: its billing rule or one of
+// its tractors, load levels, machines or surcharges.
+func (s *Store) BaseRevision(ctx context.Context, id int64) (time.Time, error) {
+	var revision time.Time
+	err := s.db.QueryRowContext(ctx, baseRevisionSQL, id).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return revision, ErrNotFound
+	}
+	return revision, err
+}
+
+const baseRevisionSQL = `SELECT items_updated_at FROM price_bases WHERE id=$1`
 
 // LatestBase returns the base with the highest year, or ErrNotFound.
 func (s *Store) LatestBase(ctx context.Context) (*models.PriceBase, error) {

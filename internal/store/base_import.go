@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -62,13 +64,24 @@ func rateKey(s string) string { return s }
 // counts as its copy, so that its QR label stays valid. Every rig whose tractor,
 // load level and machines all exist again (matched by Kennung or name) is
 // recreated; the others are reported by name. Existing bases, years and
-// bookings are never touched.
-func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64) (RateListImport, error) {
+// bookings are never touched. seen is the BaseRevision of the comparison basis
+// that the operator confirmed; another one now is ErrBaseChanged.
+func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64, seen time.Time) (RateListImport, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return RateListImport{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if sourceBaseID > 0 {
+		var now time.Time
+		err := tx.QueryRowContext(ctx, baseRevisionSQL+` FOR SHARE`, sourceBaseID).Scan(&now)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !now.Equal(seen) {
+			return RateListImport{}, ErrBaseChanged
+		}
+		if err != nil {
+			return RateListImport{}, err
+		}
+	}
 	var result RateListImport
 	if err := tx.QueryRowContext(ctx, `INSERT INTO price_bases (year, name, billing_increment_h, minimum_h)
 		SELECT $1, $2, COALESCE(src.billing_increment_h, 0), COALESCE(src.minimum_h, 0)
