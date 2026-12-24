@@ -335,7 +335,7 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
-		shares, err := s.store.ListBelegShares(r.Context(), n.ID, y.ID)
+		shares, err := s.store.ListAllBelegShares(r.Context(), n.ID, y.ID)
 		if err != nil {
 			s.serverError(w, r.URL.Path, err)
 			return
