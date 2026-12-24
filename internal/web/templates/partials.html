@@ -155,6 +155,9 @@
 {{/* "help-link" is a small "?" that opens the glossary entry with this ID. */}}
 {{define "help-link"}}<a class="help-link no-print" href="/hilfe#{{.}}" title="Begriff erklärt" aria-label="Begriff erklärt">?</a>{{end}}
 
+{{/* "billing-rule" says how a price basis bills measured machine hours. */}}
+{{define "billing-rule"}}{{if .BillingIncrementH.IsPositive}}auf {{num .BillingIncrementH}} h aufgerundet{{end}}{{if and .BillingIncrementH.IsPositive .MinimumH.IsPositive}}, {{end}}{{if .MinimumH.IsPositive}}mindestens {{num .MinimumH}} h je Einsatz{{end}}{{end}}
+
 {{/* "portal-request-facts" lists what a neighbor sent through the portal: the
      item, period, place and extent of a job or usage request, or the proposed
      contact data. Shared by the neighbor's own list and the operator's inbox. */}}

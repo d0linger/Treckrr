@@ -37,6 +37,10 @@ func TestBillingRuleIntegration(t *testing.T) {
 	}
 
 	legacy("2026-04-01", "2.1")
+	public, portal := newPortalClient(t, e), "/s/nachbar/"+e.createPortalLink(e.neighborID, "allow_jobs")+"/anfrage"
+	if _, page := public.get(portal); !strings.Contains(page, "Abgerechnet wird die tatsächliche Zeit.") {
+		t.Error("without a rule the portal does not say that the actual time is billed")
+	}
 
 	e.post("/bases/"+itoa64(e.baseID64)+"/billing-rule", url.Values{"billing_increment_h": {"25"}, "minimum_h": {""}})
 	if b, err := e.st.GetBase(e.ctx, e.baseID64); err != nil || b.HasBillingRule() {
@@ -53,6 +57,9 @@ func TestBillingRuleIntegration(t *testing.T) {
 	form := e.get(neighborBookingURL(e.neighborID, e.yearID64))
 	if !strings.Contains(form, `data-billing-increment="0.25"`) || !strings.Contains(form, "auf 0,25 h aufgerundet") {
 		t.Error("booking form neither passes the rule to the preview nor explains it")
+	}
+	if _, page := public.get(portal); !strings.Contains(page, "Abgerechnet wird die tatsächliche Zeit, auf 0,25 h aufgerundet, mindestens 1 h je Einsatz.") {
+		t.Error("the portal does not name the rule the neighbor is billed by")
 	}
 
 	legacy("2026-04-02", "2.1")

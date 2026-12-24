@@ -65,7 +65,7 @@
 				<button class="btn btn--ghost stepper__btn" type="button" data-hours-step="0.25" aria-label="Viertelstunde mehr">+</button>
 			</span></label>
 	</div>
-	{{if .Base.HasBillingRule}}<p class="muted small" data-booking-catalog-rate data-billing-rule-note>Abrechnung laut Grundlage: Maschinenstunden {{if .Base.BillingIncrementH.IsPositive}}auf {{num .Base.BillingIncrementH}} h aufgerundet{{end}}{{if and .Base.BillingIncrementH.IsPositive .Base.MinimumH.IsPositive}}, {{end}}{{if .Base.MinimumH.IsPositive}}mindestens {{num .Base.MinimumH}} h je Einsatz{{end}}. Mannstunden bleiben genau.</p>{{end}}
+	{{if .Base.HasBillingRule}}<p class="muted small" data-booking-catalog-rate data-billing-rule-note>Abrechnung laut Grundlage: Maschinenstunden {{template "billing-rule" .Base}}. Mannstunden bleiben genau.</p>{{end}}
 	{{with .PriceTermToday}}<p class="muted small" data-booking-catalog-rate data-price-term-note>Preisvereinbarung mit {{$.Neighbor.Name}}: eigene Maschinenstunden abzgl. {{num .DiscountPct}} % {{.Label}} (maßgeblich ist das Buchungsdatum).</p>{{end}}
 	<details class="disclosure form-details" data-booking-panel="equipment:out" data-meter {{if index $v "meter_start"}}open{{end}}>
 		<summary>Betriebsstundenzähler <span class="muted small">optional, mit Traktor</span></summary>
