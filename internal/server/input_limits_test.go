@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,23 +22,58 @@ import (
 	"github.com/d0linger/treckrr/internal/models"
 )
 
-// TestFormsAllowNoMoreThanTheServerTakes compares every maxlength of the pages
-// with maxNoteLen, the longest free text any handler takes.
-func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
+// formField is an input or a textarea of a page.
+type formField struct {
+	page, tag string
+	method    string // of its form
+	attr      map[string]string
+}
+
+// formFields lists the fields of all pages.
+func formFields(t *testing.T) (fields []formField) {
+	t.Helper()
 	pages, err := filepath.Glob("../web/templates/*.html")
 	if err != nil || len(pages) == 0 {
 		t.Fatalf("%d templates, err=%v", len(pages), err)
 	}
-	limits := regexp.MustCompile(`name="([^"]+)"[^>]* maxlength="(\d+)"`)
 	for _, page := range pages {
 		raw, err := os.ReadFile(page)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, field := range limits.FindAllStringSubmatch(string(raw), -1) {
-			if n, err := strconv.Atoi(field[2]); err != nil || n > maxNoteLen {
-				t.Errorf("%s: %q allows %s characters, the server takes %d", filepath.Base(page), field[1], field[2], maxNoteLen)
+		method, limits := "", 0
+		for tokens := html.NewTokenizer(bytes.NewReader(raw)); tokens.Next() != html.ErrorToken; {
+			tag := tokens.Token()
+			attr := make(map[string]string, len(tag.Attr))
+			for _, a := range tag.Attr {
+				attr[a.Key] = a.Val
 			}
+			switch tag.Data {
+			case "form":
+				method = attr["method"] // none at its end
+			case "input", "textarea":
+				if tag.Type != html.EndTagToken {
+					fields = append(fields, formField{filepath.Base(page), tag.Data, method, attr})
+				}
+				if _, limited := attr["maxlength"]; limited {
+					limits++
+				}
+			}
+		}
+		if n := bytes.Count(raw, []byte("maxlength=")); n != limits {
+			t.Errorf("%s: %d of its %d limits belong to a field", filepath.Base(page), limits, n)
+		}
+	}
+	return fields
+}
+
+// TestFormsAllowNoMoreThanTheServerTakes compares every maxlength of the pages
+// with maxNoteLen, the longest free text any handler takes.
+func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
+	for _, field := range formFields(t) {
+		limit, limited := field.attr["maxlength"]
+		if n, err := strconv.Atoi(limit); limited && (err != nil || n > maxNoteLen) {
+			t.Errorf("%s: %q allows %q characters, the server takes %d", field.page, field.attr["name"], limit, maxNoteLen)
 		}
 	}
 }
@@ -64,48 +100,18 @@ func TestFormOffersKnownUnits(t *testing.T) {
 // TestEveryFreeTextFieldHasALimit: without a maxlength the page takes any text,
 // and the server refuses it only after everything was typed.
 func TestEveryFreeTextFieldHasALimit(t *testing.T) {
-	pages, err := filepath.Glob("../web/templates/*.html")
-	if err != nil || len(pages) == 0 {
-		t.Fatalf("%d templates, err=%v", len(pages), err)
-	}
 	// Not kept as typed: a repeated word, a schedule and a file.
 	exempt := []string{"confirm", "volume_cron", "s3_cron", "csv"}
-	for _, page := range pages {
-		if filepath.Base(page) == "login.html" {
+	for _, field := range formFields(t) {
+		attr := field.attr
+		if field.page == "login.html" || field.method != "post" && field.method != "dialog" ||
+			attr["inputmode"] == "decimal" || attr["inputmode"] == "numeric" {
 			continue
 		}
-		file, err := os.Open(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = file.Close() })
-		method := ""
-		for tokens := html.NewTokenizer(file); ; {
-			kind := tokens.Next()
-			if kind == html.ErrorToken {
-				break
-			}
-			tag := tokens.Token()
-			attr := map[string]string{}
-			for _, a := range tag.Attr {
-				attr[a.Key] = a.Val
-			}
-			switch tag.Data {
-			case "form":
-				method = attr["method"]
-				continue
-			case "input", "textarea":
-			default:
-				continue
-			}
-			if kind == html.EndTagToken || method != "post" && method != "dialog" || attr["inputmode"] == "decimal" || attr["inputmode"] == "numeric" {
-				continue
-			}
-			switch attr["type"] {
-			case "", "text", "email", "tel", "url", "search":
-				if attr["maxlength"] == "" && !slices.Contains(exempt, attr["name"]) {
-					t.Errorf("%s: <%s name=%q> has no maxlength", filepath.Base(page), tag.Data, attr["name"])
-				}
+		switch attr["type"] {
+		case "", "text", "email", "tel", "url", "search":
+			if attr["maxlength"] == "" && !slices.Contains(exempt, attr["name"]) {
+				t.Errorf("%s: <%s name=%q> has no maxlength", field.page, field.tag, attr["name"])
 			}
 		}
 	}
