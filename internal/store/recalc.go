@@ -269,7 +269,7 @@ func RecalcFingerprint(rows []RecalcRow) string {
 	enc := json.NewEncoder(h)
 	for _, r := range sorted {
 		if r.Changed || r.Unconfirmed {
-			_ = enc.Encode(recalcWriteArgs(r))
+			_ = enc.Encode(append([]any{r.Changed}, recalcWriteArgs(r)...))
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -393,14 +393,21 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			// stayed permanently positive after the first partial recalc and the
 			// full preview ran on every render again — the optimisation dying
 			// silently. Guarded like the write below; a miss just means the row was
-			// edited concurrently, and the next run picks it up, so it is not an error.
-			if _, e := tx.ExecContext(ctx,
+			// edited concurrently, and the next run picks it up. It is only an error
+			// for a price that the operator confirms with this.
+			res, e := tx.ExecContext(ctx,
 				`UPDATE entries SET priced_at = now()
 				  WHERE id=$1 AND hourly_rate=$2 AND cost=$3 AND hours=$4`,
-				r.EntryID, r.OldRate, r.OldCost, r.Hours); e != nil {
+				r.EntryID, r.OldRate, r.OldCost, r.Hours)
+			if e != nil {
 				return RecalcResult{}, e
 			}
 			if r.Unconfirmed {
+				if n, e := res.RowsAffected(); e != nil {
+					return RecalcResult{}, e
+				} else if n == 0 {
+					return RecalcResult{}, ErrRecalcConflict
+				}
 				result.Kept++
 			}
 			continue

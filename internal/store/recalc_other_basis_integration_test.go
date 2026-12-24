@@ -3,12 +3,65 @@
 package store_test
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/models"
+	"github.com/d0linger/treckrr/internal/store"
 )
+
+// TestRecalcConfirmsOnlyKeptPricesIntegration: a booking that is changed at the
+// moment its price is confirmed was counted as one that keeps it.
+func TestRecalcConfirmsOnlyKeptPricesIntegration(t *testing.T) {
+	st, pool, yearID, neighborID := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	previous, err := st.CreateEmptyBase(ctx, 2025, "Vorjahr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineID, err := st.CreateMachine(ctx, previous, "Schwader", dec("2"), dec("5"), "Sonstige", 1, decimal.Zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateEntry(ctx, &models.Entry{NeighborID: neighborID, BillingYearID: yearID, Date: day(2026, 9, 1), TaskLabel: "Schwaden",
+		MachineLabels: "Schwader", Hours: dec("3"), HourlyRate: dec("11"), Cost: dec("33")}, []int64{machineID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE entries SET priced_at='epoch'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var backendPID int
+	if err := tx.QueryRowContext(ctx, `UPDATE entries SET hourly_rate=12, cost=36 RETURNING pg_backend_pid()`).Scan(&backendPID); err != nil {
+		t.Fatal(err)
+	}
+	var result store.RecalcResult
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		result, err = st.ApplyRecalc(ctx, yearID, &neighborID, "")
+		done <- err
+	}()
+	waitForDatabaseBlock(t, ctx, pool, backendPID)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrRecalcConflict) {
+		t.Errorf("confirming a price that changes = %+v, %v, want ErrRecalcConflict", result, err)
+	}
+	if result, err = st.ApplyRecalc(ctx, yearID, &neighborID, ""); err != nil || result.Kept != 1 {
+		t.Errorf("confirming the new price = %+v, %v, want one kept", result, err)
+	}
+}
 
 // TestRecalcKeepsMachinesOfAnotherBasisIntegration: a series goes on booking the
 // machines of its template, also in a year that runs on a copy of the price basis.

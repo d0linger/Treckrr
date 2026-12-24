@@ -33,6 +33,11 @@ func TestRecalcFingerprint(t *testing.T) {
 	if RecalcFingerprint(kept) == base {
 		t.Error("another booking that keeps its price is not part of the confirmed outcome")
 	}
+	confirmed := slices.Clone(rows)
+	confirmed[0].Changed, confirmed[0].Unresolved, confirmed[0].Unconfirmed = false, true, true
+	if RecalcFingerprint(confirmed) == base {
+		t.Error("a booking that keeps its price instead of changing kept the same fingerprint")
+	}
 	moved := slices.Clone(rows)
 	moved[0].NewCost = d("101")
 	if RecalcFingerprint(moved) == base {
