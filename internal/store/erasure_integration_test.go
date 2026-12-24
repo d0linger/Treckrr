@@ -92,10 +92,7 @@ func TestErasureReachesEveryTextIntegration(t *testing.T) {
 		}
 	}
 
-	for _, column := range textColumns(t, pool, `WITH RECURSIVE personal AS (
-			SELECT 'neighbors'::regclass::oid AS id
-			UNION SELECT c.conrelid FROM pg_constraint c JOIN personal p ON c.confrelid=p.id WHERE c.contype='f')
-		SELECT id FROM personal`) {
+	for _, column := range textColumns(t, pool, true) {
 		value := "'" + mark + "'"
 		switch {
 		case column.name == "neighbor_ledger.booking":
@@ -124,7 +121,7 @@ func TestErasureReachesEveryTextIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	var left []string
-	for _, column := range textColumns(t, pool, `SELECT oid FROM pg_class`) {
+	for _, column := range textColumns(t, pool, false) {
 		query := `SELECT ` + column.field() + `::text FROM ` + column.table() + ` WHERE ` + column.field() + `::text LIKE '%` + mark + `%'`
 		if column.kind == "bytea" {
 			query = `SELECT 'bytes' FROM ` + column.table() + ` WHERE position('` + mark + `'::bytea IN ` + column.field() + `) > 0`
@@ -311,14 +308,18 @@ type textColumn struct{ name, kind string }
 func (c textColumn) table() string { table, _, _ := strings.Cut(c.name, "."); return table }
 func (c textColumn) field() string { _, field, _ := strings.Cut(c.name, "."); return field }
 
-// textColumns lists the text columns of the tables that the query selects.
-func textColumns(t *testing.T, pool *sql.DB, tables string) []textColumn {
+// textColumns lists the text columns of all tables, or only of those that refer
+// to a neighbor, also through another table.
+func textColumns(t *testing.T, pool *sql.DB, onlyPersonal bool) []textColumn {
 	t.Helper()
-	rows, err := pool.QueryContext(t.Context(), `SELECT c.relname||'.'||a.attname, a.atttypid::regtype::text
+	rows, err := pool.QueryContext(t.Context(), `WITH RECURSIVE personal AS (
+			SELECT 'neighbors'::regclass::oid AS id
+			UNION SELECT c.conrelid FROM pg_constraint c JOIN personal p ON c.confrelid=p.id WHERE c.contype='f')
+		SELECT c.relname||'.'||a.attname, a.atttypid::regtype::text
 		FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
 		WHERE c.relkind='r' AND c.relnamespace='public'::regnamespace AND a.attnum>0 AND NOT a.attisdropped
 		  AND a.atttypid IN ('text'::regtype, 'varchar'::regtype, 'json'::regtype, 'jsonb'::regtype, 'bytea'::regtype, 'text[]'::regtype)
-		  AND c.oid IN (`+tables+`) ORDER BY 1`)
+		  AND (NOT $1::boolean OR c.oid IN (SELECT id FROM personal)) ORDER BY 1`, onlyPersonal)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ package server
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -54,6 +53,7 @@ func (e *itEnv) saveLongest(page, action string, set url.Values) {
 		}
 		return "", false
 	}
+	call := time.Now().UnixMilli() % 1e6
 	var forms []url.Values
 	for target := range doc.Descendants() {
 		if to, _ := attr(target, "action"); target.Data != "form" || to != action {
@@ -74,7 +74,8 @@ func (e *itEnv) saveLongest(page, action string, set url.Values) {
 			case longest > 10: // a shorter one is a code
 				// The number keeps names apart, and the browser sends two characters
 				// for the one that it counts for a line break.
-				value = strconv.Itoa(rand.IntN(900)+100) + strings.Repeat("ä", longest-3)
+				value = fmt.Sprintf("%06d%02d", call, len(forms))
+				value += strings.Repeat("ä", longest-len(value))
 				if n.Data == "textarea" {
 					value = value[:len(value)-len("ää")] + "\r\nä"
 				}
