@@ -86,9 +86,10 @@ type statementPayment struct {
 // publicPaymentNote returns the note only when the application wrote it: from the
 // bank import, its counter-entry, or a settled balance. The first two cannot be
 // edited. Any other note was typed by the operator, who is not told that a
-// neighbor could read it, and stays behind the login.
+// neighbor could read it, and stays behind the login. That includes the note of
+// a payment that was only linked to a bank credit.
 func publicPaymentNote(p models.Payment) string {
-	if p.ImportBatchID != nil || p.Reversal || p.Note == noteBalanceSettled {
+	if p.ImportBatchID != nil && !p.Linked || p.Reversal || p.Note == noteBalanceSettled {
 		return p.Note
 	}
 	return ""

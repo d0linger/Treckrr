@@ -111,7 +111,7 @@ without a tractor, for work the customer's own tractor pulls.
 - Several immutable invoices per neighbour and year, plus storno, credit notes and payment requests. **Batch issuing** issues a whole year at once and shows what would be issued, blocked or skipped.
 - Austrian VAT modes: small-business exemption (with its turnover ceiling), flat-rate § 22, or standard taxation.
 - PDF, GiroCode (EPC QR) on the invoice page, e-mail through a retrying outbox, and validated ebInterface XML.
-- Payments with bank-statement import (camt.052/054, MT940) and IBAN matching, installment plans, Skonto and credit handling. A credit that was already recorded by hand waits for a decision instead of being booked twice.
+- Payments with bank-statement import (camt.052/054, MT940) and IBAN matching, installment plans, Skonto and credit handling. A credit that may already be recorded by hand waits for a decision instead of being booked twice: link it to that payment, which can be undone, or book it as well.
 - Dunning with a recorded ladder, per-neighbour terms, fees, grace periods and batch runs.
 
 **For the neighbours**

@@ -498,7 +498,10 @@ type Payment struct {
 	// immutable bank-import journal. Reversal is true for the counter-entry.
 	ImportBatchID *int64
 	Reversal      bool
-	Created       time.Time
+	// Linked marks a payment that was recorded by hand and later linked to a
+	// credit of that import. Its note was typed, not imported.
+	Linked  bool
+	Created time.Time
 }
 
 // DisplayAmount returns a positive amount for sign-aware payment templates.

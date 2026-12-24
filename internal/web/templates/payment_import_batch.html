@@ -42,6 +42,10 @@
 							<form method="post" action="/payments/import/rows/{{.ID}}/reverse" data-confirm-danger data-confirm="Zahlung über {{money .Amount}} durch eine nachvollziehbare Gegenbuchung korrigieren?">
 								<button class="btn btn--ghost btn--sm" type="submit">Gegenbuchen</button>
 							</form>
+							{{else if and $.User.CanWrite .Linked}}
+							<form method="post" action="/payments/import/rows/{{.ID}}/unlink" data-confirm="Verknüpfung mit der erfassten Zahlung über {{money .Amount}} lösen? Die Zahlung bleibt bestehen, der Eingang ist dann nicht mehr verbucht.">
+								<button class="btn btn--ghost btn--sm" type="submit">Verknüpfung lösen</button>
+							</form>
 							{{end}}
 						</td>
 					</tr>

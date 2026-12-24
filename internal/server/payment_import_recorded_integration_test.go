@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"html"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/bankimport"
 	"github.com/d0linger/treckrr/internal/models"
+	"github.com/d0linger/treckrr/internal/store"
 )
 
 // recordedImport is an issued invoice and a way to import credits for it.
@@ -62,9 +64,19 @@ func (e *recordedImport) record(amount decimal.Decimal, on, method string) {
 	e.t.Helper()
 	page := e.post(fmt.Sprintf("/neighbors/%d/payments", e.neighborID), url.Values{
 		"year_id": {itoa64(e.yearID64)}, "amount": {amount.StringFixed(2)}, "paid_on": {on}, "method": {method},
+		"note": {"nur für uns"},
 	})
 	if !strings.Contains(page, "Zahlung erfasst.") {
 		e.t.Fatal("the payment was not recorded")
+	}
+}
+
+func (e *recordedImport) markPaid(on string) {
+	e.t.Helper()
+	e.post("/years/mark-paid", url.Values{"year_id": {itoa64(e.yearID64)}, "neighbor_id": {itoa64(e.neighborID)},
+		"paid_on": {on}, "origin": {"payments"}})
+	if got := e.payments(); len(got) != 1 || !got[0].Amount.Equal(e.gross) {
+		e.t.Fatalf("payments after \"als bezahlt\" = %+v", got)
 	}
 }
 
@@ -93,10 +105,7 @@ func TestPaymentImportLeavesRecordedTransferIntegration(t *testing.T) {
 		{"late, no method", func(g decimal.Decimal) decimal.Decimal { return g },
 			func(e *recordedImport) { e.record(e.gross, "2026-07-20", "") }, true},
 		{"as paid", func(g decimal.Decimal) decimal.Decimal { return g.Ceil() },
-			func(e *recordedImport) {
-				e.post("/years/mark-paid", url.Values{"year_id": {itoa64(e.yearID64)}, "neighbor_id": {itoa64(e.neighborID)},
-					"paid_on": {"2026-06-05"}, "origin": {"payments"}})
-			}, false},
+			func(e *recordedImport) { e.markPaid("2026-06-05") }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
@@ -137,6 +146,9 @@ func TestPaymentImportLeavesRecordedTransferIntegration(t *testing.T) {
 			if len(after) != 1 || after[0].ImportBatchID == nil || !after[0].Amount.Equal(before[0].Amount) || after[0].Note != before[0].Note {
 				t.Fatalf("payments after linking = %+v, want the recorded one, now backed by the import", after)
 			}
+			if publicPaymentNote(before[0]) != "" || publicPaymentNote(after[0]) != "" {
+				t.Error("the neighbor can read the typed note of the linked payment")
+			}
 			if !strings.Contains(result, "1 mit einer erfassten Zahlung verknüpft") {
 				t.Error("the result does not name the link")
 			}
@@ -175,6 +187,118 @@ func TestPaymentImportBooksOtherMoneyIntegration(t *testing.T) {
 				t.Fatalf("%d payments, want %d: %+v", len(got), tc.want, got)
 			}
 		})
+	}
+}
+
+// TestPaymentImportHoldsEveryPartIntegration: "als bezahlt" records one payment,
+// even if the neighbor transferred the money in parts. Only one of them was held
+// back once, and the other one was booked on top.
+func TestPaymentImportHoldsEveryPartIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	e.markPaid("2026-06-12")
+	part := e.gross.Div(decimal.NewFromInt(3)).Round(2)
+	text := ";" + e.invoice.PaymentReference + " " + e.uname
+	raw, _ := e.statement("01.06.2026;"+deDecimal(e.gross.Sub(part))+text, "10.06.2026;"+deDecimal(part)+text)
+	page := e.preview(raw)
+	if !strings.Contains(page, "0 von 2 Eingängen") {
+		t.Error("the preview does not leave both credits to the operator")
+	}
+	result := html.UnescapeString(e.post("/payments/import", importForm(t, page)))
+	if got := e.payments(); len(got) != 1 {
+		t.Fatalf("a part was booked on top of the recorded payment: %+v", got)
+	}
+	if !strings.Contains(result, "2 nicht verbucht, weil evtl. bereits erfasst") {
+		t.Error("the result does not name both credits")
+	}
+}
+
+// TestPaymentImportNamesPaidInvoicesIntegration: a credit without a reference is
+// assigned by hand, and nothing said that the chosen invoice was paid already.
+func TestPaymentImportNamesPaidInvoicesIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	raw, _ := e.statement("02.06.2026;1,23;ohne Angabe " + e.uname)
+	option := func() string {
+		_, rest, found := strings.Cut(e.preview(raw), fmt.Sprintf(`<option value="%d">`, e.invoice.ID))
+		if !found {
+			t.Fatal("the invoice is not offered")
+		}
+		text, _, _ := strings.Cut(rest, "</option>")
+		return text
+	}
+	if got := option(); strings.Contains(got, "bezahlt") {
+		t.Errorf("an open invoice is offered as %q", got)
+	}
+	e.markPaid("2026-06-05")
+	if got := option(); !strings.HasSuffix(got, " · bezahlt") {
+		t.Errorf("a paid invoice is offered as %q", got)
+	}
+}
+
+// TestPaymentImportUnlinkIntegration: a credit that was linked to the wrong
+// payment could only be corrected by a counter-entry, which took the money off
+// the account of the recorded payment and left the credit imported for good.
+func TestPaymentImportUnlinkIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	e.record(e.gross, "2026-06-03", "überweisung")
+	recorded := e.payments()[0]
+	raw, hashes := e.statement("02.06.2026;" + deDecimal(e.gross) + ";" + e.invoice.PaymentReference + " " + e.uname)
+	form := importForm(t, e.preview(raw))
+	form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", recorded.ID))
+	result := e.post("/payments/import", form)
+
+	var rowID, batchID int64
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT id, batch_id FROM payment_import_rows WHERE transaction_hash=$1`, hashes[0]).Scan(&rowID, &batchID); err != nil {
+		t.Fatal(err)
+	}
+	reverse, unlink := fmt.Sprintf("/payments/import/rows/%d/reverse", rowID), fmt.Sprintf("/payments/import/rows/%d/unlink", rowID)
+	if strings.Contains(result, reverse) || !strings.Contains(result, unlink) {
+		t.Error("the import does not offer to take the link back, but a counter-entry")
+	}
+	// A linked payment is locked, so its account has to lead to the import.
+	account := e.get(neighborPaymentsURL(e.neighborID, e.yearID64))
+	if !strings.Contains(account, fmt.Sprintf(`href="/payments/import/batches/%d"`, batchID)) {
+		t.Error("the account does not lead to the import of the linked payment")
+	}
+	edit := fmt.Sprintf("/payments/%d/edit", recorded.ID)
+	if strings.Contains(account, edit) || !strings.Contains(html.UnescapeString(e.get(edit)), "mit „Verknüpfung lösen“") {
+		t.Error("changing a linked payment is offered, or refused without the way out")
+	}
+	if code, _ := e.status(http.MethodPost, reverse, url.Values{}); code != http.StatusNotFound {
+		t.Errorf("a counter-entry for a linked credit is answered with %d", code)
+	}
+	if got := e.payments(); len(got) != 1 || got[0].ImportBatchID == nil {
+		t.Fatalf("payments after a counter-entry for a linked credit = %+v", got)
+	}
+
+	if page := html.UnescapeString(e.post(unlink, url.Values{})); !strings.Contains(page, "Verknüpfung gelöst") {
+		t.Error("the page does not say that the link is gone")
+	}
+	if got := e.payments(); len(got) != 1 || got[0].ImportBatchID != nil || !got[0].Amount.Equal(recorded.Amount) || got[0].Note != recorded.Note {
+		t.Fatalf("payments after taking the link back = %+v, want the recorded one", got)
+	}
+	batch, rows, err := e.st.GetPaymentImportBatch(e.ctx, batchID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("batch: %+v, %v", rows, err)
+	}
+	if rows[0].Status != store.PaymentImportUnmatched || rows[0].PaymentID != 0 || rows[0].NeighborID != 0 || batch.BookedRows != 0 || batch.UnmatchedRows != 1 {
+		t.Errorf("import after taking the link back = %+v %+v", batch, rows[0])
+	}
+	if got := e.auditDetails("payment_import_unlink", "payment", recorded.ID); len(got) != 1 {
+		t.Errorf("audit = %q", got)
+	}
+	if page := html.UnescapeString(e.post(unlink, url.Values{})); !strings.Contains(page, "bereits gelöst") {
+		t.Error("a repeat is not answered with the reason")
+	}
+
+	// Both the credit and the payment are free again.
+	form = importForm(t, e.preview(raw))
+	form.Set("assign_"+hashes[0], fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID))
+	e.post("/payments/import", form)
+	if got := e.payments(); len(got) != 2 {
+		t.Fatalf("the credit was not booked after taking the link back: %+v", got)
+	}
+	if deleted, err := e.st.DeletePayment(e.ctx, recorded.ID); err != nil || !deleted {
+		t.Errorf("the recorded payment cannot be deleted: %v, %v", deleted, err)
 	}
 }
 

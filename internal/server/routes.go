@@ -274,6 +274,7 @@ func (s *Server) registerAccountAndOperationsRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /payments/import/batches/{id}", s.auth(s.handlePaymentImportBatch))
 	mux.Handle("GET /payments/import/batches/{id}/report.csv", s.auth(s.handlePaymentImportReport))
 	mux.Handle("POST /payments/import/rows/{id}/reverse", s.auth(s.handlePaymentImportReverse))
+	mux.Handle("POST /payments/import/rows/{id}/unlink", s.auth(s.handlePaymentImportUnlink))
 	mux.Handle("GET /recurring", s.auth(s.handleRecurringList))
 	mux.Handle("GET /data-quality", s.auth(s.handleDataQuality))
 	mux.Handle("POST /entries/{id}/recur", s.auth(s.handleRecurringCreate))

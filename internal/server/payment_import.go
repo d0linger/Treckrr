@@ -69,7 +69,7 @@ type paymentImportRow struct {
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
 
 func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
-	r.Matched, r.MatchedBy = true, by
+	r.Matched, r.MatchedBy, r.Recorded = true, by, nil
 	r.NeighborID, r.NeighborName, r.YearID = t.NeighborID, t.NeighborName, t.YearID
 	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
 }
@@ -264,15 +264,8 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 		}
 		rows = append(rows, row)
 	}
-	open := make(map[string]decimal.Decimal) // by paymentImportRow.target
-	err = holdRecorded(rows, recorded, func(row paymentImportRow) (decimal.Decimal, error) {
-		amount, known := open[row.target()]
-		if known {
-			return amount, nil
-		}
-		amount, err := s.store.InvoicesOpen(r.Context(), row.YearID, row.NeighborID, row.InvoiceID)
-		open[row.target()] = amount
-		return amount, err
+	err = holdRecorded(rows, recorded, func(yearID, neighborID int64) (map[int64]decimal.Decimal, error) {
+		return s.store.InvoicesOpen(r.Context(), yearID, neighborID)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -419,6 +412,10 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		data["Assignable"] = assignable
+		if data["Settled"], err = s.store.SettledInvoices(r.Context()); err != nil {
+			s.serverError(w, r.URL.Path, err)
+			return
+		}
 	}
 	data["Rows"] = rows
 	data["Importable"] = importable
@@ -744,6 +741,30 @@ func (s *Server) handlePaymentImportReverse(w http.ResponseWriter, r *http.Reque
 		return
 	default:
 		s.setFlash(w, r, "success", "Korrektur als Gegenbuchung erfasst. Die ursprüngliche Zahlung bleibt im Journal erhalten.")
+	}
+	redirect(w, r, "/payments/import/batches/"+itoa64(batchID))
+}
+
+// handlePaymentImportUnlink separates a credit from the recorded payment that it
+// was linked to by mistake.
+func (s *Server) handlePaymentImportUnlink(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	batchID, err := s.store.UnlinkImportedPayment(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrImportNotLinked):
+		s.setFlash(w, r, "info", "Diese Verknüpfung ist bereits gelöst.")
+	case errors.Is(err, store.ErrNotFound):
+		s.notFound(w, r)
+		return
+	case err != nil:
+		s.serverError(w, r.URL.Path, err)
+		return
+	default:
+		s.setFlash(w, r, "success", "Verknüpfung gelöst. Die erfasste Zahlung bleibt bestehen. Der Eingang ist damit nicht verbucht; dafür die Datei erneut hochladen.")
 	}
 	redirect(w, r, "/payments/import/batches/"+itoa64(batchID))
 }

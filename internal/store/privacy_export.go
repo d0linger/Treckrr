@@ -24,8 +24,7 @@ func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
 		        p.method, p.invoice_id, COALESCE(iv.number,''),
-		        (SELECT r.batch_id FROM payment_import_rows r
-		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
+		        `+paymentImportCols+`,
 		        p.reversal_of_payment_id IS NOT NULL, p.created_at, p.deleted_at, p.preferred_invoice_id
 		   FROM payments p LEFT JOIN invoices iv ON iv.id=p.invoice_id
 		  WHERE p.billing_year_id=$1 AND p.neighbor_id=$2 ORDER BY p.paid_on, p.id`, yearID, neighborID)
@@ -37,7 +36,7 @@ func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int
 	for rows.Next() {
 		var p RetainedPayment
 		if err := rows.Scan(&p.ID, &p.BillingYearID, &p.NeighborID, &p.Amount, &p.PaidOn, &p.Note,
-			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Reversal, &p.Created,
+			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Linked, &p.Reversal, &p.Created,
 			&p.DeletedAt, &p.PreferredInvoiceID); err != nil {
 			return nil, err
 		}

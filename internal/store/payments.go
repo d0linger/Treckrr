@@ -334,13 +334,19 @@ func paymentAuditState(amount decimal.Decimal, paidOn time.Time, method string) 
 	)
 }
 
+// paymentImportCols say what the bank import has to do with a payment (alias p):
+// the batch, and whether the payment was only linked to a credit.
+const paymentImportCols = `(SELECT r.batch_id FROM payment_import_rows r
+		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
+		        EXISTS (SELECT 1 FROM payment_import_rows r
+		                 WHERE r.payment_id=p.id AND r.match_method='` + matchMethodLink + `')`
+
 // ListPayments returns a neighbor's payments for a year, oldest first.
 func (s *Store) ListPayments(ctx context.Context, yearID, neighborID int64) ([]models.Payment, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
 		        p.method, p.invoice_id, COALESCE(iv.number, ''),
-		        (SELECT r.batch_id FROM payment_import_rows r
-		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
+		        `+paymentImportCols+`,
 		        p.reversal_of_payment_id IS NOT NULL, p.created_at
 		   FROM payments p LEFT JOIN invoices iv ON iv.id = p.invoice_id
 		  WHERE p.billing_year_id=$1 AND p.neighbor_id=$2 AND p.deleted_at IS NULL
@@ -353,7 +359,7 @@ func (s *Store) ListPayments(ctx context.Context, yearID, neighborID int64) ([]m
 	for rows.Next() {
 		var p models.Payment
 		if err := rows.Scan(&p.ID, &p.BillingYearID, &p.NeighborID, &p.Amount, &p.PaidOn, &p.Note,
-			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Reversal, &p.Created); err != nil {
+			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Linked, &p.Reversal, &p.Created); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -368,12 +374,11 @@ func (s *Store) GetPayment(ctx context.Context, id int64) (models.Payment, error
 	err := s.db.QueryRowContext(ctx,
 		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
 		        p.method, p.invoice_id, COALESCE(iv.number, ''),
-		        (SELECT r.batch_id FROM payment_import_rows r
-		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
+		        `+paymentImportCols+`,
 		        p.reversal_of_payment_id IS NOT NULL, p.created_at
 		   FROM payments p LEFT JOIN invoices iv ON iv.id = p.invoice_id WHERE p.id=$1`, id).
 		Scan(&p.ID, &p.BillingYearID, &p.NeighborID, &p.Amount, &p.PaidOn, &p.Note,
-			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Reversal, &p.Created)
+			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Linked, &p.Reversal, &p.Created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -515,8 +520,7 @@ func neighborPayments(ctx context.Context, q statementQueryer, neighborID int64)
 	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
 		        p.method, p.invoice_id, COALESCE(iv.number, ''),
-		        (SELECT r.batch_id FROM payment_import_rows r
-		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
+		        `+paymentImportCols+`,
 		        p.reversal_of_payment_id IS NOT NULL, p.created_at, y.year
 		   FROM payments p
 		   JOIN billing_years y ON y.id = p.billing_year_id
@@ -531,7 +535,7 @@ func neighborPayments(ctx context.Context, q statementQueryer, neighborID int64)
 	for rows.Next() {
 		var r PaymentRow
 		if err := rows.Scan(&r.ID, &r.BillingYearID, &r.NeighborID, &r.Amount, &r.PaidOn, &r.Note,
-			&r.Method, &r.InvoiceID, &r.InvoiceNumber, &r.ImportBatchID, &r.Reversal, &r.Created, &r.Year); err != nil {
+			&r.Method, &r.InvoiceID, &r.InvoiceNumber, &r.ImportBatchID, &r.Linked, &r.Reversal, &r.Created, &r.Year); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
