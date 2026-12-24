@@ -240,22 +240,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// Refresh after attaching per-neighbor completeness counts.
 	view.Summaries = summaries
 	// How many bookings are out of sync with the current basis (open years only).
-	// Gate first (0040): one indexed count answers "could anything be stale?".
-	// When it says no — the normal case, since the basis is rarely edited — the
-	// full repricing simulation is skipped entirely instead of running on every
-	// dashboard render. Only when it fires does the exact preview decide the
-	// number shown, so the displayed count keeps its meaning.
-	staleCount := 0
+	staleCount, keptCount := 0, 0
 	if !year.Completed() {
-		if maybe, err := s.store.CountPotentiallyStale(r.Context(), year.ID, nil); err == nil && maybe > 0 {
-			if rows, err := s.store.RecalcPreview(r.Context(), year.ID, nil); err == nil {
-				for _, ro := range rows {
-					if ro.Changed {
-						staleCount++
-					}
-				}
-			}
-		}
+		stale, kept := s.pricesBehindBasis(r.Context(), year.ID, nil)
+		staleCount, keptCount = len(stale), kept
 	}
 	view.StaleCount = staleCount
 
@@ -271,10 +259,17 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			Href:   "/data-quality?year=" + strconv.FormatInt(year.ID, 10),
 		})
 	}
-	if !year.Completed() && staleCount > 0 {
-		work = append(work, dashboardWorkItem{Tone: "warn", Icon: "↻",
-			Title:  strconv.Itoa(staleCount) + " Buchung(en) neu berechnen",
-			Detail: "Grundlage wurde geändert", Href: "/years/" + strconv.FormatInt(year.ID, 10) + "/recalc"})
+	if staleCount+keptCount > 0 {
+		item := dashboardWorkItem{Tone: "warn", Icon: "↻", Title: strconv.Itoa(staleCount) + " Buchung(en) neu berechnen",
+			Detail: "Grundlage wurde geändert", Href: "/years/" + strconv.FormatInt(year.ID, 10) + "/recalc"}
+		switch {
+		case staleCount == 0:
+			item.Title = strconv.Itoa(keptCount) + " Buchung(en) behalten ihren Preis"
+			item.Detail += ", enthält ihre Geräte aber nicht"
+		case keptCount > 0:
+			item.Detail += " · " + strconv.Itoa(keptCount) + " weitere behalten ihren Preis"
+		}
+		work = append(work, item)
 	}
 	if year.Completed() && openCount > 0 {
 		work = append(work, dashboardWorkItem{Tone: "owe", Icon: "€",

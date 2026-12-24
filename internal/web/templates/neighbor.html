@@ -223,9 +223,17 @@
 	<div class="card statusrow statusrow--warn">
 		<div class="statusrow__info">
 			<strong>{{.StaleCount}} Buchung(en) weichen von der aktuellen Grundlage ab.</strong>
-			<span class="muted small">Die Grundlage wurde geändert – diese Buchungen behalten noch ihren alten Satz.</span>
+			<span class="muted small">Die Grundlage wurde geändert – diese Buchungen behalten noch ihren alten Satz.{{if .KeptCount}} {{.KeptCount}} weitere behalten ihren Preis, weil die Grundlage ihre Geräte nicht enthält.{{end}}</span>
 		</div>
 		<a class="btn btn--primary btn--sm" href="/neighbors/{{.Neighbor.ID}}/recalc?year={{.Year.ID}}">Neu berechnen</a>
+	</div>
+	{{else if and .User.CanWrite (not .Completed) .KeptCount}}
+	<div class="card statusrow">
+		<div class="statusrow__info">
+			<strong>{{.KeptCount}} Buchung(en) behalten ihren Preis.</strong>
+			<span class="muted small">Die Grundlage wurde geändert, enthält ihren Traktor oder ihre Maschinen aber nicht.</span>
+		</div>
+		<a class="btn btn--ghost btn--sm" href="/neighbors/{{.Neighbor.ID}}/recalc?year={{.Year.ID}}">Ansehen</a>
 	</div>
 	{{end}}
 

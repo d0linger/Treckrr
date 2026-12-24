@@ -49,17 +49,8 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Bookings whose stored price no longer matches the current basis (the basis
 	// was edited after they were booked). Marked in the table; offered for
-	// recalculation. Best-effort — a failure just omits the markers.
-	stale := map[int64]bool{}
-	if maybe, err := s.store.CountPotentiallyStale(r.Context(), year.ID, &neighbor.ID); err == nil && maybe > 0 {
-		if rows, err := s.store.RecalcPreview(r.Context(), year.ID, &neighbor.ID); err == nil {
-			for _, ro := range rows {
-				if ro.Changed {
-					stale[ro.EntryID] = true
-				}
-			}
-		}
-	}
+	// recalculation.
+	stale, kept := s.pricesBehindBasis(r.Context(), year.ID, &neighbor.ID)
 
 	// Only active tractors/machines can be booked; inactive ones remain only
 	// on historical entries.
@@ -79,6 +70,7 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 		Section:      neighborDetailSection(r.URL.Query().Get("view")),
 		Stale:        stale,
 		StaleCount:   len(stale),
+		KeptCount:    kept,
 		TaskSummary:  summarizeByTask(entries),
 		Completed:    year.Completed(),
 		Base:         base,

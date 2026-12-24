@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,42 @@ import (
 
 	"github.com/d0linger/treckrr/internal/store"
 )
+
+// pricesBehindBasis compares the bookings of an open year (optionally of one
+// neighbor) with its price basis: stale ones would cost something else today,
+// kept ones stay as they are because the basis does not have their equipment.
+//
+// One indexed count (0040) answers "could anything be behind?" first. It says no
+// in the normal case, since a basis is rarely edited, and spares every page the
+// repricing. Best-effort: a failed lookup reports nothing.
+func (s *Server) pricesBehindBasis(ctx context.Context, yearID int64, neighborID *int64) (stale map[int64]bool, kept int) {
+	stale = map[int64]bool{}
+	if maybe, err := s.store.CountPotentiallyStale(ctx, yearID, neighborID); err != nil || maybe == 0 {
+		return stale, 0
+	}
+	rows, err := s.store.RecalcPreview(ctx, yearID, neighborID)
+	if err != nil {
+		return stale, 0
+	}
+	for _, row := range rows {
+		if row.Changed {
+			stale[row.EntryID] = true
+		}
+	}
+	return stale, keptPrices(rows)
+}
+
+// keptPrices counts the bookings that a recalculation leaves alone because the
+// basis does not have their equipment.
+func keptPrices(rows []store.RecalcRow) int {
+	n := 0
+	for _, row := range rows {
+		if row.Unresolved {
+			n++
+		}
+	}
+	return n
+}
 
 // recalcPreview renders the before/after table for re-pricing a year's bookings
 // (optionally one neighbor) against the current basis. Blocked on a completed
@@ -30,15 +67,12 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 		return
 	}
 	var oldTotal, newTotal decimal.Decimal
-	count, unresolved := 0, 0
+	count := 0
 	for _, ro := range rows {
 		if ro.Changed {
 			count++
 			oldTotal = oldTotal.Add(ro.OldCost)
 			newTotal = newTotal.Add(ro.NewCost)
-		}
-		if ro.Unresolved {
-			unresolved++
 		}
 	}
 	// Warn when the change touches already-settled neighbors. Surface a lookup
@@ -66,7 +100,7 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 	data["YearLabel"] = year.Year
 	data["Rows"] = rows
 	data["Count"] = count
-	data["Unresolved"] = unresolved
+	data["KeptCount"] = keptPrices(rows)
 	data["OldTotal"] = oldTotal
 	data["NewTotal"] = newTotal
 	data["Diff"] = newTotal.Sub(oldTotal)
@@ -123,7 +157,13 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 	}
 	s.audit(r, "recalc", entity, entityID,
 		fmt.Sprintf("%s · %d Buchungen · Δ %s €", scope, updated, diff.StringFixed(2)))
-	s.setFlash(w, r, "success", fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", updated, diff.StringFixed(2)))
+	msg := fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", updated, diff.StringFixed(2))
+	if rows, err := s.store.RecalcPreview(r.Context(), yearID, neighborID); err == nil {
+		if kept := keptPrices(rows); kept > 0 {
+			msg += fmt.Sprintf(" %d Buchung(en) behalten ihren Preis, weil ihr Traktor oder ihre Maschinen nicht zur Grundlage dieses Jahres gehören.", kept)
+		}
+	}
+	s.setFlash(w, r, "success", msg)
 	redirect(w, r, backURL)
 }
 
