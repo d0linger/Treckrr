@@ -12,7 +12,7 @@ import (
 )
 
 // TestCloneBaseCopiesEveryMachineColumn compares whole rows, so a column added
-// later cannot be forgotten in the copy.
+// later cannot be forgotten in the copy. Both rows name the original as lineage.
 func TestCloneBaseCopiesEveryMachineColumn(t *testing.T) {
 	st, pool, yearID, _ := scratchBookingFixture(t)
 	ctx := t.Context()
@@ -35,7 +35,8 @@ func TestCloneBaseCopiesEveryMachineColumn(t *testing.T) {
 	}
 	row := func(baseID int64) (out string) {
 		t.Helper()
-		if err := pool.QueryRowContext(ctx, `SELECT (to_jsonb(m) - 'id' - 'base_id')::text FROM machines m WHERE base_id=$1`, baseID).Scan(&out); err != nil {
+		if err := pool.QueryRowContext(ctx, `SELECT (to_jsonb(m) - 'id' - 'base_id' || jsonb_build_object('lineage_id', COALESCE(lineage_id, id)))::text
+			FROM machines m WHERE base_id=$1`, baseID).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out

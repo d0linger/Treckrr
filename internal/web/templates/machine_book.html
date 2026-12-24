@@ -13,20 +13,23 @@
 
 	{{if not .User.CanWrite}}
 	<div class="flash flash--info">Dein Konto hat Nur-Lese-Zugriff. Eine Buchung kann nicht gestartet werden.</div>
-	{{else if not .Scan.Active}}
-	<div class="flash flash--info">{{.Scan.KindLabel}} „{{.Scan.Name}}“ ist für neue Buchungen deaktiviert. Das Etikett bleibt bewusst auflösbar, legt aber keinen Entwurf an.</div>
 	{{else if not .MachineYears}}
-	<div class="flash flash--info">Für diese Kostengrundlage gibt es kein offenes Abrechnungsjahr. Es wurde nichts gespeichert.</div>
+	<div class="flash flash--info">{{if .OpenYears}}{{.Scan.KindLabel}} „{{.Scan.Name}}“ fehlt in der Kostengrundlage jedes offenen Abrechnungsjahres. Bitte dort anlegen und ein neues Etikett drucken.{{else}}Es gibt kein offenes Abrechnungsjahr.{{end}} Es wurde nichts gespeichert.</div>
 	{{else}}
 	<nav class="machine-scan__years" aria-label="Abrechnungsjahr wählen">
-		{{range .MachineYears}}<a class="yearpill {{if and $.SelectedYear (eq .ID $.SelectedYear.ID)}}is-active{{end}}" href="{{$.Scan.BookPath}}?year={{.ID}}" {{if and $.SelectedYear (eq .ID $.SelectedYear.ID)}}aria-current="page"{{end}}>{{.Year}}</a>{{end}}
+		{{range .MachineYears}}<a class="yearpill {{if eq .ID $.SelectedYear.ID}}is-active{{end}}" href="{{$.ScanPath}}?year={{.ID}}" {{if eq .ID $.SelectedYear.ID}}aria-current="page"{{end}}>{{.Year}}</a>{{end}}
 	</nav>
+	{{if .OtherBase}}<p class="muted small">Das Etikett stammt aus einer anderen Kostengrundlage. Für {{.SelectedYear.Year}} gilt „{{.SelectedYear.Base.Name}}“.</p>{{end}}
+	{{if not .Scan.Active}}
+	<div class="flash flash--info">{{.Scan.KindLabel}} „{{.Scan.Name}}“ ist für neue Buchungen deaktiviert. Das Etikett bleibt bewusst auflösbar, legt aber keinen Entwurf an.</div>
+	{{else}}
 	<div class="card stack stack--tight">
 		<div><strong>Für wen wurde {{if eq .Scan.Kind "machine"}}die Maschine{{else if eq .Scan.Kind "tractor"}}der Traktor{{else}}das Gespann{{end}} eingesetzt?</strong><p class="muted small">Die Auswahl öffnet nur den vorhandenen Buchungsdialog. Datum, Richtung und Stunden müssen dort geprüft werden.</p></div>
 		<div class="machine-scan__neighbors">
 			{{range .Neighbors}}<a class="machine-scan__neighbor" href="/neighbors/{{.ID}}?year={{$.SelectedYear.ID}}&amp;view=booking&amp;{{$.Scan.Kind}}={{$.Scan.ID}}"><span>{{.Name}}</span><span aria-hidden="true">›</span></a>{{else}}<p class="muted small">In diesem Jahr sind keine aktiven Nachbarn zugeordnet.</p>{{end}}
 		</div>
 	</div>
+	{{end}}
 	{{end}}
 </section>
 {{end}}

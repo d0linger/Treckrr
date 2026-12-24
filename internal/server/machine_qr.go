@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
@@ -77,6 +78,11 @@ func (s *Server) loadScanTarget(w http.ResponseWriter, r *http.Request, kind str
 		s.notFound(w, r)
 		return scanTarget{}, false
 	}
+	return s.scanTargetByID(w, r, kind, id)
+}
+
+// scanTargetByID loads one item; ok=false means a 404 or 500 was written.
+func (s *Server) scanTargetByID(w http.ResponseWriter, r *http.Request, kind string, id int64) (scanTarget, bool) {
 	switch kind {
 	case "machine":
 		machines, err := s.store.MachinesByIDs(r.Context(), []int64{id})
@@ -142,33 +148,57 @@ func (s *Server) gespannTarget(r *http.Request, g models.Gespann) (scanTarget, e
 		Detail: strings.Join(parts, " + "), Active: true}, nil
 }
 
-// renderScan shows the scan landing: open years of the item's basis and their
-// active neighbors, each linking to a prefilled booking draft.
-func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, target scanTarget) {
+// scanYear picks the year that a scan opens: the one asked for, else the current
+// calendar year, for which the work is being done, else the newest.
+func scanYear(years []models.BillingYear, askedID int64, today time.Time) *models.BillingYear {
+	var current *models.BillingYear
+	for i := range years {
+		if years[i].ID == askedID {
+			return &years[i]
+		}
+		if years[i].Year == today.Year() {
+			current = &years[i]
+		}
+	}
+	if current == nil && len(years) > 0 {
+		return &years[0]
+	}
+	return current
+}
+
+// renderScan shows the scan landing: the open years whose price basis has the
+// item and their active neighbors, each linking to a prefilled booking draft. The
+// label names the item of one basis; in a year on another basis its counterpart
+// there is booked, at that basis' prices.
+func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, scanned scanTarget) {
 	years, err := s.store.ListBillingYears(r.Context())
 	if err != nil {
 		s.serverError(w, "scan: years", err)
 		return
 	}
-	eligible := years[:0]
+	items, err := s.store.Counterparts(r.Context(), scanned.Kind, scanned.ID)
+	if err != nil {
+		s.serverError(w, "scan: counterparts", err)
+		return
+	}
+	eligible, openYears := years[:0], false
 	for _, year := range years {
-		if year.BaseID == target.BaseID && !year.Completed() {
+		if year.Completed() {
+			continue
+		}
+		openYears = true
+		if items[year.BaseID] != 0 {
 			eligible = append(eligible, year)
 		}
 	}
-	var selectedID int64
-	if raw := r.URL.Query().Get("year"); raw != "" {
-		selectedID, _ = strconv.ParseInt(raw, 10, 64)
-	}
-	var selected *models.BillingYear
-	for i := range eligible {
-		if selectedID == 0 || eligible[i].ID == selectedID {
-			selected = &eligible[i]
-			break
+	askedID, _ := strconv.ParseInt(r.URL.Query().Get("year"), 10, 64)
+	selected := scanYear(eligible, askedID, time.Now())
+	target := scanned
+	if selected != nil && items[selected.BaseID] != scanned.ID {
+		var ok bool
+		if target, ok = s.scanTargetByID(w, r, scanned.Kind, items[selected.BaseID]); !ok {
+			return
 		}
-	}
-	if selected == nil && len(eligible) > 0 {
-		selected = &eligible[0]
 	}
 	var neighbors []models.Neighbor
 	if selected != nil && target.Active {
@@ -187,6 +217,9 @@ func (s *Server) renderScan(w http.ResponseWriter, r *http.Request, target scanT
 	}
 	data := s.newPage(w, r, target.KindLabel+" buchen", "prices")
 	data["Scan"] = target
+	data["ScanPath"] = scanned.BookPath()
+	data["OtherBase"] = target.BaseID != scanned.BaseID
+	data["OpenYears"] = openYears
 	data["MachineYears"] = eligible
 	data["SelectedYear"] = selected
 	data["Neighbors"] = neighbors
