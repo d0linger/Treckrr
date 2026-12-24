@@ -159,9 +159,10 @@ func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ope
 		return err
 	}
 	for i := range rows {
-		for _, p := range rows[i].Recorded {
-			if p.Amount.Equal(rows[i].Txn.Amount) {
-				rows[i].Links = append(rows[i].Links, p)
+		row := &rows[i]
+		for _, p := range row.Recorded {
+			if p.Amount.Equal(row.Txn.Amount) {
+				row.Links = append(row.Links, p)
 			}
 		}
 	}
