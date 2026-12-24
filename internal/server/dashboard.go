@@ -663,7 +663,6 @@ func (s *Server) handleNeighborAnonymize(w http.ResponseWriter, r *http.Request)
 		redirect(w, r, back)
 		return
 	}
-	before, _ := s.store.GetNeighbor(r.Context(), id)
 	if err := s.store.AnonymizeNeighbor(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.notFound(w, r)
@@ -671,11 +670,8 @@ func (s *Server) handleNeighborAnonymize(w http.ResponseWriter, r *http.Request)
 		}
 		s.flashFailure(w, r, "Anonymisieren fehlgeschlagen.", err)
 	} else {
-		detail := ""
-		if before != nil {
-			detail = before.Name + " → anonymisiert"
-		}
-		s.audit(r, "anonymize", "neighbor", id, detail)
+		// Not under the erased name: an audit entry can never be changed.
+		s.audit(r, "anonymize", "neighbor", id, "Nachbar #"+itoa64(id)+" anonymisiert")
 		s.setFlash(w, r, "success", "Nachbar anonymisiert. Rechnungen bleiben aufbewahrungspflichtig erhalten.")
 	}
 	redirect(w, r, back)

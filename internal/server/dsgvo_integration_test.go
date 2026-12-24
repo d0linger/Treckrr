@@ -98,6 +98,10 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 	}
 
 	// With the word: master data, free text and photos are gone.
+	before, err := e.st.GetNeighbor(e.ctx, nid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.post(fmt.Sprintf("/neighbors/%d/anonymize", nid), url.Values{"confirm": {"ANONYMISIEREN"}})
 	n, err := e.st.GetNeighbor(e.ctx, nid)
 	if err != nil {
@@ -105,6 +109,11 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 	}
 	if !n.Anonymized || strings.Contains(n.Name, e.uname) {
 		t.Fatalf("neighbor not anonymised: %v / %q", n.Anonymized, n.Name)
+	}
+	var detail string
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT detail FROM audit_log WHERE action='anonymize' AND entity='neighbor'
+		AND entity_id=$1 AND username=$2`, itoa64(nid), e.uname).Scan(&detail); err != nil || strings.Contains(detail, before.Name) {
+		t.Errorf("the entry about the anonymisation names the neighbor again: %q (%v)", detail, err)
 	}
 	after, err := e.st.ListEntries(e.ctx, nid, yid)
 	if err != nil || len(after) != 1 {
