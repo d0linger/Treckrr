@@ -587,7 +587,7 @@ func TestPaymentImportUnlinkIntegration(t *testing.T) {
 
 // TestReversedCreditIsNotSharedIntegration: a credit was booked on the wrong
 // account and booked back. That neighbor still got to read what another customer
-// had written to the bank, on the public page, the Beleg and in the data export.
+// had written to the bank, on the public page, in the documents and the data export.
 func TestReversedCreditIsNotSharedIntegration(t *testing.T) {
 	e := newRecordedImport(t)
 	raw := []byte("Datum;Betrag;Verwendungszweck;Name;IBAN\n" +
@@ -614,6 +614,7 @@ func TestReversedCreditIsNotSharedIntegration(t *testing.T) {
 	for name, page := range map[string]string{
 		"public page": public,
 		"Beleg":       e.get(fmt.Sprintf("/neighbors/%d/beleg?year=%d", e.neighborID, e.yearID64)),
+		"statement":   e.get(fmt.Sprintf("/neighbors/%d/overview", e.neighborID)), // printed as "Kontoauszug"
 		"data export": e.get(fmt.Sprintf("/neighbors/%d/dsgvo-export.json", e.neighborID)),
 	} {
 		page = html.UnescapeString(page)
@@ -642,7 +643,7 @@ func TestRefusedCreditIsNotExportedIntegration(t *testing.T) {
 			Reference: text, PayerName: "payer " + text, PayerIBAN: "iban " + text, MatchMethod: method, YearID: e.yearID64, NeighborID: e.neighborID}
 	}
 	_, ids, err := e.st.CreatePaymentImportBatch(e.ctx, 0, strings.Repeat("c", 64),
-		[]store.PaymentImportRowInput{row(1, "manuell", "by hand"), row(2, "Referenz", "by number"), row(3, "IBAN", "by account")})
+		[]store.PaymentImportRowInput{row(1, "manuell", "by hand"), row(2, "Referenz", "by number"), row(3, "IBAN", "by account"), row(4, "Referenz", "uploaded again")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,14 +652,21 @@ func TestRefusedCreditIsNotExportedIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Until December 2026 the journal kept the texts of a credit that was uploaded
+	// again. Whether the first one was booked back is not known there.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE payment_import_rows SET status=$2 WHERE id=$1`, ids[3], store.PaymentImportDuplicate); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := e.st.ListNeighborPaymentImportExport(e.ctx, e.yearID64, e.neighborID)
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 4 {
 		t.Fatalf("exported rows: %+v, %v", rows, err)
 	}
-	if rows[0].Reference+rows[0].PayerName+rows[0].PayerIBAN != "" || rows[0].Reason == "" {
-		t.Errorf("the credit assigned by hand is exported as %+v", rows[0])
+	for _, r := range []store.NeighborPaymentImportExport{rows[0], rows[3]} {
+		if r.Reference+r.PayerName+r.PayerIBAN != "" || r.Reason == "" {
+			t.Errorf("a credit that may be anybody's is exported as %+v", r)
+		}
 	}
-	for _, r := range rows[1:] {
+	for _, r := range rows[1:3] {
 		if r.Reference == "" || r.PayerName == "" || r.PayerIBAN == "" {
 			t.Errorf("the neighbor's own credit is exported as %+v", r)
 		}

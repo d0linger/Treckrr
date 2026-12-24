@@ -14,7 +14,7 @@ to the operator and recipient.
 | `entries` | Booking amounts and descriptive fields, including voided entries and void reasons |
 | `invoices` | Document number, type, status, issue date and available frozen content |
 | `payments` | Retained active **and soft-deleted** records, stable ID, amounts, date, method, note, invoice reference, creation/deletion timestamps |
-| `payment_import_rows` | Bank credits assigned to the neighbor: date, amount, outcome, payment reference, payer name and IBAN. Reference and payer are left out when the credit was booked back, or was assigned only by hand and then refused: it may be somebody else's money. The note of a payment that was booked back is left out for the same reason |
+| `payment_import_rows` | Bank credits assigned to the neighbor: date, amount, outcome, payment reference, payer name and IBAN. Reference and payer are left out when the credit was booked back, or was assigned only by hand and then refused: it may be somebody else's money. The note of a payment that was booked back, or booked by an import from before the journal and deleted, is left out for the same reason |
 | `neighbor_ledger` | Amount/date/description and void state/reason |
 | `entry_photos` | Metadata and authenticated retrieval URLs; files require accompanying delivery |
 | `beleg_sends`, `beleg_shares`, `beleg_feedback` | Delivery and share-link metadata, links that have expired but are still stored included, **not bearer tokens or token hashes**, and under `invoice_feedback` the neighbour's confirmations/objections to an issued invoice with the invoice and line position they referred to |

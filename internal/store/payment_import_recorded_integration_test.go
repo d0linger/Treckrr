@@ -101,6 +101,43 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 	}
 }
 
+// TestExportLeavesOutDeletedImportIntegration: an import from before the journal
+// that was on the wrong account could only be deleted. The data export still
+// gave its bank text to that neighbor. A typed note is for the operator to check.
+func TestExportLeavesOutDeletedImportIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	ctx := t.Context()
+	importBeforeJournal(t, pool, year, neighbor)
+	if err := st.AddPayment(ctx, year, neighbor, dec("5"), day(2026, 9, 3), "typed", "bar"); err != nil {
+		t.Fatal(err)
+	}
+	notes := func() (out []string) {
+		payments, err := st.ListRetainedPayments(ctx, year, neighbor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range payments {
+			out = append(out, p.SharedNote())
+		}
+		return out
+	}
+	if got := notes(); !slices.Equal(got, []string{"Bank-Import", "typed"}) {
+		t.Errorf("notes before = %q", got)
+	}
+	payments, err := st.ListPayments(ctx, year, neighbor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range payments {
+		if ok, err := st.DeletePayment(ctx, p.ID); err != nil || !ok {
+			t.Fatalf("delete payment: %v, %v", ok, err)
+		}
+	}
+	if got := notes(); !slices.Equal(got, []string{"", "typed"}) {
+		t.Errorf("notes of the deleted payments = %q", got)
+	}
+}
+
 // TestErasureClearsEarlierImportRowsIntegration: a credit left open in one import
 // and booked in a later one kept the payer's name, IBAN and text in the first.
 func TestErasureClearsEarlierImportRowsIntegration(t *testing.T) {

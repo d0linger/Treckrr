@@ -21,8 +21,11 @@ type RetainedPayment struct {
 // ListRetainedPayments includes deleted_at so an access export cannot silently
 // omit records merely hidden from the ordinary payment history.
 func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int64) ([]RetainedPayment, error) {
+	// An import from before the journal (0067) has no counter-entry. On the wrong
+	// account it could only be deleted.
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+paymentCols+`, p.deleted_at, p.preferred_invoice_id
+		`SELECT `+paymentCols+`, p.deleted_at, p.preferred_invoice_id, p.deleted_at IS NOT NULL
+		        AND EXISTS (SELECT 1 FROM payment_imports i WHERE i.payment_id IS NULL AND i.imported_at=p.created_at)
 		   FROM payments p LEFT JOIN invoices iv ON iv.id=p.invoice_id
 		  WHERE p.billing_year_id=$1 AND p.neighbor_id=$2 ORDER BY p.paid_on, p.id`, yearID, neighborID)
 	if err != nil {
@@ -32,9 +35,11 @@ func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int
 	out := []RetainedPayment{}
 	for rows.Next() {
 		var p RetainedPayment
-		if err := rows.Scan(append(paymentDest(&p.Payment), &p.DeletedAt, &p.PreferredInvoiceID)...); err != nil {
+		var importDeleted bool
+		if err := rows.Scan(append(paymentDest(&p.Payment), &p.DeletedAt, &p.PreferredInvoiceID, &importDeleted)...); err != nil {
 			return nil, err
 		}
+		p.Reversed = p.Reversed || importDeleted
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -90,7 +95,8 @@ type NeighborPaymentImportExport struct {
 // ListNeighborPaymentImportExport returns journal rows directly attributed to
 // the subject in a billing year, including unmatched business refusals. A credit
 // that was booked back was on the wrong account, and one that the operator chose
-// the account for and that was then refused may have been.
+// the account for and that was then refused may have been. A duplicate does not
+// tell what became of the first one.
 func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, neighborID int64) ([]NeighborPaymentImportExport, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT batch_id, row_no, transaction_date, amount,
@@ -98,7 +104,7 @@ func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, nei
 		       CASE WHEN own THEN payer_name ELSE '' END,
 		       CASE WHEN own THEN payer_iban ELSE '' END, status, reason
 		  FROM payment_import_rows,
-		       LATERAL (SELECT status='booked' OR status<>'reversed' AND match_method IN ($3,$4) AS own) credit
+		       LATERAL (SELECT status='booked' OR status NOT IN ('reversed','duplicate') AND match_method IN ($3,$4) AS own) credit
 		 WHERE billing_year_id=$1 AND neighbor_id=$2 ORDER BY batch_id, row_no`, yearID, neighborID, MatchReference, MatchIBAN)
 	if err != nil {
 		return nil, err
