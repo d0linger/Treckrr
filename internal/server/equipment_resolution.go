@@ -7,9 +7,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/d0linger/treckrr/internal/calc"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
+	"github.com/d0linger/treckrr/internal/web"
 )
 
 // equipmentSelection is the catalog identity submitted by a booking adapter.
@@ -119,8 +122,9 @@ func (s *Server) resolveEquipment(ctx context.Context, selection equipmentSelect
 type lostEquipment struct {
 	Rig, Machines bool
 	Label         string
-	GespannID     *int64  // the rig of the booking, if it still names one
-	Booked        []int64 // the machines the booking still refers to
+	Rate          decimal.Decimal // per hour, as booked
+	GespannID     *int64          // the rig of the booking, if it still names one
+	Booked        []int64         // the machines the booking still refers to
 }
 
 // message refuses an edit that would silently drop the share of the deleted
@@ -132,9 +136,9 @@ func (l lostEquipment) message(gespannID, tractorID *int64, machineIDs []int64) 
 	chosen := !sameRig && slices.ContainsFunc(machineIDs, func(id int64) bool { return !slices.Contains(l.Booked, id) })
 	switch {
 	case l.Rig && (sameRig || tractorID == nil && len(machineIDs) > 0):
-		return "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl stimmt der Preis nicht mehr — bitte Traktor und Belastungsstufe neu wählen oder den Satz unter „Anderes Gefährt / Freitext“ eintragen."
+		return fmt.Sprintf("Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht. Ohne neue Auswahl stimmt der Preis nicht mehr — bitte Traktor und Belastungsstufe neu wählen oder den bisherigen Satz (%s/h) unter „Anderes Gefährt / Freitext“ eintragen.", web.Money(l.Rate))
 	case l.Machines && !chosen && (tractorID != nil || len(machineIDs) > 0):
-		return fmt.Sprintf("Eine Maschine dieser Buchung (%s) wurde gelöscht. Ohne neue Auswahl fiele ihr Anteil weg — bitte die Maschinen neu wählen oder den Satz unter „Anderes Gefährt / Freitext“ eintragen.", l.Label)
+		return fmt.Sprintf("Eine Maschine dieser Buchung (%s) wurde gelöscht. Ohne neue Auswahl fiele ihr Anteil weg — bitte die Maschinen neu wählen oder den bisherigen Satz (%s/h) unter „Anderes Gefährt / Freitext“ eintragen.", l.Label, web.Money(l.Rate))
 	}
 	return ""
 }
@@ -148,13 +152,13 @@ func (s *Server) lostEntryEquipment(ctx context.Context, e *models.Entry) (lostE
 	return lostEquipment{
 		Rig:      (e.TractorID == nil && e.TractorLabel != "") || (e.LoadLevelID == nil && e.LoadLabel != ""),
 		Machines: e.TractorID != nil && e.MachineLabels != "" && len(booked) == 0,
-		Label:    e.MachineLabels, GespannID: e.GespannID, Booked: booked,
+		Label:    e.MachineLabels, Rate: e.HourlyRate, GespannID: e.GespannID, Booked: booked,
 	}, err
 }
 
 // lostPostingEquipment: an account posting keeps the IDs of deleted equipment.
 func (s *Server) lostPostingEquipment(ctx context.Context, b *models.LedgerBooking) (lostEquipment, error) {
-	lost := lostEquipment{Label: b.PartnerLabel, GespannID: b.GespannID, Booked: b.MachineIDs}
+	lost := lostEquipment{Label: b.PartnerLabel, Rate: b.UnitPrice, GespannID: b.GespannID, Booked: b.MachineIDs}
 	if b.TractorID != nil && b.LoadLevelID != nil {
 		_, tractorErr := s.store.GetTractor(ctx, *b.TractorID)
 		_, loadErr := s.store.GetLoadLevel(ctx, *b.LoadLevelID)

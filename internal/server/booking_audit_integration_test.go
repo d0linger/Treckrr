@@ -19,6 +19,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/d0linger/treckrr/internal/models"
+	"github.com/d0linger/treckrr/internal/web"
 )
 
 // sharedBooking is the shared editor's form for a rig booking with n people.
@@ -318,8 +319,11 @@ func TestEditKeepsOrphanedRigPriceIntegration(t *testing.T) {
 		t.Helper()
 		for _, version := range []string{"3", ""} {
 			form.Set("booking_form_version", version)
-			if body := html.UnescapeString(e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form)); !strings.Contains(body, "Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht.") {
-				t.Errorf("%s, form version %q: no message about the deleted tractor", rig, version)
+			body := html.UnescapeString(e.post(fmt.Sprintf("/entries/%d/update", booked.ID), form))
+			for _, part := range []string{"Der Traktor oder die Belastungsstufe dieser Buchung wurde gelöscht.", "den bisherigen Satz (" + web.Money(booked.HourlyRate) + "/h)"} {
+				if !strings.Contains(body, part) {
+					t.Errorf("%s, form version %q: no message with %q", rig, version, part)
+				}
 			}
 			if got := e.bookings()[0]; !got.Cost.Equal(booked.Cost) || got.TractorLabel != booked.TractorLabel {
 				t.Fatalf("%s, form version %q: cost %s, tractor %q, want %s, %q", rig, version, got.Cost, got.TractorLabel, booked.Cost, booked.TractorLabel)
@@ -454,6 +458,7 @@ func TestPostingKeepsLostEquipmentPriceIntegration(t *testing.T) {
 	}
 	form["machine_ids"] = machines[:1]
 	refused("one machine deleted", "fiele ihr Anteil weg")
+	refused("one machine deleted", "den bisherigen Satz ("+web.Money(decimal.New(-full/2, -2))+"/h)")
 	if err := e.st.DeleteTractor(e.ctx, e.baseID64, tractor); err != nil {
 		t.Fatal(err)
 	}
