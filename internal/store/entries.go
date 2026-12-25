@@ -178,7 +178,8 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			// Notifications repeat the name next to an overdue payment, a
 			// blocked series, an objection or a portal request.
 			`DELETE FROM notifications WHERE neighbor_id = $1`,
-			// A saved view of one neighbor's bookings usually has their name.
+			// A saved view of one neighbor's bookings usually has their name. It
+			// keeps the ID as the address had it, maybe +22 or 0022.
 			`DELETE FROM saved_views WHERE '&' || query || '&' ~ ('&neighbor_id=(%2B)?0*' || $1::bigint || '&')`,
 			// Ratenplan notes are operator-typed free text about the person
 			// ("zahlt monatlich, Sohn holt das Geld") — the same class as the
