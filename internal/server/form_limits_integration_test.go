@@ -116,6 +116,11 @@ func TestLongestTextOfEveryFormIsSavedIntegration(t *testing.T) {
 		if _, _, err := e.st.ChangeCompany(e.ctx, company); err != nil {
 			t.Error(err)
 		}
+		// Under the names and the year that the purge looks for.
+		if _, err := e.pool.ExecContext(e.ctx, `WITH base AS (UPDATE price_bases SET year=$2 WHERE id=$3)
+			UPDATE neighbors SET name=id||$1 WHERE name ~ '^\d{8}ä'`, e.uname, e.year, e.baseID64); err != nil {
+			t.Error(err)
+		}
 	})
 	neighbor, base, year := itoa64(e.neighborID), itoa64(e.baseID64), itoa64(e.yearID64)
 	account := "/neighbors/" + neighbor + "?year=" + year + "&view="
