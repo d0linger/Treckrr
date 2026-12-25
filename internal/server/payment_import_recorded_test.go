@@ -54,10 +54,11 @@ func TestHoldRecorded(t *testing.T) {
 	payment := func(id, neighborID int64, on, amount string) store.RecordedPayment {
 		return store.RecordedPayment{ID: id, YearID: 7, NeighborID: neighborID, PaidOn: day(on), Amount: decimal.RequireFromString(amount)}
 	}
-	lastYear := payment(1, 1, "2026-01-05", "200")
-	lastYear.YearID = 6
-	june2025 := payment(3, 1, "2026-06-04", "200")
-	june2025.YearID = 6
+	otherYear := func(p store.RecordedPayment) store.RecordedPayment {
+		p.YearID = 6
+		return p
+	}
+	june2025 := otherYear(payment(3, 1, "2026-06-04", "200"))
 	type open map[int64]string // what each invoice still lacks; a missing one is paid
 	for _, tc := range []struct {
 		name     string
@@ -82,13 +83,34 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-10", "100")}, open{71: "500"}, []string{"held by 1 [1]", "held by 1 [1]", "booked [1]"}},
 		{"one payment each", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-20", "100", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100"), payment(2, 1, "2026-06-22", "100")}, open{71: "500"},
-			[]string{"held by 2 1 [2 1]", "held by 1 2 [1 2]"}},
+			[]string{"held by 1 2 [1 2]", "held by 1 2 [1 2]"}},
 		{"two payments, one credit of their amount", []paymentImportRow{credit("2026-06-01", "103", 1), credit("2026-06-20", "100", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100"), payment(2, 1, "2026-06-22", "100")}, open{71: "500"},
 			[]string{"held by 1 2 []", "held by 1 2 [1 2]"}},
 		{"three payments, two credits of their amount", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-20", "100", 1), credit("2026-06-30", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-05-25", "100"), payment(2, 1, "2026-06-07", "100"), payment(3, 1, "2026-06-21", "100")}, open{71: "500"},
 			[]string{"held by 2 1 3 [2 1 3]", "held by 3 2 [3 2 1]", "held by 3 []"}},
+		{"another year's payment may be the credit of its amount", []paymentImportRow{credit("2026-06-10", "103", 1), credit("2026-06-20", "100", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100"), otherYear(payment(2, 1, "2026-06-22", "100"))}, open{71: "500"},
+			[]string{"held by 1 2 []", "held by 1 2 [1 2]"}},
+		{"another neighbor's payment may be the credit of its amount", []paymentImportRow{byIBAN("2026-06-02", "100"), byIBAN("2026-06-04", "103")},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "100"), payment(2, 2, "2026-06-03", "100")}, open{71: "500"},
+			[]string{"held by 1 2 [1 2]", "held by 1 []"}},
+		{"a payment for two transfers may be the credit of its amount", []paymentImportRow{credit("2026-06-01", "50", 1), credit("2026-06-02", "100", 1), credit("2026-06-18", "103", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-03", "150"), payment(2, 1, "2026-06-20", "100")}, open{71: "500"},
+			[]string{"held by 1 2 []", "held by 2 1 [2]", "held by 2 []"}},
+		{"the other one of two payments was recorded long before", []paymentImportRow{credit("2026-06-06", "100", 1), credit("2026-06-17", "103", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-28", "100"), payment(2, 1, "2026-06-08", "100")}, nil,
+			[]string{"held by 2 1 [2 1]", "held by 2 1 []"}},
+		{"another amount recorded long before, one credit too many", []paymentImportRow{credit("2026-06-03", "50", 1), credit("2026-06-04", "50", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-05-10", "52")}, nil,
+			[]string{"held by 1 2 [1]", "held by 1 2 [1]"}},
+		{"recorded long before, next to another neighbor's payment", []paymentImportRow{byIBAN("2026-06-02", "103")},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 2, "2026-06-03", "103")}, nil, []string{"held by 2 1 [2]"}},
+		{"recorded long before, next to a small one", []paymentImportRow{credit("2026-06-02", "103", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 1, "2026-06-04", "5")}, nil, []string{"held by 2 1 []"}},
+		{"only each other", []paymentImportRow{credit("2026-06-04", "50", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-03-10", "80")}, nil, []string{"held by 1 [1]"}},
 		{"another neighbor's payment", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-01", "100", 0)},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open [1]"}},
 		{"paid for another neighbor", []paymentImportRow{byIBAN("2026-06-02", "50"), byIBAN("2026-05-20", "50"), byIBAN("2026-06-02", "60")},
@@ -119,7 +141,7 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-01-05", "100"), payment(2, 1, "2026-02-01", "200")}, open{71: "20"},
 			[]string{"held by 2 1 []", "booked []"}},
 		{"other amount, another year's account", []paymentImportRow{credit("2026-06-01", "300", 1)},
-			[]store.RecordedPayment{lastYear}, nil, []string{"booked []"}},
+			[]store.RecordedPayment{otherYear(payment(1, 1, "2026-01-05", "200"))}, nil, []string{"booked []"}},
 		{"paid in two parts", []paymentImportRow{credit("2026-06-01", "200", 1), credit("2026-06-10", "100", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-12", "300")}, nil, []string{"held by 1 []", "held by 1 []"}},
 		{"two of three installments recorded together", []paymentImportRow{credit("2026-04-01", "100", 1), credit("2026-05-01", "100", 1), credit("2026-06-01", "100", 1)},
@@ -190,42 +212,54 @@ func TestHoldRecorded(t *testing.T) {
 }
 
 // TestRecordedMoneyIsBookedOnce plays through many small accounts: some of their
-// transfers are already recorded as one payment, the others are new money. An
-// operator who answers truthfully must never book a recorded transfer again, and
-// no new money may get lost without a word.
+// transfers are already recorded, two of them perhaps as one payment, the others
+// are new money. An operator who answers truthfully must never book a recorded
+// transfer again, and no new money may get lost without a word.
 func TestRecordedMoneyIsBookedOnce(t *testing.T) {
+	type payment struct {
+		day, amount        int
+		neighborID, yearID int64
+	}
 	type transfer struct {
-		day      int
-		amount   int64
-		recorded bool
+		day, amount int
+		recorded    int // number of the payment that it is, 0 for new money
 	}
 	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	check := func(transfers []transfer, amount int64, on int, byIBAN bool, invoices []int64) (held int) {
+	check := func(transfers []transfer, payments []payment, byIBAN bool, invoices []int) (held int) {
 		t.Helper()
+		by, recorded, paid := store.MatchReference, []store.RecordedPayment{}, 0
+		if byIBAN {
+			by = store.MatchIBAN
+		}
+		for i, p := range payments {
+			recorded = append(recorded, store.RecordedPayment{ID: int64(i + 1), YearID: p.yearID, NeighborID: p.neighborID, PaidOn: start.AddDate(0, 0, p.day), Amount: decimal.NewFromInt(int64(p.amount))})
+			if p.neighborID == 1 && p.yearID == 7 {
+				paid += p.amount
+			}
+		}
 		run := func(choices url.Values) []paymentImportRow {
 			rows := make([]paymentImportRow, len(transfers))
 			for i, tr := range transfers {
-				rows[i].Txn = bankimport.Txn{Hash: fmt.Sprint(i), Date: start.AddDate(0, 0, tr.day), Amount: decimal.NewFromInt(tr.amount)}
+				rows[i].Txn = bankimport.Txn{Hash: fmt.Sprint(i), Date: start.AddDate(0, 0, tr.day), Amount: decimal.NewFromInt(int64(tr.amount))}
 				target := store.InvoiceRefTarget{YearID: 7, NeighborID: 1}
 				if !byIBAN {
 					target.ID = 71
-					if !tr.recorded && len(invoices) > 1 {
+					if tr.recorded == 0 && len(invoices) > 1 {
 						target.ID = 171
 					}
 				}
-				rows[i].assign(target, "Referenz")
+				rows[i].assign(target, by)
 				rows[i].Additional = choices.Get(assignField+rows[i].Txn.Hash) == rows[i].Extra()
 			}
-			err := holdRecorded(rows, []store.RecordedPayment{{ID: 1, YearID: 7, NeighborID: 1, PaidOn: start.AddDate(0, 0, on), Amount: decimal.NewFromInt(amount)}},
-				func(int64, int64) (map[int64]decimal.Decimal, error) {
-					lacks, rest := make(map[int64]decimal.Decimal), amount
-					for i, total := range invoices {
-						used := min(rest, total)
-						rest -= used
-						lacks[int64(71+100*i)] = decimal.NewFromInt(total - used)
-					}
-					return lacks, nil
-				})
+			err := holdRecorded(rows, recorded, func(int64, int64) (map[int64]decimal.Decimal, error) {
+				lacks, rest := make(map[int64]decimal.Decimal), paid
+				for i, total := range invoices {
+					used := min(rest, total)
+					rest -= used
+					lacks[int64(71+100*i)] = decimal.NewFromInt(int64(total - used))
+				}
+				return lacks, nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,7 +270,8 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 			choice := row.Choice()
 			if !row.Matched {
 				held++
-				if !transfers[i].recorded {
+				// Money that is none of the named payments looks new.
+				if !slices.ContainsFunc(row.RecordedShown(), func(p store.RecordedPayment) bool { return p.ID == int64(transfers[i].recorded) }) {
 					choice = row.Extra()
 				}
 			}
@@ -244,11 +279,15 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 		}
 		for i, row := range run(form) {
 			row.confirm(form, nil)
-			if transfers[i].recorded && row.Matched {
-				t.Errorf("%+v, recorded as %d on day %d, by IBAN %v, invoices %v: transfer %d is booked again", transfers, amount, on, byIBAN, invoices, i+1)
+			problem := ""
+			switch isNew := transfers[i].recorded == 0; {
+			case !isNew && row.Matched:
+				problem = "booked again"
+			case isNew && !row.Matched && row.Recorded == nil:
+				problem = "neither booked nor waiting"
 			}
-			if !transfers[i].recorded && !row.Matched && row.Recorded == nil {
-				t.Errorf("%+v, recorded as %d on day %d, by IBAN %v, invoices %v: transfer %d is neither booked nor waiting", transfers, amount, on, byIBAN, invoices, i+1)
+			if problem != "" {
+				t.Errorf("%+v, recorded as %+v, by IBAN %v, invoices %v: transfer %d is %s", transfers, payments, byIBAN, invoices, i+1, problem)
 			}
 		}
 		return held
@@ -257,26 +296,50 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 	for _, late := range []int{0, 5, 12, 19, 30, 40, 90} { // days from the transfer to the recorded payment
 		for _, byIBAN := range []bool{false, true} {
 			for _, day := range []int{0, 15, 31, 45} { // of another transfer, which is new money
-				for _, other := range []int64{40, 100, 150} {
+				for _, other := range []int{40, 100, 150} {
 					// "Als bezahlt" records what was open, and people round up.
-					for _, sent := range []int64{98, 100, 103, 120} {
-						for _, invoices := range [][]int64{{100, other}, {500}, {100, 500}} {
+					for _, sent := range []int{98, 100, 103, 120} {
+						for _, invoices := range [][]int{{100, other}, {500}, {100, 500}} {
 							accounts++
-							held += check([]transfer{{20, sent, true}, {day, other, false}}, 100, 20+late, byIBAN, invoices)
+							held += check([]transfer{{20, sent, 1}, {day, other, 0}}, []payment{{20 + late, 100, 1, 7}}, byIBAN, invoices)
 						}
 					}
 					// Two transfers recorded as one payment.
-					for _, first := range []int64{60, 100} {
-						for _, invoices := range [][]int64{{200, other}, {500}} {
+					for _, first := range []int{60, 100} {
+						for _, invoices := range [][]int{{200, other}, {500}} {
 							accounts++
-							held += check([]transfer{{5, first, true}, {20, 200 - first, true}, {day, other, false}}, 200, 20+late, byIBAN, invoices)
+							held += check([]transfer{{5, first, 1}, {20, 200 - first, 1}, {day, other, 0}}, []payment{{20 + late, 200, 1, 7}}, byIBAN, invoices)
 						}
 					}
 				}
 			}
 		}
 	}
-	if accounts < 1000 || held == 0 {
+	// The amount of a payment is that of a transfer which is another payment, on
+	// whatever account that one is.
+	for _, second := range []payment{{0, 100, 1, 7}, {0, 100, 1, 6}, {0, 100, 2, 7}, {0, 150, 1, 7}} {
+		for _, day := range []int{0, 10, 30} {
+			for _, late := range [][2]int{{0, 0}, {1, 20}, {20, 1}, {-10, 5}, {5, -10}, {-10, -10}, {30, 30}} {
+				for _, sent := range []int{98, 103} {
+					for _, byIBAN := range []bool{false, true} {
+						if second.neighborID != 1 && !byIBAN {
+							continue // the text names the neighbor whom the money is for
+						}
+						for _, invoices := range [][]int{{500}, {100}, {250, 40}} {
+							transfers := []transfer{{day, sent, 1}, {15, 100, 2}, {20, 40, 0}}
+							if second.amount == 150 {
+								transfers = append(transfers, transfer{12, 50, 2})
+							}
+							second.day = 15 + late[1]
+							accounts++
+							held += check(transfers, []payment{{day + late[0], 100, 1, 7}, second}, byIBAN, invoices)
+						}
+					}
+				}
+			}
+		}
+	}
+	if accounts < 2500 || held == 0 {
 		t.Errorf("%d accounts with %d waiting credits prove nothing", accounts, held)
 	}
 }
