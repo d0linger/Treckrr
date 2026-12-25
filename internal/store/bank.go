@@ -376,8 +376,8 @@ func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (
 // LinkImportedPayment accounts for a bank credit with a payment that the
 // operator had recorded before. It books nothing: the payment joins the import
 // journal, so neither the credit nor the payment is offered again until
-// UnlinkImportedPayment. Returns false when a concurrent import already took the
-// credit, like ImportPayment.
+// UnlinkImportedPayment. Returns false when another import already has the credit,
+// like ImportPayment.
 func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
 	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -498,8 +498,8 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 }
 
 // ImportPayment books a bank credit and records its de-dup hash, payment and
-// batch-row outcome atomically. Returns false when a concurrent import already
-// booked the hash; that row is retained as a duplicate in its own batch.
+// batch-row outcome atomically. Returns false when another import already
+// has the hash; that row is retained as a duplicate in its own batch.
 // known has the marks of the recorded payments that the preview was based on. Any
 // other one refuses the credit, if it is that neighbor's or has the amount of the
 // credit: somebody else may have paid. Only the billing year is locked, so one that

@@ -128,7 +128,8 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err := restarted.RecoverStalePaymentImports(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The canceled request has taken the lock with it.
+	run.End()
+	// The server takes a moment to notice that the canceled connection is gone.
 	run, err = st.StartPaymentImport(ctx)
 	for deadline := time.Now().Add(2 * time.Second); errors.Is(err, store.ErrImportRunning) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)

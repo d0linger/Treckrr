@@ -1001,8 +1001,8 @@ func TestPaymentImportEndsWithItsLockIntegration(t *testing.T) {
 	}()
 	e.waitForBlocked(pid)
 	const lock = 472019261225 // of the import
-	if n := e.rowID(`SELECT count(pg_terminate_backend(pid)) FROM pg_locks
-		WHERE locktype='advisory' AND (classid::bigint<<32)+objid::bigint=$1 AND granted`, lock); n != 1 {
+	if n := e.rowID(`SELECT count(pg_terminate_backend(l.pid)) FROM pg_locks l JOIN pg_database d ON d.oid=l.database
+		WHERE d.datname=current_database() AND l.locktype='advisory' AND (l.classid::bigint<<32)+l.objid::bigint=$1 AND l.granted`, lock); n != 1 {
 		t.Fatalf("%d sessions have the lock of the import, want 1", n)
 	}
 	if err := tx.Rollback(); err != nil {

@@ -75,8 +75,8 @@ func TestTryLockIntegration(t *testing.T) {
 	defer pool.Close()
 	locked := func() (is bool) {
 		t.Helper()
-		if err := pool.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks
-			WHERE locktype='advisory' AND (classid::bigint<<32)+objid::bigint=$1 AND granted)`, key).Scan(&is); err != nil {
+		if err := pool.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid=l.database
+			WHERE d.datname=current_database() AND l.locktype='advisory' AND (l.classid::bigint<<32)+l.objid::bigint=$1 AND l.granted)`, key).Scan(&is); err != nil {
 			t.Fatal(err)
 		}
 		return is

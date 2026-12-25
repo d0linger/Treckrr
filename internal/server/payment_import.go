@@ -807,7 +807,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		switch {
-		case !fresh: // a concurrent/earlier import already booked it
+		case !fresh: // another import already has it
 		case row.LinkTo != 0:
 			result.Linked++
 		default:
