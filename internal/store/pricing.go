@@ -92,9 +92,10 @@ func (s *Store) GetBase(ctx context.Context, id int64) (*models.PriceBase, error
 }
 
 // BaseRevision names the state of a price basis: when its billing rule or one of
-// its tractors, load levels, machines or surcharges last changed, and what its
-// rigs consist of. A changed rig leaves no time behind, because that would ask
-// for a recalculation although no price changed.
+// its tractors, load levels, machines or surcharges last changed, or a price
+// agreement of any neighbor, and what its rigs consist of. A changed rig leaves no
+// time behind, because that would ask for a recalculation although no price
+// changed.
 func (s *Store) BaseRevision(ctx context.Context, id int64) (string, error) {
 	var revision string
 	err := s.db.QueryRowContext(ctx, baseRevisionSQL, id).Scan(&revision)
@@ -181,9 +182,10 @@ func (s *Store) DeleteBase(ctx context.Context, id int64) error {
 }
 
 // CloneBase creates a new base for newYear copying all load levels, tractors,
-// machines and gespanne from the source base. The source is left unchanged.
+// machines and gespanne from the source base, read from a single snapshot. The
+// source is left unchanged.
 func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, name string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return 0, err
 	}
