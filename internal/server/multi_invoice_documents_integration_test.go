@@ -326,8 +326,8 @@ func TestMultipleInvoiceDocumentIsolationIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delivery.Outbox.DeliveryKey = fmt.Sprintf("integration-selected-delivery:%d", first.ID)
-	intent, created, err := e.st.CreateMailIntent(e.ctx, delivery.Outbox)
+	delivery.DeliveryKey = fmt.Sprintf("integration-selected-delivery:%d", first.ID)
+	intent, created, err := e.st.CreateMailIntent(e.ctx, delivery)
 	if err != nil || !created {
 		t.Fatalf("create isolated delivery: %v", err)
 	}

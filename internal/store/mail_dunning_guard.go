@@ -28,6 +28,8 @@ func staleMail(kind string) (action, reason string) {
 // reminder or an invoice asks for, at claim time and just before SMTP DATA,
 // including for manual retries.
 func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, mailCheckBudget)
+	defer cancel()
 	if m.Kind == "digest" {
 		// Weekly digest keys, including historical ones, bind an intent to
 		// the original user and week. Never infer ownership from an address.

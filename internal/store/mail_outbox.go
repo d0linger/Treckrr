@@ -186,8 +186,9 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
 		// Sending an invoice or reminder again replaces its unsent mail if that asks
-		// for an outdated amount. Restore quarantine and ambiguous deliveries keep
-		// their separate controls.
+		// for an outdated amount, or for one that nobody can check because an older
+		// version did not record it. Restore quarantine and ambiguous deliveries
+		// keep their separate controls.
 		outdated := m.Meta.OpenAmount != nil && (m.Status == MailStatusPending && amountChanged ||
 			m.Status == MailStatusHeld && previousError == staleReason)
 		if m.RetryFailed && (outdated || m.Status == MailStatusFailed) ||
@@ -293,11 +294,16 @@ func (s *Store) PendingMailCount(ctx context.Context) (int64, error) {
 }
 
 // perMailBudget bounds ONE outbox delivery: the SMTP dial+dialog budget
-// (10s+18s in mail.Send) plus the bookkeeping writes. Detached from the tick's
-// context on purpose — the old shared 1-minute tick budget could expire
-// between a successful SMTP dialog and the status='sent' UPDATE, leaving the
-// row pending and the neighbor with a duplicate invoice on every later tick.
+// (10s+18s in mail.Send) plus the check before it and the bookkeeping writes.
+// Detached from the tick's context on purpose — the old shared 1-minute tick
+// budget could expire between a successful SMTP dialog and the status='sent'
+// UPDATE, leaving the row pending and the neighbor with a duplicate invoice on
+// every later tick.
 const perMailBudget = 45 * time.Second
+
+// mailCheckBudget bounds one check of mailIntentCurrent. A check that hangs thus
+// leaves time to record the attempt as failed.
+const mailCheckBudget = 10 * time.Second
 
 // MailDeliveryBudget is the bound on one synchronous delivery attempt
 // (AttemptMail), exported so request handlers can size their write deadline.

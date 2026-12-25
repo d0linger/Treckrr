@@ -137,10 +137,10 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy"} {
 		t.Run(name, func(t *testing.T) {
 			kind, legacy, _ := strings.Cut(name, " ")
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
 			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
 			type result struct {
 				mail     store.OutboxMail
 				replaced bool
@@ -238,54 +238,68 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 // whose mail is due. That mail is not sent and waits for its next turn, and the
 // one behind it goes out.
 func TestUncheckableMailKeepsQueueMovingIntegration(t *testing.T) {
-	ctx := t.Context()
-	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
-	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
-	open := invoice.Content.Gross
 	const broken, behind = "broken@example.invalid", "behind@example.invalid"
-	for _, message := range []store.OutboxMail{
+	for _, tc := range []struct {
+		name, reason, disturb, repair string
+	}{
+		// A reversal without the payment it reverses makes the balance unreadable.
 		{
-			Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
-			Recipient: broken, Subject: "Synthetic", Body: "b", Meta: store.OutboxMeta{OpenAmount: &open},
+			"unreadable", "payment", `INSERT INTO payments (billing_year_id,neighbor_id,amount)
+				SELECT billing_year_id,neighbor_id,-1 FROM invoices`,
+			`UPDATE payments SET deleted_at=now() WHERE amount=-1`,
 		},
-		{Kind: "beleg", Recipient: behind, Subject: "Synthetic", Body: "b"},
+		{"hanging", "deadline", `BEGIN; LOCK TABLE neighbor_ledger IN ACCESS EXCLUSIVE MODE`, `ROLLBACK`},
 	} {
-		if err := st.EnqueueMail(ctx, message); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A reversal without the payment it reverses makes the balance unreadable.
-	var reversal int64
-	if err := pool.QueryRowContext(ctx, `INSERT INTO payments (billing_year_id,neighbor_id,amount)
-		VALUES ($1,$2,-1) RETURNING id`, yearID, neighborID).Scan(&reversal); err != nil {
-		t.Fatal(err)
-	}
-	deliver := func() (sent []string) {
-		t.Helper()
-		if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=now() WHERE status='pending'`); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := st.ProcessMailOutbox(ctx, func(_ context.Context, _, to, _, _, _, _ string, _ []byte) error {
-			sent = append(sent, to)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return sent
-	}
-	if sent := deliver(); len(sent) != 1 || sent[0] != behind {
-		t.Fatalf("sent to %v; want only the mail behind the broken account", sent)
-	}
-	var waits bool
-	if err := pool.QueryRowContext(ctx, `SELECT status='pending' AND attempts=1 AND next_attempt_at>now()
-		AND last_error LIKE '%payment%' FROM mail_outbox WHERE recipient=$1`, broken).Scan(&waits); err != nil || !waits {
-		t.Fatalf("the unchecked mail does not wait for its next turn (%v)", err)
-	}
-	if _, err := pool.ExecContext(ctx, `UPDATE payments SET deleted_at=now() WHERE id=$1`, reversal); err != nil {
-		t.Fatal(err)
-	}
-	if sent := deliver(); len(sent) != 1 || sent[0] != broken {
-		t.Fatalf("sent to %v; want the waiting mail once its account is readable", sent)
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+			open := invoice.Content.Gross
+			for _, message := range []store.OutboxMail{
+				{
+					Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+					Recipient: broken, Subject: "Synthetic", Body: "b", Meta: store.OutboxMeta{OpenAmount: &open},
+				},
+				{Kind: "beleg", Recipient: behind, Subject: "Synthetic", Body: "b"},
+			} {
+				if err := st.EnqueueMail(ctx, message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other, err := pool.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = other.Close() }()
+			deliver := func(account string) (sent []string) {
+				t.Helper()
+				if _, err := other.ExecContext(ctx, account); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=now() WHERE status='pending'`); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := st.ProcessMailOutbox(ctx, func(_ context.Context, _, to, _, _, _, _ string, _ []byte) error {
+					sent = append(sent, to)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return sent
+			}
+			if sent := deliver(tc.disturb); len(sent) != 1 || sent[0] != behind {
+				t.Fatalf("sent to %v; want only the mail behind the broken account", sent)
+			}
+			var waits bool
+			var reason string
+			if err := pool.QueryRowContext(ctx, `SELECT status='pending' AND attempts=1 AND next_attempt_at>now(), last_error
+				FROM mail_outbox WHERE recipient=$1`, broken).Scan(&waits, &reason); err != nil || !waits || !strings.Contains(reason, tc.reason) {
+				t.Fatalf("the unchecked mail does not wait for its next turn (%q, %v)", reason, err)
+			}
+			if sent := deliver(tc.repair); len(sent) != 1 || sent[0] != broken {
+				t.Fatalf("sent to %v; want the waiting mail once its account is readable", sent)
+			}
+		})
 	}
 }
 

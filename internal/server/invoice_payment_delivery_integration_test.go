@@ -208,7 +208,7 @@ func TestInvoicePaymentDeliveryIncludesOffsetsAndCreditsIntegration(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertPaymentDeliveryPDF(t, message.Attachment.Data, "130,00 €", "147,20 €")
+	assertPaymentDeliveryPDF(t, message.AttData, "130,00 €", "147,20 €")
 	for _, want := range []string{"Bereits bezahlt / verrechnet: 130,00 €", "Noch offen: 147,20 €"} {
 		if !strings.Contains(message.Body, want) {
 			t.Errorf("credited mail body lacks %q", want)

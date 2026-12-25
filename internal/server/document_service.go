@@ -18,13 +18,6 @@ type documentService struct {
 	smtpFrom string
 }
 
-type invoiceMailDocument struct {
-	Subject    string
-	Body       string
-	Attachment mail.Attachment
-	Outbox     store.OutboxMail
-}
-
 func (s *Server) documents() documentService {
 	return documentService{smtpFrom: s.cfg.SMTPFrom}
 }
@@ -50,14 +43,14 @@ func (s documentService) invoiceMail(
 	neighbor models.Neighbor,
 	yearID int64,
 	view invoiceDocumentView,
-) (invoiceMailDocument, error) {
+) (store.OutboxMail, error) {
 	invoice := view.Invoice
 	if invoice.NeighborID != neighbor.ID || invoice.BillingYearID != yearID || !view.Active {
-		return invoiceMailDocument{}, fmt.Errorf("%w: invalid delivery account or inactive invoice", errInvalidInvoiceDocument)
+		return store.OutboxMail{}, fmt.Errorf("%w: invalid delivery account or inactive invoice", errInvalidInvoiceDocument)
 	}
 	blob, err := s.invoicePDF(view)
 	if err != nil {
-		return invoiceMailDocument{}, err
+		return store.OutboxMail{}, err
 	}
 	subject := "Rechnung " + invoice.Number
 	// Delivery address/settings remain current; document parties remain frozen.
@@ -95,18 +88,13 @@ func (s documentService) invoiceMail(
 		body,
 		[]mail.Attachment{attachment},
 	)
-	return invoiceMailDocument{
-		Subject:    subject,
-		Body:       body,
-		Attachment: attachment,
-		Outbox: store.OutboxMail{
-			Kind: "beleg", NeighborID: neighbor.ID, BillingYearID: yearID, InvoiceID: invoice.ID,
-			Recipient: neighbor.Email, Subject: subject, Body: body,
-			AttName: attachment.Filename, AttType: attachment.ContentType, AttData: attachment.Data,
-			Meta: store.OutboxMeta{OpenAmount: &view.Remaining},
-			DeliveryKey: fmt.Sprintf("beleg:%d:%s", invoice.ID,
-				strings.ToLower(strings.TrimSpace(neighbor.Email))),
-			MessageID: messageID, RetryFailed: true, ForceResend: true,
-		},
+	return store.OutboxMail{
+		Kind: "beleg", NeighborID: neighbor.ID, BillingYearID: yearID, InvoiceID: invoice.ID,
+		Recipient: neighbor.Email, Subject: subject, Body: body,
+		AttName: attachment.Filename, AttType: attachment.ContentType, AttData: attachment.Data,
+		Meta: store.OutboxMeta{OpenAmount: &view.Remaining},
+		DeliveryKey: fmt.Sprintf("beleg:%d:%s", invoice.ID,
+			strings.ToLower(strings.TrimSpace(neighbor.Email))),
+		MessageID: messageID, RetryFailed: true, ForceResend: true,
 	}, nil
 }

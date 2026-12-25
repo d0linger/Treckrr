@@ -41,8 +41,8 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent); err != nil {
 		t.Fatal(err)
 	}
-	// Already held in the backup, for 89 days: a reminder that is not current.
-	// Without a restore, sending it again would replace it.
+	// Already held in the backup: a reminder that is not current. Without a restore,
+	// sending it again would replace it.
 	amount := dec("60")
 	reminder := store.OutboxMail{
 		Kind: "mahnung", Recipient: "outdated@example.invalid", Subject: "x", Body: "b",
@@ -56,11 +56,15 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if status, err := st.AttemptMail(ctx, outdated.ID, nil); err != nil || status != store.MailStatusHeld {
 		t.Fatalf("outdated reminder: status=%q err=%v", status, err)
 	}
-	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET held_at=now() - interval '89 days' WHERE id=$1`, outdated.ID); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET held_at=now() - interval '91 days' WHERE id=$1`, outdated.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ReconcileAfterRestore(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
+	}
+	// The 90 days start with the restore, also for a mail that was held before.
+	if err := st.PurgeSentMail(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {
+		t.Fatal(err)
 	}
 	statusOf := func(id int64) string {
 		var s string
@@ -105,10 +109,6 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	held, err := st.ListHeldMail(ctx, 10)
 	if err != nil || len(held) != 3 || held[0].ID != pending {
 		t.Fatalf("held list = %+v, %v", held, err)
-	}
-	// The restore starts the 90 days of a mail or lets them run on.
-	if fresh, before := time.Since(held[0].HeldAt), time.Since(held[2].HeldAt); fresh > time.Hour || before < 88*24*time.Hour {
-		t.Fatalf("held for %v and %v, want a moment and 89 days", fresh, before)
 	}
 	released, err := st.ReleaseHeldMail(ctx, pending)
 	if err != nil {
