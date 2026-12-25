@@ -367,8 +367,10 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 			if _, err := st.UnlinkImportedPayment(ctx, ids[i]); err != nil {
 				t.Fatal(err)
 			}
+			run.End() // this import books nothing more without the link
+			run = startImport(t, st)
 		default:
-			if ok, err := run.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st), nil); err != nil || !ok {
+			if ok, err := run.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st)); err != nil || !ok {
 				t.Fatalf("%s: %v, %v", row.name, ok, err)
 			}
 			if row.after == reversed {

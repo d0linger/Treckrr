@@ -753,7 +753,6 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}()
-	var linked []int64
 	// Atomic: hash + payment are booked together, so a failure never leaves the
 	// credit marked-imported-but-unbooked (which would skip it forever).
 	commit := func(rowID int64, row paymentImportRow) (bool, error) {
@@ -766,7 +765,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		return run.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known, linked)
+		return run.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known)
 	}
 	var result paymentImportResult
 	var links, bookings []int
@@ -777,7 +776,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		case row.Held:
 			result.Waiting++
 		case row.LinkTo != 0:
-			links, linked = append(links, i), append(linked, row.LinkTo)
+			links = append(links, i)
 		case row.Importable():
 			bookings = append(bookings, i)
 		}

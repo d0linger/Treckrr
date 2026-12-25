@@ -3,7 +3,9 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -108,7 +110,7 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 		t.Fatalf("link: %v, %v", ok, err)
 	}
 	for i, hash := range []string{"booked", "later"} {
-		if ok, err := run.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st), nil); err != nil || !ok {
+		if ok, err := run.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st)); err != nil || !ok {
 			t.Fatalf("import %s: %v, %v", hash, ok, err)
 		}
 	}
@@ -203,5 +205,75 @@ func TestErasureClearsEarlierImportRowsIntegration(t *testing.T) {
 	}
 	if rows[1].PayerName == "" {
 		t.Error("the erasure cleared a credit that is not known to be the neighbor's")
+	}
+}
+
+// TestPaymentImportNeedsItsLinksIntegration: the operator links the first credit of
+// a statement to the payment of another neighbor. The second one is assigned as if
+// that link was made, so it is left open when it was not, whatever the reason.
+func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after func(ctx context.Context, st *store.Store, payment, neighbor, row int64) error
+	}{
+		{name: "made"},
+		{name: "payment deleted", before: func(ctx context.Context, st *store.Store, payment, _, _ int64) error {
+			_, err := st.DeletePayment(ctx, payment)
+			return err
+		}},
+		{name: "payment was cash", before: func(ctx context.Context, st *store.Store, payment, _, _ int64) error {
+			_, err := st.UpdatePayment(ctx, payment, dec("10"), day(2026, 9, 1), "", "bar")
+			return err
+		}},
+		{name: "neighbor erased", before: func(ctx context.Context, st *store.Store, _, neighbor, _ int64) error {
+			return st.AnonymizeNeighbor(ctx, neighbor)
+		}},
+		{name: "undone", after: func(ctx context.Context, st *store.Store, _, _, row int64) error {
+			_, err := st.UnlinkImportedPayment(ctx, row)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, pool, year, neighbor := scratchBookingFixture(t)
+			ctx := t.Context()
+			other := addAccount(t, st, pool, year, "Other neighbor", "")
+			if err := st.AddPayment(ctx, year, other, dec("10"), day(2026, 9, 1), "", "überweisung"); err != nil {
+				t.Fatal(err)
+			}
+			known := knownPayments(t, st)
+			recorded, err := st.ListRecordedPayments(ctx)
+			if err != nil || len(recorded) != 1 {
+				t.Fatalf("recorded payments = %+v, %v", recorded, err)
+			}
+			_, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("c", 64), []store.PaymentImportRowInput{
+				{RowNo: 1, TransactionHash: "linked", Amount: dec("10"), Status: store.PaymentImportPending},
+				{RowNo: 2, TransactionHash: "new", Amount: dec("12"), Status: store.PaymentImportPending, YearID: year, NeighborID: neighbor},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := startImport(t, st)
+			if tc.before != nil {
+				if err := tc.before(ctx, st, recorded[0].ID, other, ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); ok != (tc.before == nil) {
+				t.Fatalf("link: %v, %v", ok, err)
+			}
+			if tc.after != nil {
+				if err := tc.after(ctx, st, recorded[0].ID, other, ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ok, err := run.ImportPayment(ctx, ids[1], "new", year, neighbor, 0, dec("12"), day(2026, 9, 2), "", known)
+			if tc.before == nil && tc.after == nil {
+				if err != nil || !ok {
+					t.Errorf("next to a link that was made: %v, %v", ok, err)
+				}
+			} else if !errors.Is(err, store.ErrPaymentRecordedSince) {
+				t.Errorf("next to a link that is missing: %v, %v", ok, err)
+			}
+		})
 	}
 }

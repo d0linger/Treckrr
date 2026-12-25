@@ -291,7 +291,7 @@ func (s *Store) SettledInvoices(ctx context.Context) (map[int64]bool, error) {
 var (
 	// ErrPaymentRecordedSince refuses a credit that may be a recorded payment that
 	// the preview did not know: a new one, or one that was changed, restored or
-	// unlinked meanwhile.
+	// unlinked meanwhile. Also one next to a link that the preview took for made.
 	ErrPaymentRecordedSince = errors.New("a payment was recorded since the preview")
 	// ErrRecordedPaymentChanged refuses to link a credit to a payment that was
 	// changed, deleted or linked meanwhile.
@@ -306,7 +306,14 @@ const paymentImportLockKey = int64(472019261225)
 
 // PaymentImport is the import at work. It books on the connection that has the
 // lock: if that breaks off, nothing more is booked next to another import.
-type PaymentImport struct{ conn *sql.Conn }
+type PaymentImport struct {
+	conn *sql.Conn
+	// The credits that the operator found recorded payments for, and those payments.
+	links struct {
+		hashes   []string
+		payments []int64
+	}
+}
 
 // StartPaymentImport keeps every other import from booking or linking anything
 // until End. The credits of a statement are assigned by what is booked and linked,
@@ -319,11 +326,20 @@ func (s *Store) StartPaymentImport(ctx context.Context) (*PaymentImport, error) 
 	if conn == nil {
 		return nil, ErrImportRunning
 	}
-	return &PaymentImport{conn}, nil
+	return &PaymentImport{conn: conn}, nil
 }
 
 // End lets the next import start.
 func (p *PaymentImport) End() { _ = db.Unlock(p.conn, paymentImportLockKey) }
+
+// linksMade tells whether each of these credits is linked to its payment.
+func (p *PaymentImport) linksMade(ctx context.Context, tx *sql.Tx) (made bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM unnest($1::text[], $2::bigint[]) l(hash, payment_id)
+		 WHERE NOT EXISTS (SELECT 1 FROM payment_imports i WHERE i.hash=l.hash AND i.payment_id=l.payment_id))`,
+		p.links.hashes, p.links.payments).Scan(&made)
+	return made, err
+}
 
 // How the import found the account of a credit, as the journal names it. Text or
 // account of the payer prove that the credit is that neighbor's, a choice of the
@@ -379,6 +395,7 @@ func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (
 // UnlinkImportedPayment. Returns false when another import already has the credit,
 // like ImportPayment.
 func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
+	p.links.hashes, p.links.payments = append(p.links.hashes, hash), append(p.links.payments, paymentID)
 	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -504,10 +521,9 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // other one refuses the credit, if it is that neighbor's or has the amount of the
 // credit: somebody else may have paid. Only the billing year is locked, so one that
 // is recorded for another year at this very moment goes unnoticed.
-// linked are the payments that the operator found other credits of the statement
-// for. As long as one of them is not linked, every credit is refused, because the
-// preview assigned it as if that was settled.
-func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool, linked []int64) (bool, error) {
+// The links of the import come first. Unless all of them are made, every credit is
+// refused, because the preview assigned it as if they were.
+func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -536,11 +552,15 @@ func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash str
 	if taken {
 		return false, tx.Commit()
 	}
-	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND (p.neighbor_id=$1 OR p.amount=$2 OR p.id=ANY($3))`, neighborID, amount, linked)
+	linksMade, err := p.linksMade(ctx, tx)
 	if err != nil {
 		return false, err
 	}
-	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !known[p.Mark()] || slices.Contains(linked, p.ID) }) {
+	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND (p.neighbor_id=$1 OR p.amount=$2)`, neighborID, amount)
+	if err != nil {
+		return false, err
+	}
+	if !linksMade || slices.ContainsFunc(recorded, func(r RecordedPayment) bool { return !known[r.Mark()] }) {
 		return false, ErrPaymentRecordedSince
 	}
 	if invoiceID != 0 {
