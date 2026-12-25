@@ -157,27 +157,29 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, err
 		}
 	}
+	// Only a request that asks for what is open now may replace an unsent mail. The
+	// lock on the neighbor keeps the balance still from here on.
+	current := false
 	if m.InvoiceID != 0 {
-		var valid bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM invoices
-			WHERE id=$1 AND neighbor_id=$2 AND billing_year_id=$3
-			  AND kind='invoice' AND status='issued' AND content_hash <> '')`,
-			m.InvoiceID, m.NeighborID, m.BillingYearID).Scan(&valid); err != nil {
+		var valid, unsent bool
+		if err := tx.QueryRowContext(ctx, `SELECT
+			EXISTS(SELECT 1 FROM invoices
+			        WHERE id=$1 AND neighbor_id=$2 AND billing_year_id=$3
+			          AND kind='invoice' AND status='issued' AND content_hash <> ''),
+			EXISTS(SELECT 1 FROM mail_outbox WHERE delivery_key=$4 AND status IN ('pending','held'))`,
+			m.InvoiceID, m.NeighborID, m.BillingYearID, m.DeliveryKey).Scan(&valid, &unsent); err != nil {
 			return OutboxMail{}, false, err
 		}
 		if !valid {
 			return OutboxMail{}, false, ErrNotFound
 		}
-	}
-	// Only a request that asks for what is open now may replace an unsent mail. The
-	// lock on the neighbor keeps the balance still from here on.
-	current := false
-	if m.RetryFailed && m.InvoiceID != 0 && m.Meta.OpenAmount != nil {
-		open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
-		if err != nil {
-			return OutboxMail{}, false, err
+		if unsent && m.RetryFailed && m.Meta.OpenAmount != nil {
+			open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
+			if err != nil {
+				return OutboxMail{}, false, err
+			}
+			current = open.Equal(*m.Meta.OpenAmount)
 		}
-		current = open.Equal(*m.Meta.OpenAmount)
 	}
 	// Serialize admission across replicas so two concurrent inserts cannot both
 	// observe the last free slot/byte budget. Return an existing idempotent intent

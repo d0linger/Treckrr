@@ -291,20 +291,29 @@ func TestMailReplacedDuringAttemptIntegration(t *testing.T) {
 	}
 }
 
-// TestSlowBalanceKeepsOutboxOpenIntegration sends an invoice again while its
-// account cannot be read yet. That request waits. A batch does not need the
-// balance, and other mails can be queued in the meantime.
+// TestSlowBalanceKeepsOutboxOpenIntegration queues invoice mails while the account
+// cannot be read. Only a request that may replace an unsent mail needs the balance.
+// It waits, and other mails can be queued in the meantime.
 func TestSlowBalanceKeepsOutboxOpenIntegration(t *testing.T) {
+	const waiting, sent = "waiting@example.invalid", "sent@example.invalid"
 	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	open := invoice.Content.Gross
-	message := store.OutboxMail{
-		Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
-		Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "b", Meta: store.OutboxMeta{OpenAmount: &open},
+	queue := func(recipient string, explicit bool) error {
+		return st.EnqueueMail(ctx, store.OutboxMail{
+			Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+			Recipient: recipient, Subject: "Synthetic", Body: "b", RetryFailed: explicit,
+			Meta: store.OutboxMeta{OpenAmount: &open},
+		})
 	}
-	if err := st.EnqueueMail(ctx, message); err != nil {
+	for _, recipient := range []string{waiting, sent} {
+		if err := queue(recipient, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sent' WHERE recipient=$1`, sent); err != nil {
 		t.Fatal(err)
 	}
 	blocker, err := pool.BeginTx(ctx, nil)
@@ -319,12 +328,20 @@ func TestSlowBalanceKeepsOutboxOpenIntegration(t *testing.T) {
 	if err := blocker.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.EnqueueMail(ctx, message); err != nil {
-		t.Fatalf("a batch cannot repeat its request: %v", err)
+	for _, tc := range []struct {
+		name, recipient string
+		explicit        bool
+	}{
+		{"a batch", waiting, false},
+		{"the first mail to an address", "first@example.invalid", true},
+		{"sending a delivered invoice again", sent, true},
+	} {
+		if err := queue(tc.recipient, tc.explicit); err != nil {
+			t.Fatalf("%s needs the balance: %v", tc.name, err)
+		}
 	}
-	message.RetryFailed = true
 	done := make(chan error, 1)
-	go func() { done <- st.EnqueueMail(ctx, message) }()
+	go func() { done <- queue(waiting, true) }()
 	waitForDatabaseBlock(t, ctx, pool, blockerPID)
 	if err := st.EnqueueMail(ctx, store.OutboxMail{Kind: "beleg", Recipient: "other@example.invalid", Subject: "Synthetic", Body: "b"}); err != nil {
 		t.Fatalf("another mail cannot be queued: %v", err)
