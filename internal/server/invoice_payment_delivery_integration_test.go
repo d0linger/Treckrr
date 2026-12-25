@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/pdf"
+	"github.com/d0linger/treckrr/internal/store"
 	"github.com/d0linger/treckrr/internal/testutil/pdftext"
 )
 
@@ -58,12 +60,13 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 		Body, MessageID string
 		Attachment      []byte
 	}
+	var mailID int64
 	readMail := func() mailSnapshot {
 		t.Helper()
 		var snapshot mailSnapshot
-		if err := e.pool.QueryRowContext(e.ctx, `SELECT body,message_id,att_data FROM mail_outbox
+		if err := e.pool.QueryRowContext(e.ctx, `SELECT id,body,message_id,att_data FROM mail_outbox
 			WHERE delivery_key=$1`, fmt.Sprintf("beleg:%d:synthetic@example.invalid", invoice.ID)).
-			Scan(&snapshot.Body, &snapshot.MessageID, &snapshot.Attachment); err != nil {
+			Scan(&mailID, &snapshot.Body, &snapshot.MessageID, &snapshot.Attachment); err != nil {
 			t.Fatal(err)
 		}
 		return snapshot
@@ -113,6 +116,29 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 	if retained.Body != queued.Body || retained.MessageID != queued.MessageID ||
 		!bytes.Equal(retained.Attachment, queued.Attachment) {
 		t.Fatal("an idempotent mail request rewrote the queued payment snapshot")
+	}
+	// The invoice was paid while its mail waited: the old demand is held, and
+	// sending the invoice again replaces it with the current amount.
+	for _, want := range []string{store.MailStatusHeld, store.MailStatusSent} {
+		var sent []mailSnapshot
+		status, err := e.st.AttemptMail(e.ctx, mailID, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
+			sent = append(sent, mailSnapshot{Body: body, MessageID: messageID, Attachment: attachment})
+			return nil
+		})
+		if err != nil || status != want {
+			t.Fatalf("queued invoice mail: status %s, error %v; want %s", status, err, want)
+		}
+		if want == store.MailStatusHeld {
+			if len(sent) != 0 {
+				t.Fatal("the mail with the paid amount was sent")
+			}
+			e.post(emailPath, url.Values{})
+			continue
+		}
+		if len(sent) != 1 || !strings.Contains(sent[0].Body, "Noch offen: 0,00 €") {
+			t.Fatalf("%d mails sent; want one that says nothing is open", len(sent))
+		}
+		assertPaymentDeliveryPDF(t, sent[0].Attachment, "277,20 €", "0,00 €")
 	}
 	unchanged, err := e.st.GetInvoiceDocument(e.ctx, invoice.ID)
 	if err != nil {

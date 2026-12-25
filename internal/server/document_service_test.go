@@ -52,6 +52,9 @@ func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
 	if document.Outbox.DeliveryKey != "beleg:17:nachbar@example.at" || document.Outbox.BillingYearID != 42 || document.Outbox.InvoiceID != invoice.ID {
 		t.Fatalf("outbox identity = %+v", document.Outbox)
 	}
+	if open := document.Outbox.Meta.OpenAmount; open == nil || !open.Equal(view.Remaining) {
+		t.Fatalf("the queued mail records %v as its open amount, want %s", open, view.Remaining)
+	}
 	if document.Attachment.Filename != "Rechnung_2026-017.pdf" ||
 		document.Outbox.AttName != document.Attachment.Filename ||
 		!bytes.HasPrefix(document.Attachment.Data, []byte("%PDF-")) {

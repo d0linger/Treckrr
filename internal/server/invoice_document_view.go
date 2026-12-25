@@ -104,13 +104,9 @@ func newInvoiceDocumentView(invoice models.Invoice, remaining decimal.Decimal) (
 		id := *invoice.ReferencesInvoiceID
 		invoice.ReferencesInvoiceID = &id
 	}
-	reference := invoice.PaymentReference
-	if reference == "" {
-		reference = invoice.Number
-	}
 	view := invoiceDocumentView{
 		Invoice: invoice, Remaining: remaining, Active: active,
-		PaymentReference: reference,
+		PaymentReference: invoice.TransferReference(),
 		HasEpcQR:         active && remaining.IsPositive() && strings.TrimSpace(content.Issuer.IBAN) != "",
 	}
 	if active {

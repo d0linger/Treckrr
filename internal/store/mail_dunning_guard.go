@@ -10,10 +10,23 @@ import (
 
 var errStaleMail = errors.New("delivery intent is no longer current")
 
-const staleDunningMailReason = "Zahlungsstand der Mahnung veraltet; bitte eine neue Mahnung erstellen."
+// staleMail returns the audit action and the reason for holding a mail of this
+// kind. The reason also marks the mail as one that a new invoice or reminder may
+// replace, see CreateMailIntent.
+func staleMail(kind string) (action, reason string) {
+	switch kind {
+	case "digest":
+		return "mail_held_stale_digest", "Empfang der Wochenübersicht für diese Adresse nicht mehr freigegeben."
+	case "beleg":
+		return "mail_held_stale_invoice", "Zahlungsstand der Rechnung veraltet oder Rechnung storniert; eine gültige Rechnung bitte erneut senden."
+	default:
+		return "mail_held_stale_reminder", "Zahlungsstand der Mahnung veraltet; bitte eine neue Mahnung erstellen."
+	}
+}
 
-// mailIntentCurrent rechecks the digest recipient or reminder balance at claim
-// time and just before SMTP DATA, including for manual retries.
+// mailIntentCurrent rechecks the digest recipient or the open amount that a
+// reminder or an invoice asks for, at claim time and just before SMTP DATA,
+// including for manual retries.
 func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, error) {
 	if m.Kind == "digest" {
 		// Weekly digest keys, including historical ones, bind an intent to
@@ -32,12 +45,19 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 			userID, m.Recipient).Scan(&current)
 		return current, err
 	}
-	if m.Kind != "mahnung" {
+	switch m.Kind {
+	case "mahnung":
+		if m.InvoiceID <= 0 || m.NeighborID <= 0 || m.BillingYearID <= 0 ||
+			m.Meta.OpenAmount == nil || !m.Meta.OpenAmount.IsPositive() || !m.Meta.Fee.IsZero() {
+			return false, nil
+		}
+	case "beleg":
+		// Queued before invoice mails stored their amount: nothing to compare.
+		if m.InvoiceID <= 0 || m.Meta.OpenAmount == nil {
+			return true, nil
+		}
+	default:
 		return true, nil
-	}
-	if m.InvoiceID <= 0 || m.NeighborID <= 0 || m.BillingYearID <= 0 ||
-		m.Meta.OpenAmount == nil || !m.Meta.OpenAmount.IsPositive() || !m.Meta.Fee.IsZero() {
-		return false, nil
 	}
 	account, err := s.AccountInvoiceAllocations(ctx, m.BillingYearID, m.NeighborID)
 	if errors.Is(err, ErrNotFound) {
@@ -48,7 +68,7 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 	}
 	for _, invoice := range account.Invoices {
 		if invoice.InvoiceID == m.InvoiceID {
-			return invoice.Remaining.IsPositive() && invoice.Remaining.Equal(*m.Meta.OpenAmount), nil
+			return invoice.Remaining.Equal(*m.Meta.OpenAmount), nil
 		}
 	}
 	return false, nil
@@ -58,10 +78,7 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 // Only the current owner may hold a sending attempt; a concurrent sender is
 // never changed by a pre-claim check.
 func (s *Store) holdStaleMail(ctx context.Context, m OutboxMail, expected string, attemptSeq int) (string, error) {
-	action, reason := "mail_held_stale_reminder", staleDunningMailReason
-	if m.Kind == "digest" {
-		action, reason = "mail_held_stale_digest", "Empfang der Wochenübersicht für diese Adresse nicht mehr freigegeben."
-	}
+	action, reason := staleMail(m.Kind)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err

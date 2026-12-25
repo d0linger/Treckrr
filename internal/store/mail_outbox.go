@@ -22,7 +22,8 @@ const (
 	MailStatusFailed    = "failed"
 	MailStatusAmbiguous = "ambiguous"
 	// MailStatusHeld parks an intent that a backup restore brought back as
-	// pending or sending. It is never delivered until an operator releases it.
+	// pending or sending, or whose content is out of date. It is never delivered
+	// until an operator releases it or sends the document again.
 	MailStatusHeld    = "held"
 	mailQueueMaxRows  = 1_000
 	mailQueueMaxBytes = 256 << 20
@@ -68,11 +69,13 @@ type OutboxMail struct {
 
 // OutboxMeta is the per-kind bookkeeping payload (see OutboxMail.Meta).
 type OutboxMeta struct {
-	Stage         int              `json:"stage,omitempty"`
-	Fee           decimal.Decimal  `json:"fee,omitempty"`
-	GraceUntil    time.Time        `json:"grace_until,omitempty"`
-	InvoiceNumber string           `json:"invoice_number,omitempty"`
-	OpenAmount    *decimal.Decimal `json:"open_amount,omitempty"`
+	Stage         int             `json:"stage,omitempty"`
+	Fee           decimal.Decimal `json:"fee,omitempty"`
+	GraceUntil    time.Time       `json:"grace_until,omitempty"`
+	InvoiceNumber string          `json:"invoice_number,omitempty"`
+	// OpenAmount is what the invoice or reminder asks for. The mail is held if the
+	// invoice has another open amount by the time it is sent.
+	OpenAmount *decimal.Decimal `json:"open_amount,omitempty"`
 }
 
 // outboxMaxAttempts is how often a parked mail is retried before it is marked
@@ -139,6 +142,7 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 		m.DeliveryKey = defaultDeliveryKey(m, meta)
 	}
 	requestedMessageID := m.MessageID
+	_, staleReason := staleMail(m.Kind)
 	var storedInvoiceID int64
 	var previousError string
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -178,7 +182,7 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
 		if storedInvoiceID == 0 && m.InvoiceID > 0 && m.Kind == "mahnung" &&
-			m.RetryFailed && m.Status == MailStatusHeld && previousError == staleDunningMailReason && m.Meta.OpenAmount != nil {
+			m.RetryFailed && m.Status == MailStatusHeld && previousError == staleReason && m.Meta.OpenAmount != nil {
 			// Keep unbound historical bytes/history untouched. A verified new
 			// demand has a stable generation key, so repeated requests coalesce.
 			m.DeliveryKey += fmt.Sprintf(":verified:%d:%s", m.ID, m.Meta.OpenAmount.StringFixed(2))
@@ -196,10 +200,11 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			reopenStatus = MailStatusFailed
 		case m.ForceResend && m.Status == MailStatusAmbiguous:
 			reopenStatus = MailStatusAmbiguous
-		case m.RetryFailed && m.Status == MailStatusHeld && m.Kind == "mahnung" &&
-			previousError == staleDunningMailReason && m.Meta.OpenAmount != nil:
-			// An explicit new reminder replaces a stale unsent demand. Restore
-			// quarantine and ambiguous deliveries keep their separate controls.
+		case m.RetryFailed && m.Status == MailStatusHeld &&
+			previousError == staleReason && m.Meta.OpenAmount != nil:
+			// An invoice or reminder that is sent again replaces its stale unsent
+			// mail. Restore quarantine and ambiguous deliveries keep their separate
+			// controls.
 			reopenStatus = MailStatusHeld
 		}
 		if reopenStatus != "" {

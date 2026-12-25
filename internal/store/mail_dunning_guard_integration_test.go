@@ -18,14 +18,22 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
-func TestDunningMailSettlementGuardIntegration(t *testing.T) {
-	for _, scenario := range []string{"unchanged", "partial", "paid", "offset", "canceled", "unbooked fee", "legacy", "unbound legacy"} {
-		t.Run(scenario, func(t *testing.T) {
+// TestMailSettlementGuardIntegration changes the account while a reminder or an
+// invoice waits in the outbox. Reminders without a recorded amount are held;
+// invoices from before it was recorded are sent as they always were.
+func TestMailSettlementGuardIntegration(t *testing.T) {
+	for _, name := range []string{
+		"mahnung unchanged", "mahnung partial", "mahnung paid", "mahnung offset", "mahnung canceled",
+		"mahnung unbooked fee", "mahnung legacy", "mahnung unbound legacy",
+		"beleg unchanged", "beleg partial", "beleg canceled", "beleg legacy", "beleg unbound legacy",
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind, scenario, _ := strings.Cut(name, " ")
 			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 			open := invoice.Content.Gross
 			message := store.OutboxMail{
-				Kind: "mahnung", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+				Kind: kind, BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
 				Recipient: "synthetic@example.invalid", Subject: "Synthetic reminder", Body: "Original demand 100",
 				AttData: []byte("synthetic retained attachment"), DeliveryKey: "synthetic-reminder",
 				Meta: store.OutboxMeta{InvoiceNumber: invoice.Number, OpenAmount: &open},
@@ -72,7 +80,7 @@ func TestDunningMailSettlementGuardIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantStatus, wantCalls := store.MailStatusHeld, 0
-			if scenario == "unchanged" {
+			if scenario == "unchanged" || kind == "beleg" && strings.HasSuffix(scenario, "legacy") {
 				wantStatus, wantCalls = store.MailStatusSent, 1
 			}
 			var status, body, identity string
@@ -84,11 +92,16 @@ func TestDunningMailSettlementGuardIntegration(t *testing.T) {
 			if status != wantStatus || calls != wantCalls || body != message.Body || string(attachment) != string(message.AttData) || identity != intent.MessageID {
 				t.Fatalf("stale delivery or rewritten payload: status=%s calls=%d", status, calls)
 			}
-			var notices int
-			if err := pool.QueryRowContext(t.Context(), `SELECT count(*) FROM dunning_notices`).Scan(&notices); err != nil || notices != wantCalls {
-				t.Fatalf("notice count=%d want=%d err=%v", notices, wantCalls, err)
+			wantNotices := 0
+			if kind == "mahnung" {
+				wantNotices = wantCalls
 			}
-			if scenario == "partial" || scenario == "unbound legacy" {
+			var notices, sends int
+			if err := pool.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM dunning_notices),(SELECT count(*) FROM beleg_sends)`).
+				Scan(&notices, &sends); err != nil || notices != wantNotices || sends != wantCalls {
+				t.Fatalf("notices=%d want=%d, sends=%d want=%d, err=%v", notices, wantNotices, sends, wantCalls, err)
+			}
+			if scenario == "partial" || kind == "mahnung" && scenario == "unbound legacy" {
 				updated := dec("60")
 				if scenario == "unbound legacy" {
 					updated = dec("100")
@@ -97,7 +110,7 @@ func TestDunningMailSettlementGuardIntegration(t *testing.T) {
 				fresh, created, err := st.CreateMailIntent(t.Context(), message)
 				if err != nil || !created || (scenario == "partial" && fresh.ID != intent.ID) ||
 					(scenario == "unbound legacy" && fresh.ID == intent.ID) {
-					t.Fatalf("fresh reminder was not regenerated: %v", err)
+					t.Fatalf("fresh mail was not regenerated: %v", err)
 				}
 				status, err = st.AttemptMail(t.Context(), fresh.ID, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
 					if body != "Fresh demand 60" {

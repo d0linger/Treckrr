@@ -23,6 +23,15 @@ func complete() InvoiceContent {
 	}
 }
 
+func TestInvoiceTransferReference(t *testing.T) {
+	t.Parallel()
+	for stored, want := range map[string]string{"RF18539007547034": "RF18539007547034", "": "2026-7", "  ": "2026-7"} {
+		if got := (Invoice{Number: "2026-7", PaymentReference: stored}).TransferReference(); got != want {
+			t.Errorf("stored %q: reference %q, want %q", stored, got, want)
+		}
+	}
+}
+
 func TestMissingMandatory(t *testing.T) {
 	if m := complete().MissingMandatory(); len(m) != 0 {
 		t.Fatalf("complete content should be issuable, got: %v", m)

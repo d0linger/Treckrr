@@ -459,17 +459,12 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 	}
 	height := 132.0
 	if hasPayment && hasIBAN {
-		height += 32
-		if strings.TrimSpace(iv.PaymentReference) != "" {
-			height += 16
-		}
+		// Also enough for the payment code beside these lines, which ends 175
+		// points into the block. So the code never costs another page.
+		height += 48
 	}
 	if hasSkonto {
 		height += 16
-	}
-	if status.PaymentCode != "" {
-		// The code starts 90 points into the block, beside the bank lines.
-		height = max(height, 90+payCodeSize)
 	}
 	if y+height > 790 {
 		pdf.AddPage()
@@ -510,10 +505,8 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 	if hasPayment && hasIBAN {
 		gtext(pdf, marginL, y, 9.5, false, "IBAN "+c.Issuer.IBAN)
 		y += 16
-		if strings.TrimSpace(iv.PaymentReference) != "" {
-			gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+iv.PaymentReference)
-			y += 16
-		}
+		gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+iv.TransferReference())
+		y += 16
 	}
 	if status.PaymentCode != "" {
 		gtext(pdf, marginL, y, 9.5, false, "Oder den QR-Code mit der Banking-App scannen.")

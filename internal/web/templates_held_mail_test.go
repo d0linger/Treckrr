@@ -20,7 +20,7 @@ func TestBackupPageListsHeldMail(t *testing.T) {
 	for _, want := range []string{
 		`id="held-mail"`, "Angehaltene E-Mails · 1", "Rechnung R-2026-7 → n@example.invalid",
 		`action="/admin/backup/held-mail/42/release"`, `action="/admin/backup/held-mail/42/discard"`,
-		"Freigeben", "Verwerfen",
+		"Freigeben", "Verwerfen", "der Grund steht jeweils dabei", "Nach Wiederherstellung angehalten (Status vorher: pending)",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("backup page lacks %q", want)

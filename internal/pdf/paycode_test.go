@@ -16,7 +16,7 @@ const payCodeText = "BCD\n002\n1\nSCT\n\nTestbetrieb\nAT611904300234573201\nEUR1
 
 // TestInvoicePaymentCode moves the payment block over the end of the page: the
 // code always says its text, keeps the blank margin a scanner needs, and costs
-// no extra page.
+// no extra page. The bank details name the same reference as the code.
 func TestInvoicePaymentCode(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*models.Invoice){
@@ -38,8 +38,11 @@ func TestInvoicePaymentCode(t *testing.T) {
 				status.PaymentCode = payCodeText
 				page, last := checkPayCode(t, iv, status)
 				pages[page] = true
-				if was := before[len(before)-1].Page; last != was && iv.PaymentReference != "" {
+				if was := before[len(before)-1].Page; last != was {
 					t.Errorf("%d rows: %d pages with the code, %d without", rows, last, was)
+				}
+				if !slices.ContainsFunc(before, func(r pdftext.Run) bool { return r.Text == "Verwendungszweck: 2026-002" }) {
+					t.Errorf("%d rows: the bank details do not name the reference", rows)
 				}
 			}
 			if !pages[1] || !pages[2] {
