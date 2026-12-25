@@ -96,7 +96,7 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 		t.Fatalf("link: %v, %v", ok, err)
 	}
 	for i, hash := range []string{"booked", "later"} {
-		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st)); err != nil || !ok {
+		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st), nil); err != nil || !ok {
 			t.Fatalf("import %s: %v, %v", hash, ok, err)
 		}
 	}

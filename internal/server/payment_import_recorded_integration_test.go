@@ -867,37 +867,44 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 }
 
 // TestPaymentImportFailedLinkIntegration: the operator links a credit to the
-// recorded payment, which makes the other credit of the statement new money. If
-// another import takes the first credit at that moment, the payment is not linked
-// and may be the other credit after all.
+// recorded payment, which makes the first credit of the statement new money. If
+// another import takes the linked one at that moment, the payment is left and may
+// be the first credit after all, or the credit of a payment that then is.
 func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		other func(e *recordedImport, iban string) string // the other credit
+		first func(e *recordedImport, iban string) string // with those behind it
+		also  int64                                       // recorded as well
 	}{
-		{"on the same account", func(e *recordedImport, _ string) string { return "12,00;" + e.invoice.PaymentReference + ";" }},
-		{"on another neighbor's account", func(_ *recordedImport, iban string) string { return "10,00;Danke;" + iban }},
+		{"on the same account", func(e *recordedImport, _ string) string { return "12,00;" + e.invoice.PaymentReference + ";" }, 0},
+		{"on another account", func(_ *recordedImport, iban string) string { return "10,00;Danke;" + iban }, 0},
+		{"by way of another payment", func(e *recordedImport, iban string) string {
+			return "12,00;Danke;" + iban + "\n02.06.2026;12,00;" + e.invoice.PaymentReference + ";"
+		}, 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
 			payer, iban := e.payer()
+			if tc.also != 0 {
+				e.record(decimal.NewFromInt(tc.also), "2026-06-04", "überweisung")
+			}
 			e.record(decimal.NewFromInt(10), "2026-06-03", "überweisung")
-			payment := e.payments()[0].ID
-			raw := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;" + tc.other(e, iban) +
+			payment := e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1 AND amount=10`, e.neighborID)
+			raw := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;" + tc.first(e, iban) +
 				"\n02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname + ";\n")
 			txns, err := bankimport.Parse(raw)
-			if err != nil || len(txns) != 2 {
-				t.Fatalf("statement: %d credits, %v", len(txns), err)
+			if err != nil {
+				t.Fatal(err)
 			}
+			linked := txns[len(txns)-1].Hash
 			t.Cleanup(func() {
 				_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
 			})
-			page := e.preview(raw)
-			if !strings.Contains(page, "1 von 2 Eingängen") {
-				t.Fatal("the preview does not assign the other credit alone")
+			form := importForm(t, e.preview(raw))
+			if form.Get(assignField+txns[0].Hash) == leftChoice {
+				t.Fatal("the preview does not assign the first credit")
 			}
-			form := importForm(t, page)
-			form.Set(assignField+txns[1].Hash, linkChoice+itoa64(payment))
+			form.Set(assignField+linked, linkChoice+itoa64(payment))
 
 			tx, err := e.pool.BeginTx(e.ctx, nil)
 			if err != nil {
@@ -914,16 +921,16 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 				result <- html.UnescapeString(body)
 			}()
 			e.waitForBlocked(pid)
-			if _, err := tx.ExecContext(e.ctx, `INSERT INTO payment_imports (hash) VALUES ($1)`, txns[1].Hash); err != nil {
+			if _, err := tx.ExecContext(e.ctx, `INSERT INTO payment_imports (hash) VALUES ($1)`, linked); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
 			if body := <-result; !strings.Contains(body, "Zahlung inzwischen von Hand erfasst oder geändert") {
-				t.Error("the result does not say why the other credit is left open")
+				t.Error("the result does not say why the first credit is left open")
 			}
-			if got := e.paymentsWith(payer); len(got) != 1 || got[0].ID != payment || got[0].ImportBatchID != nil {
+			if got := e.paymentsWith(payer); slices.ContainsFunc(got, func(p models.Payment) bool { return p.ImportBatchID != nil }) {
 				t.Errorf("payments after the failed link: %+v", got)
 			}
 		})

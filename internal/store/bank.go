@@ -477,7 +477,10 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // other one refuses the credit, if it is that neighbor's or has the amount of the
 // credit: somebody else may have paid. Only the billing year is locked, so one that
 // is recorded for another year at this very moment goes unnoticed.
-func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool) (bool, error) {
+// linked are the payments that the operator found other credits of the statement
+// for. As long as one of them is not linked, every credit is refused, because the
+// preview assigned it as if that was settled.
+func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool, linked []int64) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -506,11 +509,11 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if taken {
 		return false, tx.Commit()
 	}
-	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND (p.neighbor_id=$1 OR p.amount=$2)`, neighborID, amount)
+	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND (p.neighbor_id=$1 OR p.amount=$2 OR p.id=ANY($3))`, neighborID, amount, linked)
 	if err != nil {
 		return false, err
 	}
-	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !known[p.Mark()] }) {
+	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !known[p.Mark()] || slices.Contains(linked, p.ID) }) {
 		return false, ErrPaymentRecordedSince
 	}
 	if invoiceID != 0 {

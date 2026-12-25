@@ -670,7 +670,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	rows, recorded, err := s.matchTxns(r, txns, r.PostForm)
+	rows, _, err := s.matchTxns(r, txns, r.PostForm)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
@@ -706,31 +706,16 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, knownPayments(r.PostForm, rows, recorded))
-}
-
-// knownPayments returns the marks of the recorded payments that the preview was
-// based on, except those that a credit is to be linked to: if that fails, the
-// payment may be another credit of the statement after all.
-func knownPayments(form url.Values, rows []paymentImportRow, recorded []store.RecordedPayment) map[string]bool {
 	known := make(map[string]bool)
-	for _, mark := range strings.Fields(form.Get(recordedField)) {
+	for _, mark := range strings.Fields(r.PostForm.Get(recordedField)) {
 		known[mark] = true
 	}
-	linked := make(map[int64]bool)
-	for _, row := range rows {
-		linked[row.LinkTo] = true
-	}
-	for _, p := range recorded {
-		if linked[p.ID] {
-			delete(known, p.Mark())
-		}
-	}
-	return known
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, known)
 }
 
 // commitPaymentImportBatch links the credits that are recorded already, then books
-// those that rows assign. known is what knownPayments returns for them.
+// those that rows assign. known has the marks of the recorded payments that the
+// preview was based on.
 func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, known map[string]bool) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
@@ -754,6 +739,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}()
+	var linked []int64
 	// Atomic: hash + payment are booked together, so a failure never leaves the
 	// credit marked-imported-but-unbooked (which would skip it forever).
 	commit := func(rowID int64, row paymentImportRow) (bool, error) {
@@ -766,7 +752,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known)
+		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known, linked)
 	}
 	var result paymentImportResult
 	var links, bookings []int
@@ -777,7 +763,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		case row.Held:
 			result.Waiting++
 		case row.LinkTo != 0:
-			links = append(links, i)
+			links, linked = append(links, i), append(linked, row.LinkTo)
 		case row.Importable():
 			bookings = append(bookings, i)
 		}

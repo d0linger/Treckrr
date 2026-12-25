@@ -367,7 +367,7 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 				t.Fatal(err)
 			}
 		default:
-			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st)); err != nil || !ok {
+			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st), nil); err != nil || !ok {
 				t.Fatalf("%s: %v, %v", row.name, ok, err)
 			}
 			if row.after == reversed {
