@@ -937,6 +937,27 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportLinkedTwiceIntegration: the operator chose the same payment for
+// two credits. The first one is linked and the second one reported. The payment is
+// accounted for, so the rest of the statement is booked.
+func TestPaymentImportLinkedTwiceIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	e.record(decimal.NewFromInt(10), "2026-06-10", "überweisung")
+	payment := e.payments()[0].ID
+	text := ";" + e.invoice.PaymentReference
+	raw, hashes := e.statement("01.06.2026;10,00"+text, "05.06.2026;10,00"+text, "06.06.2026;3,00"+text)
+	form := importForm(t, e.preview(raw))
+	form.Set(assignField+hashes[0], linkChoice+itoa64(payment))
+	form.Set(assignField+hashes[1], linkChoice+itoa64(payment))
+	result := html.UnescapeString(e.post("/payments/import", form))
+	if want := "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft. 1 übersprungen: 10,00 € (Erfasste Zahlung inzwischen geändert oder schon verknüpft)."; !strings.Contains(result, want) {
+		t.Errorf("the result does not say %q", want)
+	}
+	if got := e.payments(); len(got) != 2 {
+		t.Errorf("%d payments, want the recorded one and the third credit", len(got))
+	}
+}
+
 // TestPaymentImportOneAtATimeIntegration: what one import books or links while
 // another one is at work would change what the credits of that one are assigned by.
 func TestPaymentImportOneAtATimeIntegration(t *testing.T) {

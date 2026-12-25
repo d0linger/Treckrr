@@ -395,6 +395,9 @@ func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (
 // UnlinkImportedPayment. Returns false when another import already has the credit,
 // like ImportPayment.
 func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
+	if slices.Contains(p.links.payments, paymentID) {
+		return false, ErrRecordedPaymentChanged // chosen for two credits, the first one has it
+	}
 	p.links.hashes, p.links.payments = append(p.links.hashes, hash), append(p.links.payments, paymentID)
 	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
