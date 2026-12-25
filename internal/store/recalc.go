@@ -33,8 +33,8 @@ var (
 // rule or when the booking already satisfies it). PriceTerm* is the neighbor's
 // standing price term effective on the booking date, already in NewRate.
 // Unresolved is a rig that the basis does not have (any more): nobody can say
-// what the booking would cost today, so it stays as it is. Unconfirmed is such a
-// booking whose price nobody has confirmed since the basis changed.
+// what the booking would cost today, so it stays as it is. Behind means that
+// nobody has compared or confirmed the price since the basis changed.
 type RecalcRow struct {
 	EntryID             int64
 	Date                time.Time
@@ -57,8 +57,12 @@ type RecalcRow struct {
 	MachineLabels       string
 	Changed             bool
 	Unresolved          bool
-	Unconfirmed         bool
+	Behind              bool
 }
+
+// Unconfirmed reports whether the operator has yet to confirm the price of a
+// booking that the basis cannot price.
+func (r RecalcRow) Unconfirmed() bool { return r.Unresolved && r.Behind }
 
 // RecalcPreview recomputes each non-voided booking of a year (optionally a single
 // neighbor) from the current values of the year's basis items — same tractor/
@@ -146,6 +150,7 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 			TaskLabel: e.TaskLabel, Hours: e.Hours, NewHours: e.Hours,
 			OldRate: e.HourlyRate, OldCost: e.Cost, NewRate: e.HourlyRate, NewCost: e.Cost,
 			TractorLabel: e.TractorLabel, LoadLabel: e.LoadLabel, MachineLabels: e.MachineLabels,
+			Behind: behind[e.ID],
 		}
 		// Machines-only bookings (customer's own tractor) carry no tractor id and
 		// must still be repriced: skipping them left them frozen at their original
@@ -188,7 +193,6 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		// Machine labels alone may be an agreed rate for equipment outside the basis.
 		row.Unresolved = hourly && !priceable &&
 			(e.TractorID != nil || e.TractorLabel != "" || e.LoadLabel != "" || len(emMap[e.ID]) > 0)
-		row.Unconfirmed = row.Unresolved && behind[e.ID]
 		if priceable {
 			adjustment := EffectiveFuelAdjustment(adjustments, e.Date)
 			adjustmentAmount := decimal.Zero
@@ -268,7 +272,7 @@ func RecalcFingerprint(rows []RecalcRow) string {
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	for _, r := range sorted {
-		if r.Changed || r.Unconfirmed {
+		if r.Changed || r.Unconfirmed() {
 			_ = enc.Encode(append([]any{r.Changed}, recalcWriteArgs(r)...))
 		}
 	}
@@ -402,7 +406,7 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			if e != nil {
 				return RecalcResult{}, e
 			}
-			if r.Unconfirmed {
+			if r.Unconfirmed() {
 				if n, e := res.RowsAffected(); e != nil {
 					return RecalcResult{}, e
 				} else if n == 0 {
@@ -530,12 +534,6 @@ func (s *Store) stampComparedPrices(ctx context.Context, yearID, neighborID int6
 	if err != nil {
 		return err
 	}
-	var same []int64
-	for _, r := range rows {
-		if !r.Changed && !r.Unresolved {
-			same = append(same, r.EntryID)
-		}
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -544,11 +542,18 @@ func (s *Store) stampComparedPrices(ctx context.Context, yearID, neighborID int6
 	if err := lockMutableAccounts(ctx, tx, accountKey{yearID: yearID, neighborID: neighborID}); err != nil {
 		return err
 	}
-	// The revision from before the comparison: a price that has changed since then
-	// opens the gate again.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE entries SET priced_at=$2 WHERE id=ANY($1) AND priced_at<$2`, same, revision); err != nil {
-		return err
+	for _, r := range rows {
+		if r.Changed || r.Unresolved || !r.Behind {
+			continue
+		}
+		// The revision from before the comparison: a price item that was edited
+		// since then opens the gate again. A price of a booking that was edited
+		// since then is not the one compared here, so that booking keeps its stamp.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE entries SET priced_at=$5 WHERE id=$1 AND hourly_rate=$2 AND cost=$3 AND hours=$4 AND priced_at<$5`,
+			r.EntryID, r.OldRate, r.OldCost, r.Hours, revision); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

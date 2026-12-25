@@ -33,7 +33,7 @@ func (s *Server) pricesBehindBasis(ctx context.Context, yearID int64, neighborID
 		if row.Changed {
 			stale[row.EntryID] = true
 		}
-		if row.Unconfirmed {
+		if row.Unconfirmed() {
 			kept++
 		}
 	}
@@ -68,7 +68,7 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 			count++
 			oldTotal = oldTotal.Add(ro.OldCost)
 			newTotal = newTotal.Add(ro.NewCost)
-		case ro.Unconfirmed:
+		case ro.Unconfirmed():
 			kept = append(kept, ro)
 		case ro.Unresolved:
 			confirmed = append(confirmed, ro)

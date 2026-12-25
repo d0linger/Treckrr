@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -209,8 +210,81 @@ func TestSeriesPriceIsComparedIntegration(t *testing.T) {
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("preview: %+v, %v", rows, err)
 			}
-			if rows[0].Changed != tc.changed || rows[0].Unconfirmed != tc.kept {
+			if rows[0].Changed != tc.changed || rows[0].Unconfirmed() != tc.kept {
 				t.Errorf("preview: %+v", rows[0])
+			}
+		})
+	}
+}
+
+// TestSeriesLeavesEditedPriceToCompareIntegration: after its run a series notes for
+// all bookings of the account that their price still holds. One that was changed
+// just then, still at the old price, counted as compared and no page named it.
+func TestSeriesLeavesEditedPriceToCompareIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		edited bool
+		behind int
+	}{
+		{"unchanged", false, 0},
+		{"changed after the comparison", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			st, pool, yearID, neighborID := scratchBookingFixtureYear(t, time.Now().Year())
+			year, err := st.GetBillingYear(ctx, yearID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			machine, err := st.CreateMachine(ctx, year.BaseID, "Wender", dec("2"), dec("5"), "Sonstige", 1, dec("0"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry, err := st.CreateEntry(ctx, &models.Entry{NeighborID: neighborID, BillingYearID: yearID, Date: time.Now(), TaskLabel: "Wenden",
+				MachineLabels: "Wender", Hours: dec("2"), HourlyRate: dec("10"), Cost: dec("20")}, []int64{machine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.CreateLoadLevel(ctx, year.BaseID, "mittel", dec("0.30"), 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.ExecContext(ctx, `INSERT INTO recurring_entries (neighbor_id,template,interval_kind,next_run)
+				VALUES ($1, jsonb_build_object('unit','Pauschale','quantity','1','unit_price','5','cost','5','task_label','Serie'), 'weekly', $2)`,
+				neighborID, time.Now().Format(time.DateOnly)); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := pool.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			var pid int
+			if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM entries WHERE id=$1 FOR UPDATE`, entry).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			run := make(chan error, 1)
+			go func() {
+				n, err := st.RunDueRecurring(ctx)
+				if err == nil && n != 1 {
+					err = fmt.Errorf("booked %d", n)
+				}
+				run <- err
+			}()
+			waitForDatabaseBlock(t, ctx, pool, pid)
+			if tc.edited {
+				if _, err := tx.ExecContext(ctx, `UPDATE entries SET hourly_rate=8, cost=16 WHERE id=$1`, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-run; err != nil {
+				t.Fatal(err)
+			}
+			if behind, err := st.PricedBeforeBasis(ctx, yearID, nil); err != nil || len(behind) != tc.behind {
+				t.Errorf("%d bookings may be behind the basis (%v), want %d", len(behind), err, tc.behind)
 			}
 		})
 	}
