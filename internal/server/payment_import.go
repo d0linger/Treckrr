@@ -461,6 +461,10 @@ const msgImportTooLarge = "Die Datei ist zu groß — höchstens 4 MB sind mögl
 // (expired, already purged, or never made on this account).
 const msgImportExpired = "Die Vorschau ist abgelaufen oder ungültig — bitte die Datei erneut hochladen und prüfen."
 
+// msgImportRunning is the flash for a commit next to another one, which may be the
+// same statement sent twice.
+const msgImportRunning = "Gerade wird schon ein Kontoauszug verbucht, das Ergebnis steht gleich unter „Letzte Importläufe“. Einen anderen Auszug danach bitte erneut hochladen."
+
 // readImportFile reads an uploaded import file, reporting (nil, false, nil)
 // when it exceeds maxImportPayloadLen. The old io.LimitReader silently
 // truncated such a file and parsed whatever prefix fit.
@@ -670,6 +674,16 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
+	unlock, err := s.store.LockPaymentImports(r.Context())
+	if errors.Is(err, store.ErrImportRunning) {
+		s.setFlash(w, r, "error", msgImportRunning)
+		redirect(w, r, "/payments/import")
+		return
+	} else if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	defer unlock()
 	rows, _, err := s.matchTxns(r, txns, r.PostForm)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)

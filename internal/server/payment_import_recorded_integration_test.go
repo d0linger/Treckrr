@@ -937,6 +937,48 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportOneAtATimeIntegration: what one import books or links while
+// another one is at work would change what the credits of that one are assigned by.
+func TestPaymentImportOneAtATimeIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	forms := make([]url.Values, 2)
+	for i := range forms {
+		raw, _ := e.statement(fmt.Sprintf("02.06.2026;%d,00;%s", 10+i, e.invoice.PaymentReference))
+		forms[i] = importForm(t, e.preview(raw))
+	}
+	tx, err := e.pool.BeginTx(e.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pid int
+	if err := tx.QueryRowContext(e.ctx, `SELECT pg_backend_pid() FROM pg_advisory_xact_lock($1)`, e.yearID64).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan string, 1)
+	go func() {
+		_, body := e.status(http.MethodPost, "/payments/import", forms[0])
+		first <- html.UnescapeString(body)
+	}()
+	e.waitForBlocked(pid)
+	if _, body := e.status(http.MethodPost, "/payments/import", forms[1]); !strings.Contains(html.UnescapeString(body), msgImportRunning) {
+		t.Error("the second import does not say that another one is at work")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	const booked = "1 Zahlung(en) importiert und zugeordnet."
+	if body := <-first; !strings.Contains(body, booked) {
+		t.Error("the first import is not booked")
+	}
+	if got := e.payments(); len(got) != 1 {
+		t.Errorf("%d payments while the second import was refused, want 1", len(got))
+	}
+	if body := html.UnescapeString(e.post("/payments/import", forms[1])); !strings.Contains(body, booked) {
+		t.Error("the second import is not booked after the first one")
+	}
+}
+
 // waitForBlocked returns when a statement waits for the transaction of that
 // database session.
 func (e *itEnv) waitForBlocked(pid int) {
