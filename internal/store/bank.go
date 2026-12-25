@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/d0linger/treckrr/internal/db"
 )
 
 // AssignableInvoice is one issued invoice offered for manual assignment in the
@@ -308,28 +309,14 @@ const paymentImportLockKey = int64(472019261225)
 // linked, so no other import may change that before the last of them is booked.
 // Each credit has its own transaction, so the lock belongs to a connection.
 func (s *Store) LockPaymentImports(ctx context.Context) (unlock func(), err error) {
-	conn, err := s.db.Conn(ctx)
+	conn, err := db.TryLock(ctx, s.db, paymentImportLockKey)
 	if err != nil {
 		return nil, err
 	}
-	var free bool
-	err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, paymentImportLockKey).Scan(&free)
-	if err == nil && !free {
-		err = ErrImportRunning
+	if conn == nil {
+		return nil, ErrImportRunning
 	}
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, paymentImportLockKey); err != nil {
-			// The lock ends with the session, which must not return to the pool.
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-		_ = conn.Close()
-	}, nil
+	return func() { _ = db.Unlock(conn, paymentImportLockKey) }, nil
 }
 
 // How the import found the account of a credit, as the journal names it. Text or
