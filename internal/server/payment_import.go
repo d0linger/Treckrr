@@ -674,7 +674,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	unlock, err := s.store.LockPaymentImports(r.Context())
+	run, err := s.store.StartPaymentImport(r.Context())
 	if errors.Is(err, store.ErrImportRunning) {
 		s.setFlash(w, r, "error", msgImportRunning)
 		redirect(w, r, "/payments/import")
@@ -683,7 +683,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	defer unlock()
+	defer run.End()
 	rows, _, err := s.matchTxns(r, txns, r.PostForm)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
@@ -724,13 +724,13 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 	for _, mark := range strings.Fields(r.PostForm.Get(recordedField)) {
 		known[mark] = true
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, known)
+	s.commitPaymentImportBatch(w, r, run, batchID, batchRowIDs, rows, known)
 }
 
 // commitPaymentImportBatch links the credits that are recorded already, then books
 // those that rows assign. known has the marks of the recorded payments that the
 // preview was based on.
-func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, known map[string]bool) {
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, run *store.PaymentImport, batchID int64, batchRowIDs []int64, rows []paymentImportRow, known map[string]bool) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
@@ -758,7 +758,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 	// credit marked-imported-but-unbooked (which would skip it forever).
 	commit := func(rowID int64, row paymentImportRow) (bool, error) {
 		if row.LinkTo != 0 {
-			return s.store.LinkImportedPayment(r.Context(), rowID, row.Txn.Hash, row.LinkTo)
+			return run.LinkImportedPayment(r.Context(), rowID, row.Txn.Hash, row.LinkTo)
 		}
 		// A statement without a parseable date carries the zero time; book it as
 		// received today. The de-dup hash is unaffected (it never uses time.Now()).
@@ -766,7 +766,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known, linked)
+		return run.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known, linked)
 	}
 	var result paymentImportResult
 	var links, bookings []int

@@ -27,6 +27,17 @@ func knownPayments(t *testing.T, st *store.Store) map[string]bool {
 	return known
 }
 
+// startImport is the import at work until the test ends.
+func startImport(t *testing.T, st *store.Store) *store.PaymentImport {
+	t.Helper()
+	run, err := st.StartPaymentImport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(run.End)
+	return run
+}
+
 // TestRecordedPaymentsLeaveOutOldImportsIntegration: imports from before the
 // journal left no link between a payment and its credit. Such a payment counted
 // as recorded by hand and held back credits that have nothing to do with it.
@@ -92,11 +103,12 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := st.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); err != nil || !ok {
+	run := startImport(t, st)
+	if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); err != nil || !ok {
 		t.Fatalf("link: %v, %v", ok, err)
 	}
 	for i, hash := range []string{"booked", "later"} {
-		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st), nil); err != nil || !ok {
+		if ok, err := run.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st), nil); err != nil || !ok {
 			t.Fatalf("import %s: %v, %v", hash, ok, err)
 		}
 	}

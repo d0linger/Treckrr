@@ -304,11 +304,14 @@ var (
 
 const paymentImportLockKey = int64(472019261225)
 
-// LockPaymentImports keeps every other import from booking or linking anything
-// until unlock. The credits of a statement are assigned by what is booked and
-// linked, so no other import may change that before the last of them is booked.
-// Each credit has its own transaction, so the lock belongs to a connection.
-func (s *Store) LockPaymentImports(ctx context.Context) (unlock func(), err error) {
+// PaymentImport is the import at work. It books on the connection that has the
+// lock: if that breaks off, nothing more is booked next to another import.
+type PaymentImport struct{ conn *sql.Conn }
+
+// StartPaymentImport keeps every other import from booking or linking anything
+// until End. The credits of a statement are assigned by what is booked and linked,
+// so no other import may change that before the last of them is booked.
+func (s *Store) StartPaymentImport(ctx context.Context) (*PaymentImport, error) {
 	conn, err := db.TryLock(ctx, s.db, paymentImportLockKey)
 	if err != nil {
 		return nil, err
@@ -316,8 +319,11 @@ func (s *Store) LockPaymentImports(ctx context.Context) (unlock func(), err erro
 	if conn == nil {
 		return nil, ErrImportRunning
 	}
-	return func() { _ = db.Unlock(conn, paymentImportLockKey) }, nil
+	return &PaymentImport{conn}, nil
 }
+
+// End lets the next import start.
+func (p *PaymentImport) End() { _ = db.Unlock(p.conn, paymentImportLockKey) }
 
 // How the import found the account of a credit, as the journal names it. Text or
 // account of the payer prove that the credit is that neighbor's, a choice of the
@@ -372,8 +378,8 @@ func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (
 // journal, so neither the credit nor the payment is offered again until
 // UnlinkImportedPayment. Returns false when a concurrent import already took the
 // credit, like ImportPayment.
-func (s *Store) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
+	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -501,7 +507,7 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // linked are the payments that the operator found other credits of the statement
 // for. As long as one of them is not linked, every credit is refused, because the
 // preview assigned it as if that was settled.
-func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool, linked []int64) (bool, error) {
+func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool, linked []int64) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -511,7 +517,7 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if invoiceID < 0 {
 		return false, ErrNotFound
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}

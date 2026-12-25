@@ -48,9 +48,9 @@ func (r slowRows) Next(dest []driver.Value) error {
 	return r.Rows.Next(dest)
 }
 
-// TestTryLockEndedRequestIntegration: a request that ends when the server has just
-// granted the lock must not leave it behind in the pool.
-func TestTryLockEndedRequestIntegration(t *testing.T) {
+// TestTryLockIntegration: one session at a time has the lock. A request that ends
+// when the server has just granted it must not leave it behind in the pool.
+func TestTryLockIntegration(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
@@ -73,28 +73,31 @@ func TestTryLockEndedRequestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	for range 100 { // the server takes a moment to notice that the session is gone
-		conn, err := TryLock(t.Context(), pool, key)
-		if err != nil {
+	locked := func() (is bool) {
+		t.Helper()
+		if err := pool.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND (classid::bigint<<32)+objid::bigint=$1 AND granted)`, key).Scan(&is); err != nil {
 			t.Fatal(err)
 		}
-		if conn == nil {
-			time.Sleep(20 * time.Millisecond)
-			continue
-		}
-		if second, err := TryLock(t.Context(), pool, key); second != nil || err != nil {
-			t.Errorf("the lock was given twice: %v", err)
-		}
-		if err := Unlock(conn, key); err != nil {
-			t.Fatal(err)
-		}
-		if conn, err = TryLock(t.Context(), pool, key); conn == nil || err != nil {
-			t.Fatalf("the lock was not given back: %v", err)
-		}
-		if err := Unlock(conn, key); err != nil {
-			t.Fatal(err)
-		}
-		return
+		return is
 	}
-	t.Error("the ended request still has the lock")
+	for range 100 { // the server takes a moment to notice that the session is gone
+		if !locked() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if locked() {
+		t.Fatal("the ended request still has the lock")
+	}
+	conn, err := TryLock(t.Context(), pool, key)
+	if conn == nil || err != nil || !locked() {
+		t.Fatalf("the free lock was not given: %v", err)
+	}
+	if second, err := TryLock(t.Context(), pool, key); second != nil || err != nil {
+		t.Errorf("the lock was given twice: %v", err)
+	}
+	if err := Unlock(conn, key); err != nil || locked() {
+		t.Errorf("the lock was not given back: %v", err)
+	}
 }

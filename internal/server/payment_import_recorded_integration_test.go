@@ -979,6 +979,46 @@ func TestPaymentImportOneAtATimeIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportEndsWithItsLockIntegration: without its lock an import must not
+// book anything more, because another one may be at work by then.
+func TestPaymentImportEndsWithItsLockIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	raw, _ := e.statement("02.06.2026;10,00;" + e.invoice.PaymentReference)
+	form := importForm(t, e.preview(raw))
+	tx, err := e.pool.BeginTx(e.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var pid int
+	if err := tx.QueryRowContext(e.ctx, `SELECT pg_backend_pid() FROM pg_advisory_xact_lock($1)`, e.yearID64).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	status := make(chan int, 1)
+	go func() {
+		code, _ := e.status(http.MethodPost, "/payments/import", form)
+		status <- code
+	}()
+	e.waitForBlocked(pid)
+	const lock = 472019261225 // of the import
+	if n := e.rowID(`SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+		WHERE locktype='advisory' AND (classid::bigint<<32)+objid::bigint=$1 AND granted`, lock); n != 1 {
+		t.Fatalf("%d sessions have the lock of the import, want 1", n)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-status; code != http.StatusInternalServerError {
+		t.Errorf("the import without its lock ends with %d", code)
+	}
+	if got := e.payments(); len(got) != 0 {
+		t.Errorf("%d payments booked without the lock", len(got))
+	}
+	if body := html.UnescapeString(e.post("/payments/import", form)); !strings.Contains(body, "1 Zahlung(en) importiert und zugeordnet.") {
+		t.Error("the statement cannot be imported afterwards")
+	}
+}
+
 // waitForBlocked returns when a statement waits for the transaction of that
 // database session.
 func (e *itEnv) waitForBlocked(pid int) {

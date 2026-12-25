@@ -345,6 +345,7 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 	if err != nil {
 		t.Fatal(err)
 	}
+	run := startImport(t, st)
 	for i, row := range rows {
 		switch {
 		case row.neighborID == 0 || row.after == waits:
@@ -360,14 +361,14 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 			if err != nil || len(recorded) != 1 {
 				t.Fatalf("recorded payments: %+v, %v", recorded, err)
 			}
-			if ok, err := st.LinkImportedPayment(ctx, ids[i], row.name, recorded[0].ID); err != nil || !ok {
+			if ok, err := run.LinkImportedPayment(ctx, ids[i], row.name, recorded[0].ID); err != nil || !ok {
 				t.Fatalf("link: %v, %v", ok, err)
 			}
 			if _, err := st.UnlinkImportedPayment(ctx, ids[i]); err != nil {
 				t.Fatal(err)
 			}
 		default:
-			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st), nil); err != nil || !ok {
+			if ok, err := run.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", knownPayments(t, st), nil); err != nil || !ok {
 				t.Fatalf("%s: %v, %v", row.name, ok, err)
 			}
 			if row.after == reversed {
