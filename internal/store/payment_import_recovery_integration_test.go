@@ -103,8 +103,9 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run := startImport(t, st)
 	book := func(ctx context.Context, id int64, row store.PaymentImportRowInput) (bool, error) {
-		return st.ImportPayment(ctx, id, row.TransactionHash, year, neighbor, 0, row.Amount, day(2026, 9, 1), "")
+		return run.ImportPayment(ctx, id, row.TransactionHash, year, neighbor, 0, row.Amount, day(2026, 9, 1), "", nil)
 	}
 	request, cancel := context.WithCancel(ctx)
 	if fresh, err := book(request, ids[0], rows[0]); err != nil || !fresh {
@@ -127,6 +128,17 @@ func TestPaymentImportRecoveryIntegration(t *testing.T) {
 	if err := restarted.RecoverStalePaymentImports(ctx); err != nil {
 		t.Fatal(err)
 	}
+	run.End()
+	// The server takes a moment to notice that the canceled connection is gone.
+	run, err = st.StartPaymentImport(ctx)
+	for deadline := time.Now().Add(2 * time.Second); errors.Is(err, store.ErrImportRunning) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		run, err = st.StartPaymentImport(ctx)
+	}
+	if err != nil {
+		t.Fatalf("import after a canceled request: %v", err)
+	}
+	defer run.End()
 	if _, err := book(ctx, ids[1], rows[1]); !errors.Is(err, store.ErrImportBatchClosed) {
 		t.Fatalf("resumed writer: %v", err)
 	}

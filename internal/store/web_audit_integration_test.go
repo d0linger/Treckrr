@@ -244,7 +244,7 @@ func TestBankTargetsExcludeAnonymized(t *testing.T) {
 
 // TestImportUploadsScopeAndExpiry pins WEB-03's server-side upload store: the
 // content is returned only to its uploader, for its kind and year, and only
-// until the TTL passes.
+// until the TTL passes. With it come the payments that the preview is based on.
 func TestImportUploadsScopeAndExpiry(t *testing.T) {
 	st, pool, yearID, _ := scratchBookingFixture(t)
 	ctx := context.Background()
@@ -257,39 +257,41 @@ func TestImportUploadsScopeAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := []byte("Datum;Betrag;Verwendungszweck\n")
-	payment, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, alice, 0, content)
+	recorded := []store.RecordedPayment{{ID: 7, Amount: dec("10"), PaidOn: day(2026, 6, 1)}, {ID: 8, Amount: dec("12.50"), PaidOn: day(2026, 6, 2)}}
+	payment, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, alice, 0, content, recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	booking, err := st.SaveImportUpload(ctx, store.ImportUploadBooking, alice, yearID, content)
+	booking, err := st.SaveImportUpload(ctx, store.ImportUploadBooking, alice, yearID, content, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); err != nil || !bytes.Equal(got, content) {
-		t.Fatalf("own payment upload = %q (%v)", got, err)
+	if got, known, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); err != nil || !bytes.Equal(got, content) ||
+		len(known) != 2 || !known[recorded[0].Mark()] || !known[recorded[1].Mark()] {
+		t.Fatalf("own payment upload = %q, %v (%v)", got, known, err)
 	}
-	if got, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil || !bytes.Equal(got, content) {
-		t.Fatalf("own booking upload = %q (%v)", got, err)
+	if got, known, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil || !bytes.Equal(got, content) || len(known) != 0 {
+		t.Fatalf("own booking upload = %q, %v (%v)", got, known, err)
 	}
 	for name, load := range map[string]func() error{
 		"other user": func() error {
-			_, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, bob, 0)
+			_, _, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, bob, 0)
 			return err
 		},
 		"other kind": func() error {
-			_, err := st.LoadImportUpload(ctx, payment, store.ImportUploadBooking, alice, 0)
+			_, _, err := st.LoadImportUpload(ctx, payment, store.ImportUploadBooking, alice, 0)
 			return err
 		},
 		"other year": func() error {
-			_, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID+1)
+			_, _, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID+1)
 			return err
 		},
 		"no year": func() error {
-			_, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, 0)
+			_, _, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, 0)
 			return err
 		},
 		"unknown": func() error {
-			_, err := st.LoadImportUpload(ctx, "nope", store.ImportUploadPayment, alice, 0)
+			_, _, err := st.LoadImportUpload(ctx, "nope", store.ImportUploadPayment, alice, 0)
 			return err
 		},
 	} {
@@ -300,12 +302,18 @@ func TestImportUploadsScopeAndExpiry(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE import_uploads SET created_at = now() - interval '3 hours' WHERE token=$1`, payment); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expired upload = %v, want ErrNotFound", err)
 	}
-	// The next upload purges it, and a user's surplus previews are trimmed.
+	// The maintenance run purges it, and a user's surplus previews are trimmed.
+	if err := st.PurgeExpiredImportUploads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil {
+		t.Fatalf("the purge took an upload that can still be committed: %v", err)
+	}
 	for i := 0; i < 12; i++ {
-		if _, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, bob, 0, content); err != nil {
+		if _, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, bob, 0, content, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -316,10 +324,10 @@ func TestImportUploadsScopeAndExpiry(t *testing.T) {
 	if expired != 0 || bobs != 10 {
 		t.Fatalf("expired rows=%d bob's rows=%d, want 0 and 10", expired, bobs)
 	}
-	if _, err := st.SaveImportUpload(ctx, "other", alice, 0, content); err == nil {
+	if _, err := st.SaveImportUpload(ctx, "other", alice, 0, content, nil); err == nil {
 		t.Fatal("an unknown upload kind was stored")
 	}
-	if _, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, alice, 0, make([]byte, store.MaxImportUploadBytes+1)); err == nil {
+	if _, err := st.SaveImportUpload(ctx, store.ImportUploadPayment, alice, 0, make([]byte, store.MaxImportUploadBytes+1), nil); err == nil {
 		t.Fatal("oversized upload was stored")
 	}
 }

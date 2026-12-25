@@ -12,10 +12,19 @@ import (
 	"github.com/d0linger/treckrr/internal/money"
 )
 
-// UnitMannstunde is the unit of a helper's hours. It lives here because both
-// the handlers and the store create such bookings — the recurring runner books
-// the companion of a series without a request in sight.
-const UnitMannstunde = "Mannstunde"
+// Units that the application writes itself. They live here because both the
+// handlers and the store need them — the recurring runner books the companion of
+// a series without a request in sight.
+const (
+	UnitMannstunde = "Mannstunde" // a helper's hours
+	UnitPauschale  = "Pauschale"
+	UnitAnfahrt    = "Anfahrt"
+	UnitKm         = "km"
+)
+
+// KnownUnits are those and the ones that the booking form offers. Any other unit
+// was typed by the operator and may name a person.
+var KnownUnits = []string{"h", "ha", "Ballen", "m³", "Fuhre", "t", UnitMannstunde, UnitPauschale, UnitAnfahrt, UnitKm}
 
 // maxIdempotencyKeyLen mirrors the handlers' length validation for a submitted
 // idempotency key, so a derived key can never exceed what the same validation
@@ -148,6 +157,9 @@ type RecurringEntry struct {
 	// cleanly), LastErrorAt since when.
 	LastError   string
 	LastErrorAt *time.Time
+	// Unreadable marks a rule whose stored template cannot be read. It books
+	// nothing and can only be removed; Template holds what could still be read.
+	Unreadable bool
 }
 
 // BelegSend records that a neighbor's Beleg was sent/handed over in a year.
@@ -208,14 +220,18 @@ func (b PriceBase) HasBillingRule() bool {
 	return b.BillingIncrementH.IsPositive() || b.MinimumH.IsPositive()
 }
 
-// BilledHours applies the basis' increment (rounding up) and minimum to
-// measured machine hours. Without a rule the hours stay unchanged.
+// BilledHours applies the basis' minimum and increment to machine hours: a job
+// up to the minimum is billed at the minimum, a longer one rounds up to the
+// increment. Without a rule the hours stay unchanged. A booking keeps only its
+// billed hours, and every change bills them again, so the minimum itself must not
+// be rounded up, even if it lies between two steps. One step is more than a
+// smaller minimum, which then never applies.
 func (b PriceBase) BilledHours(hours decimal.Decimal) decimal.Decimal {
-	if b.BillingIncrementH.IsPositive() {
-		hours = hours.Div(b.BillingIncrementH).Ceil().Mul(b.BillingIncrementH)
+	if b.MinimumH.IsPositive() && b.MinimumH.GreaterThanOrEqual(b.BillingIncrementH) && hours.LessThanOrEqual(b.MinimumH) {
+		return b.MinimumH
 	}
-	if b.MinimumH.IsPositive() && hours.LessThan(b.MinimumH) {
-		hours = b.MinimumH
+	if b.BillingIncrementH.IsPositive() {
+		return hours.Div(b.BillingIncrementH).Ceil().Mul(b.BillingIncrementH)
 	}
 	return hours
 }
@@ -492,10 +508,24 @@ type Payment struct {
 	InvoiceID     *int64
 	InvoiceNumber string // joined for display; empty when unlinked
 	// ImportBatchID identifies payments and counter-entries controlled by the
-	// immutable bank-import journal. Reversal is true for the counter-entry.
-	ImportBatchID *int64
-	Reversal      bool
-	Created       time.Time
+	// immutable bank-import journal. Reversal is true for the counter-entry, and
+	// Reversed for the payment that it takes back.
+	ImportBatchID      *int64
+	Reversal, Reversed bool
+	// Linked marks a payment that was recorded by hand and later linked to a
+	// credit of that import. Its note was typed, not imported.
+	Linked  bool
+	Created time.Time
+}
+
+// SharedNote is the note as it goes to the neighbor, in the Beleg or a data
+// export. A payment that was taken back had been booked on the wrong account, so
+// its note is what somebody else wrote to the bank.
+func (p Payment) SharedNote() string {
+	if p.Reversed {
+		return ""
+	}
+	return p.Note
 }
 
 // DisplayAmount returns a positive amount for sign-aware payment templates.

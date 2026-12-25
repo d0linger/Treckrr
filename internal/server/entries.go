@@ -49,17 +49,8 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 
 	// Bookings whose stored price no longer matches the current basis (the basis
 	// was edited after they were booked). Marked in the table; offered for
-	// recalculation. Best-effort — a failure just omits the markers.
-	stale := map[int64]bool{}
-	if maybe, err := s.store.CountPotentiallyStale(r.Context(), year.ID, &neighbor.ID); err == nil && maybe > 0 {
-		if rows, err := s.store.RecalcPreview(r.Context(), year.ID, &neighbor.ID); err == nil {
-			for _, ro := range rows {
-				if ro.Changed {
-					stale[ro.EntryID] = true
-				}
-			}
-		}
-	}
+	// recalculation.
+	stale, kept := s.pricesBehindBasis(r.Context(), year.ID, &neighbor.ID)
 
 	// Only active tractors/machines can be booked; inactive ones remain only
 	// on historical entries.
@@ -79,6 +70,7 @@ func (s *Server) handleNeighborDetail(w http.ResponseWriter, r *http.Request) {
 		Section:      neighborDetailSection(r.URL.Query().Get("view")),
 		Stale:        stale,
 		StaleCount:   len(stale),
+		KeptCount:    kept,
 		TaskSummary:  summarizeByTask(entries),
 		Completed:    year.Completed(),
 		Base:         base,
@@ -502,14 +494,15 @@ func summarizeByTask(entries []models.Entry) []taskSummary {
 }
 
 // handlePricingAPI returns the pricing data of a base as JSON for live client
-// side rate previews in the entry form.
+// side rate previews in the entry form. It has the inactive items too: they are
+// billed in a rig or a booking that has them.
 func (s *Server) handlePricingAPI(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
-	catalog, err := s.loadPriceCatalog(r.Context(), id, true)
+	catalog, err := s.loadPriceCatalog(r.Context(), id, false)
 	if err != nil {
 		s.serverError(w, "pricing api: catalog", err)
 		return
@@ -743,7 +736,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 		companion = &models.Entry{
 			NeighborID: neighborID, BillingYearID: year.ID,
 			Date: entry.Date, TaskLabel: "Mannstunden " + person.Name,
-			Unit: unitMannstunde, Quantity: personHours, UnitPrice: personRate,
+			Unit: models.UnitMannstunde, Quantity: personHours, UnitPrice: personRate,
 			Cost:     personCost,
 			PersonID: &person.ID,
 			// Derived, deterministic key so a replayed pair no-ops on both halves.
@@ -763,7 +756,7 @@ func (s *Server) handleEntryCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.store.CreateBooking(r.Context(), command)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return
 	}
 	newID := result.MainID
@@ -954,7 +947,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.store.GetEntry(r.Context(), id)
 	if err != nil {
-		s.notFound(w, r)
+		s.missingBooking(w, r, err)
 		return
 	}
 	if !s.entryYearOpen(w, r, existing, "Das Abrechnungsjahr ist abgeschlossen – Buchungen können nicht mehr geändert werden.") {
@@ -964,10 +957,11 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 		s.updateBookingEntryV2(w, r, existing)
 		return
 	}
+	back := entryEditURL(id)
 	kind, direction, selectionMsg := unifiedBookingSelection(r)
 	if selectionMsg != "" || direction == "in" || kind == "fixed" {
 		s.setFlash(w, r, "error", "Die Verrechnungsrichtung einer bestehenden Leistung bleibt erhalten. Bitte bei Bedarf stornieren und neu erfassen.")
-		redirect(w, r, neighborURL(existing.NeighborID, existing.BillingYearID))
+		redirect(w, r, back)
 		return
 	}
 	entry, machineIDs, msg, err := s.resolveUnifiedEntryFromForm(r)
@@ -991,12 +985,17 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if msg == "" {
-			msg = orphanedRigMessage(existing, entry, machineIDs)
+			lost, err := s.lostEntryEquipment(r.Context(), existing)
+			if err != nil {
+				s.serverError(w, r.URL.Path, err)
+				return
+			}
+			msg = lost.message(entry.GespannID, entry.TractorID, machineIDs)
 		}
 	}
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)
-		redirect(w, r, neighborURL(existing.NeighborID, existing.BillingYearID))
+		redirect(w, r, back)
 		return
 	}
 	if err := s.applyResolvedFuelAdjustment(r.Context(), catalogBaseID, entry, machineIDs); err != nil {
@@ -1036,7 +1035,7 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			if partner.Unit == "h" && !store.MachineHoursRepresentable(hours) {
 				s.setFlash(w, r, "error", "Zum Angleichen der verknüpften Maschine sind höchstens drei Nachkommastellen und weniger als 10 Millionen Stunden möglich. Beide Buchungen bleiben unverändert.")
-				redirect(w, r, "/entries/"+itoa64(id)+"/edit")
+				redirect(w, r, back)
 				return
 			}
 		}
@@ -1052,11 +1051,11 @@ func (s *Server) handleEntryUpdate(w http.ResponseWriter, r *http.Request) {
 	pair, err := s.store.UpdateEntryWithPartner(r.Context(), entry, machineIDs, r.FormValue("sync_pair") == "1")
 	if errors.Is(err, store.ErrPairHoursPrecision) {
 		s.setFlash(w, r, "error", "Zum Angleichen der verknüpften Maschine sind höchstens drei Nachkommastellen und weniger als 10 Millionen Stunden möglich. Beide Buchungen bleiben unverändert.")
-		redirect(w, r, "/entries/"+itoa64(id)+"/edit")
+		redirect(w, r, back)
 		return
 	}
 	if err != nil {
-		s.serverError(w, r.URL.Path, err)
+		s.bookingEditError(w, r, back, existing.NeighborID, existing.BillingYearID, err)
 		return
 	}
 	s.audit(r, "update", "entry", id, s.neighborName(r, existing.NeighborID)+" · "+entryUpdateDetail(existing, entry))
@@ -1323,7 +1322,7 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	yearID, neighborID, existing, err := s.store.GetLedgerEntry(r.Context(), id)
 	if err != nil {
-		s.notFound(w, r)
+		s.missingBooking(w, r, err)
 		return
 	}
 	if !s.ledgerYearOpen(w, r, yearID, neighborID) {
@@ -1336,6 +1335,7 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, neighborURL(neighborID, yearID))
 		return
 	}
+	back := ledgerEditURL(id)
 	if existing.Booking != nil {
 		if sharedBookingForm(r) {
 			s.updateBookingLedgerV2(w, r, &existing, yearID, neighborID)
@@ -1351,16 +1351,16 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 			msg = "Eine Gegenleistung kann nicht nachträglich in eine eigene Rechnungsleistung umgewandelt werden. Bitte stornieren und neu erfassen."
 		}
 		if msg != "" {
-			s.rejectUnifiedBooking(w, r, msg)
+			s.rejectUnifiedBooking(w, r, back, msg)
 			return
 		}
 		in, msg := ledgerBookingFromForm(r, kind, direction)
 		if msg != "" {
-			s.rejectUnifiedBooking(w, r, msg)
+			s.rejectUnifiedBooking(w, r, back, msg)
 			return
 		}
 		if err := s.store.UpdateLedgerBooking(r.Context(), id, in); err != nil {
-			s.unifiedBookingError(w, r, err)
+			s.bookingEditError(w, r, back, neighborID, yearID, err)
 			return
 		}
 		s.setFlash(w, r, "success", "Position aktualisiert.")
@@ -1370,13 +1370,14 @@ func (s *Server) handleLedgerUpdate(w http.ResponseWriter, r *http.Request) {
 	amount, description, date, msg := ledgerFormValues(r)
 	if msg != "" {
 		s.setFlash(w, r, "error", msg)
-		redirect(w, r, neighborURL(neighborID, yearID))
+		redirect(w, r, back)
 		return
 	}
 	if err := s.store.UpdateNeighborLedger(r.Context(), id, amount, description, date); errors.Is(err, store.ErrLedgerTransfer) {
 		s.setFlash(w, r, "error", msgLedgerTransferEdit)
 	} else if err != nil {
-		s.flashFailure(w, r, "Speichern fehlgeschlagen.", err)
+		s.bookingEditError(w, r, back, neighborID, yearID, err)
+		return
 	} else {
 		s.setFlash(w, r, "success", "Position aktualisiert.")
 	}
@@ -2014,7 +2015,7 @@ func (s *Server) createQuickRows(r *http.Request, year *models.BillingYear, neig
 			companion = &models.Entry{
 				NeighborID: neighborID, BillingYearID: year.ID,
 				Date: entry.Date, TaskLabel: "Mannstunden " + p.person.Name,
-				Unit: unitMannstunde, Quantity: row.hours, UnitPrice: p.person.HourlyRate,
+				Unit: models.UnitMannstunde, Quantity: row.hours, UnitPrice: p.person.HourlyRate,
 				Cost:     money.Amount(row.hours, p.person.HourlyRate),
 				PersonID: &personID,
 				// Derived from the row's own key, so a replayed row no-ops on

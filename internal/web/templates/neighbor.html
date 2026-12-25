@@ -223,9 +223,17 @@
 	<div class="card statusrow statusrow--warn">
 		<div class="statusrow__info">
 			<strong>{{.StaleCount}} Buchung(en) weichen von der aktuellen Grundlage ab.</strong>
-			<span class="muted small">Die Grundlage wurde geändert – diese Buchungen behalten noch ihren alten Satz.</span>
+			<span class="muted small">Die Grundlage oder eine Preisvereinbarung wurde geändert – diese Buchungen behalten noch ihren alten Satz.{{if .KeptCount}} {{.KeptCount}} weitere behalten ihren Preis, weil die Grundlage ihre Geräte nicht enthält.{{end}}</span>
 		</div>
 		<a class="btn btn--primary btn--sm" href="/neighbors/{{.Neighbor.ID}}/recalc?year={{.Year.ID}}">Neu berechnen</a>
+	</div>
+	{{else if and .User.CanWrite (not .Completed) .KeptCount}}
+	<div class="card statusrow">
+		<div class="statusrow__info">
+			<strong>{{.KeptCount}} Buchung(en) behalten ihren Preis.</strong>
+			<span class="muted small">Die Grundlage dieses Jahres enthält ihren Traktor oder ihre Maschinen nicht.</span>
+		</div>
+		<a class="btn btn--ghost btn--sm" href="/neighbors/{{.Neighbor.ID}}/recalc?year={{.Year.ID}}">Ansehen</a>
 	</div>
 	{{end}}
 
@@ -395,7 +403,7 @@
 					<input class="input" type="date" name="entry_date" value="{{.Today}}"></label>
 			</div>
 			<label class="field"><span>Notiz</span>
-				<input class="input" name="note" placeholder="optional"></label>
+				<input class="input" name="note" maxlength="500" placeholder="optional"></label>
 			<button class="btn btn--ghost btn--sm" type="submit">Anfahrt buchen</button>
 		</form>
 	</details>
@@ -422,13 +430,13 @@
 			<div class="bcard__foot">
 				<span class="bcard__detail">{{if .Method}}{{.Method}}{{end}}{{if .InvoiceNumber}}{{if .Method}} · {{end}}Ursprüngliche Referenz {{.InvoiceNumber}}{{end}}{{if .Note}}{{if or .Method .InvoiceNumber}} · {{end}}{{.Note}}{{end}}{{if not (or .Method .InvoiceNumber .Note)}}—{{end}}</span>
 				{{if $.User.CanWrite}}<span class="bcard__acts">
-					{{if not .ImportBatchID}}{{if not .Reversal}}
+					{{if .ImportBatchID}}<a class="btn btn--ghost btn--sm" href="/payments/import/batches/{{.ImportBatchID}}">Zum Import</a>{{else if not .Reversal}}
 					<a class="iconact" href="/payments/{{.ID}}/copy" title="Als neue Zahlung duplizieren" aria-label="Duplizieren">{{template "ic-copy"}}</a>
 					<a class="iconact" href="/payments/{{.ID}}/edit" title="Bearbeiten" aria-label="Bearbeiten">{{template "ic-edit"}}</a>
 					<form method="post" action="/payments/{{.ID}}/delete" data-confirm-danger data-confirm="Zahlung vom {{date .PaidOn}} über {{money .Amount}} löschen?">
 						<button class="iconact iconact--danger" type="submit" title="Löschen" aria-label="Löschen">{{template "ic-trash"}}</button>
 					</form>
-					{{end}}{{end}}
+					{{end}}
 				</span>{{end}}
 			</div>
 			{{with index $.PaymentUsage .ID}}<details class="disclosure"><summary>Aktuelle Zahlungszuordnung</summary>{{template "payment-usage" .}}</details>{{end}}
@@ -462,7 +470,7 @@
 						<option value="verrechnung">Verrechnung</option>
 					</select></label>
 				<label class="field"><span>Notiz</span>
-					<input class="input" name="note" placeholder="optional"></label>
+					<input class="input" name="note" maxlength="500" placeholder="optional"></label>
 				{{if .HasInvoice}}
 				<label class="field"><span>Rechnung zuordnen (optional)</span>
 					<select class="select" name="invoice_id" data-payment-invoice><option value="" data-remaining="{{.Remaining.StringFixed 2}}">Automatisch: älteste offene Rechnung zuerst</option>{{range .PaymentInvoices}}<option value="{{.Invoice.ID}}" data-remaining="{{.Remaining.StringFixed 2}}"{{if eq .Invoice.ID $.SelectedInvoiceID}} selected{{end}}>{{.Invoice.Number}} · offen {{money .Remaining}} von {{money .Invoice.Content.Gross}}</option>{{end}}</select></label>
@@ -520,7 +528,7 @@
 				<label class="field"><span>Betrag (€)</span>
 					<input class="input" type="number" step="0.01" min="0" name="amount" required></label>
 				<label class="field"><span>Notiz</span>
-					<input class="input" name="note" placeholder="z. B. Monatsrate"></label>
+					<input class="input" name="note" maxlength="500" placeholder="z. B. Monatsrate"></label>
 			</div>
 			<button class="btn btn--ghost btn--sm" type="submit">Rate hinzufügen</button>
 		</form>{{end}}

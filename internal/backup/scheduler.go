@@ -3,9 +3,10 @@ package backup
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"fmt"
 	"time"
+
+	"github.com/d0linger/treckrr/internal/db"
 )
 
 // Distinct from the application/restore and memory-heavy work leases.
@@ -28,32 +29,11 @@ func (s *Service) acquireSchedulerLease(ctx context.Context) (func() error, bool
 	if s.db == nil {
 		return func() error { return nil }, true, nil
 	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
+	conn, err := db.TryLock(ctx, s.db, backupSchedulerLeaseKey)
+	if err != nil || conn == nil {
 		return nil, false, err
 	}
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, backupSchedulerLeaseKey).Scan(&acquired); err != nil {
-		_ = conn.Close()
-		return nil, false, err
-	}
-	if !acquired {
-		_ = conn.Close()
-		return nil, false, nil
-	}
-	return func() error {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := conn.ExecContext(releaseCtx, `SELECT pg_advisory_unlock($1)`, backupSchedulerLeaseKey)
-		if err != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-		closeErr := conn.Close()
-		if err != nil {
-			return err
-		}
-		return closeErr
-	}, true, nil
+	return func() error { return db.Unlock(conn, backupSchedulerLeaseKey) }, true, nil
 }
 
 // loadSchedulerState reads the durable cluster schedule, seeding legacy local

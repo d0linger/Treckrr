@@ -286,6 +286,20 @@ test("online save still reaches exactly one POST after the precheck", async ({ p
   expect(posts).toBe(1);
 });
 
+test("a booking from a portal request stays with it whatever the server answers", async ({ page }) => {
+  await page.evaluate(() => {
+    const request = Object.assign(document.createElement("input"), { type: "hidden", name: "portal_request", value: "77" });
+    document.querySelector("[data-entry-form]")!.append(request);
+  });
+  await page.route("**/api/entries/precheck?*", route => route.fulfill({ json: {} }));
+  await page.route("**/entries", route => route.fulfill({ status: 303, headers: { Location: "/neighbors/11?year=22&view=booking&anfrage=77" } }));
+  await page.route("**/neighbors/11?*", route => route.fulfill({ contentType: "text/html", body: "Nicht gespeichert." }));
+  await page.getByRole("button", { name: "Buchung speichern", exact: true }).click();
+  await expect(page.locator("body")).toHaveText("Nicht gespeichert.");
+  // The browser hides the target of the redirect, so the page names the request itself.
+  await expect(page).toHaveURL("http://offline.test/neighbors/11?year=22&view=bookings&anfrage=77");
+});
+
 test("a local-only connection can retry queued work and save a new booking without an online event", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
   let reachable = false;

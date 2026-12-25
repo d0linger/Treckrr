@@ -63,16 +63,28 @@ func TestSimilarEntryExistsIntegration(t *testing.T) {
 		t.Fatalf("membership: %v", err)
 	}
 	day := time.Date(2099, 5, 9, 0, 0, 0, 0, time.UTC)
-	if _, err := st.CreateEntry(ctx, &models.Entry{
+	id, err := st.CreateEntry(ctx, &models.Entry{
 		NeighborID: nid, BillingYearID: yearID, Date: day, TaskLabel: "Mähen",
 		Unit: "h", Hours: decimal.RequireFromString("2"), HourlyRate: decimal.RequireFromString("40"),
 		Cost: decimal.RequireFromString("80"),
-	}, nil); err != nil {
+	}, nil)
+	if err != nil {
 		t.Fatalf("entry: %v", err)
 	}
+	helper, err := st.CreateEntry(ctx, &models.Entry{
+		NeighborID: nid, BillingYearID: yearID, Date: day, TaskLabel: "Mannstunden Franz",
+		Unit: models.UnitMannstunde, Quantity: decimal.NewFromInt(2), UnitPrice: decimal.NewFromInt(15), Cost: decimal.NewFromInt(30),
+	}, nil)
+	if err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE entries SET linked_entry_id=$1 WHERE id=$2`, id, helper); err != nil {
+		t.Fatalf("link: %v", err)
+	}
 
+	changed := int64(0)
 	check := func(date time.Time, task string, want bool) {
-		got, err := st.SimilarEntryExists(ctx, nid, yearID, date, task)
+		got, err := st.SimilarEntryExists(ctx, nid, yearID, changed, date, task)
 		if err != nil {
 			t.Fatalf("SimilarEntryExists: %v", err)
 		}
@@ -84,4 +96,10 @@ func TestSimilarEntryExistsIntegration(t *testing.T) {
 	check(day, "Pflügen", false)                // different task
 	check(day.AddDate(0, 0, 1), "Mähen", false) // different day
 	check(day, "", false)                       // empty task never matches
+
+	changed = id                           // the booking that is being changed
+	check(day, "Mähen", false)             // is no second one of itself
+	check(day, "Mannstunden Franz", false) // nor are its helpers
+	changed = id + 100000                  // another booking
+	check(day, "Mähen", true)              // still counts
 }

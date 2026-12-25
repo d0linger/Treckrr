@@ -16,6 +16,9 @@ import (
 // ErrBaseLocked refuses a catalog change in a locked pricing basis.
 var ErrBaseLocked = errors.New("price basis is locked")
 
+// ErrBaseChanged refuses to copy a price basis that is not as the operator saw it.
+var ErrBaseChanged = errors.New("price basis changed since preview")
+
 // inUnlockedBase runs one catalog write of baseID in a transaction that holds
 // the basis row FOR SHARE: a concurrent SetBaseLocked waits for the write, and
 // a lock committed first refuses it with ErrBaseLocked. The write must bind
@@ -88,6 +91,27 @@ func (s *Store) GetBase(ctx context.Context, id int64) (*models.PriceBase, error
 	return &b, err
 }
 
+// BaseRevision names the state of a price basis: when its billing rule or one of
+// its tractors, load levels, machines or surcharges last changed, or a price
+// agreement of any neighbor, and what its rigs consist of. A changed rig leaves no
+// time behind, because that would ask for a recalculation although no price
+// changed.
+func (s *Store) BaseRevision(ctx context.Context, id int64) (string, error) {
+	var revision string
+	err := s.db.QueryRowContext(ctx, baseRevisionSQL, id).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return revision, err
+}
+
+const baseRevisionSQL = `
+	SELECT json_build_array(b.items_updated_at, (
+	       SELECT json_agg(json_build_array(g.id, g.name, g.sort_order, g.tractor_id, g.load_level_id,
+	              ARRAY(SELECT machine_id FROM gespann_machines WHERE gespann_id = g.id ORDER BY machine_id)) ORDER BY g.id)
+	         FROM gespanne g WHERE g.base_id = b.id))
+	  FROM price_bases b WHERE b.id=$1`
+
 // LatestBase returns the base with the highest year, or ErrNotFound.
 func (s *Store) LatestBase(ctx context.Context) (*models.PriceBase, error) {
 	var b models.PriceBase
@@ -158,9 +182,10 @@ func (s *Store) DeleteBase(ctx context.Context, id int64) error {
 }
 
 // CloneBase creates a new base for newYear copying all load levels, tractors,
-// machines and gespanne from the source base. The source is left unchanged.
+// machines and gespanne from the source base, read from a single snapshot. The
+// source is left unchanged.
 func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, name string) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return 0, err
 	}
@@ -200,21 +225,18 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 	}
 
 	tractorMap, err := copyRows(ctx, tx,
-		`SELECT id, ident, name, ps, active, sort_order FROM tractors WHERE base_id=$1`, srcBaseID,
+		`SELECT id FROM tractors WHERE base_id=$1`, srcBaseID,
 		func(scan func(...any) error) (int64, func(int64) (int64, error), error) {
 			var oldID int64
-			var ident, name string
-			var ps decimal.Decimal
-			var active bool
-			var sortOrder int
-			if err := scan(&oldID, &ident, &name, &ps, &active, &sortOrder); err != nil {
+			if err := scan(&oldID); err != nil {
 				return 0, nil, err
 			}
 			insert := func(nb int64) (int64, error) {
 				var nid int64
 				err := tx.QueryRowContext(ctx,
-					`INSERT INTO tractors (base_id,ident,name,ps,active,sort_order) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-					nb, ident, name, ps, active, sortOrder).Scan(&nid)
+					`INSERT INTO tractors (base_id, ident, name, ps, active, sort_order, lineage_id)
+					 SELECT $1, ident, name, ps, active, sort_order, `+lineageOf+`
+					   FROM tractors src WHERE id=$2 RETURNING id`, nb, oldID).Scan(&nid)
 				return nid, err
 			}
 			return oldID, insert, nil
@@ -235,11 +257,11 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 				err := tx.QueryRowContext(ctx,
 					`INSERT INTO machines (base_id, name, working_width, cost_per_ab, active, category, sort_order,
 					        self_cost_per_h, acquisition_cost, residual_value, useful_years, annual_hours,
-					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost)
+					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost, lineage_id)
 					 SELECT $1, name, working_width, cost_per_ab, active, category, sort_order,
 					        self_cost_per_h, acquisition_cost, residual_value, useful_years, annual_hours,
-					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost
-					   FROM machines WHERE id=$2 RETURNING id`, nb, oldID).Scan(&nid)
+					        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost, `+lineageOf+`
+					   FROM machines src WHERE id=$2 RETURNING id`, nb, oldID).Scan(&nid)
 				return nid, err
 			}
 			return oldID, insert, nil
@@ -250,7 +272,7 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 
 	// Copy gespanne, remapping tractor/load references, then their machines.
 	grows, err := tx.QueryContext(ctx,
-		`SELECT id, name, tractor_id, load_level_id, sort_order FROM gespanne WHERE base_id=$1`, srcBaseID)
+		`SELECT id, name, tractor_id, load_level_id, sort_order, `+lineageOf+` FROM gespanne src WHERE base_id=$1`, srcBaseID)
 	if err != nil {
 		return 0, err
 	}
@@ -260,11 +282,12 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 		tractorID   sql.NullInt64
 		loadLevelID sql.NullInt64
 		sortOrder   int
+		lineageID   int64
 	}
 	var gs []gcopy
 	for grows.Next() {
 		var g gcopy
-		if err := grows.Scan(&g.oldID, &g.name, &g.tractorID, &g.loadLevelID, &g.sortOrder); err != nil {
+		if err := grows.Scan(&g.oldID, &g.name, &g.tractorID, &g.loadLevelID, &g.sortOrder, &g.lineageID); err != nil {
 			_ = grows.Close()
 			return 0, err
 		}
@@ -293,8 +316,8 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 		}
 		var newGID int64
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO gespanne (base_id,name,tractor_id,load_level_id,sort_order)
-			 VALUES ($1,$2,$3,$4,$5) RETURNING id`, newID, g.name, newTractor, newLoad, g.sortOrder).
+			`INSERT INTO gespanne (base_id,name,tractor_id,load_level_id,sort_order,lineage_id)
+			 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, newID, g.name, newTractor, newLoad, g.sortOrder, g.lineageID).
 			Scan(&newGID); err != nil {
 			return 0, fmt.Errorf("copy gespann: %w", err)
 		}
@@ -330,18 +353,8 @@ func (s *Store) CloneBase(ctx context.Context, srcBaseID int64, newYear int, nam
 		}
 	}
 
-	// Carry only the adjustment effective at the new year's start. Copying the
-	// complete historical version chain would add irrelevant old dates to every
-	// cloned basis; copying none would contradict CloneBase's "all values"
-	// contract and silently drop the currently active operating-cost addition.
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO fuel_adjustments (base_id, effective_from, label, amount_per_h)
-		SELECT $1, make_date($2, 1, 1), label, amount_per_h
-		  FROM fuel_adjustments
-		 WHERE base_id=$3 AND effective_from <= make_date($2, 1, 1)
-		 ORDER BY effective_from DESC, id DESC
-		 LIMIT 1`, newID, newYear, srcBaseID); err != nil {
-		return 0, fmt.Errorf("copy fuel adjustment: %w", err)
+	if _, err := copyFuelAdjustments(ctx, tx, srcBaseID, newID, newYear); err != nil {
+		return 0, err
 	}
 
 	if err := tx.Commit(); err != nil {

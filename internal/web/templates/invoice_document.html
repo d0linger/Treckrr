@@ -115,7 +115,7 @@
 		<details class="disclosure"><summary>Einwand melden</summary><form method="post" action="{{.PortalBase}}/feedback" class="form">
 			<input type="hidden" name="status" value="disputed">
 			<label class="field"><span>Betroffene Position (optional)</span><select class="select" name="line"><option value="">Gesamtrechnung</option>{{range $i, $line := .Invoice.Content.Lines}}<option value="{{$i}}">{{$line.Label}} · {{date $line.Date}}</option>{{end}}</select></label>
-			<label class="field"><span>Einwand</span><textarea class="input" name="message" rows="3" maxlength="1000" required></textarea></label>
+			<label class="field"><span>Einwand</span><textarea class="input" name="message" rows="3" maxlength="500" required></textarea></label>
 			<button class="btn btn--ghost" type="submit">Einwand übermitteln</button>
 		</form></details>
 	</section>

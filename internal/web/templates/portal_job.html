@@ -25,7 +25,7 @@
 					<span class="portal-choice__main"><strong>Sonstige Arbeit</strong><small>Bitte im Hinweis beschreiben. Der Preis wird vorher abgesprochen.</small></span>
 				</label>
 			</div>
-			<p class="muted small">Stundensätze nach dem Preisblatt {{.Catalog.Year.Year}}, ohne Gewähr. Abgerechnet wird die tatsächliche Zeit.</p>
+			<p class="muted small">Stundensätze nach dem Preisblatt {{.Catalog.Year.Year}}, ohne Gewähr. Abgerechnet wird die tatsächliche Zeit{{with .Catalog.Year.Base}}{{if .HasBillingRule}}, bei Maschinen {{template "billing-rule" .}}{{end}}{{end}}.</p>
 		</fieldset>
 
 		<fieldset class="fieldset stack stack--tight portal-fieldset">

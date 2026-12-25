@@ -10,7 +10,8 @@ import (
 // TestRecalcFingerprint pins what the recalc confirmation compares: the
 // preview and the apply step run the preview query separately, so the order
 // of its rows must not matter, while any change to a value the apply step
-// writes must, and rows without a change are not part of the confirmed outcome.
+// writes must. Rows that neither change nor keep an unconfirmed price are not
+// part of the confirmed outcome.
 func TestRecalcFingerprint(t *testing.T) {
 	d := decimal.RequireFromString
 	rows := []RecalcRow{
@@ -26,6 +27,16 @@ func TestRecalcFingerprint(t *testing.T) {
 	}
 	if RecalcFingerprint(rows[:2]) != base {
 		t.Error("an unchanged row altered the fingerprint")
+	}
+	kept := slices.Clone(rows)
+	kept[2].Unresolved, kept[2].Behind = true, true
+	if RecalcFingerprint(kept) == base {
+		t.Error("another booking that keeps its price is not part of the confirmed outcome")
+	}
+	confirmed := slices.Clone(rows)
+	confirmed[0].Changed, confirmed[0].Unresolved, confirmed[0].Behind = false, true, true
+	if RecalcFingerprint(confirmed) == base {
+		t.Error("a booking that keeps its price instead of changing kept the same fingerprint")
 	}
 	moved := slices.Clone(rows)
 	moved[0].NewCost = d("101")

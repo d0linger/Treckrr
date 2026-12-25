@@ -14,6 +14,7 @@ type neighborDetailView struct {
 	Section            string
 	Stale              map[int64]bool
 	StaleCount         int
+	KeptCount          int
 	TaskSummary        []taskSummary
 	Completed          bool
 	Base               *models.PriceBase
@@ -63,6 +64,7 @@ func (v neighborDetailView) bind(data pageData) {
 	data["Section"] = v.Section
 	data["Stale"] = v.Stale
 	data["StaleCount"] = v.StaleCount
+	data["KeptCount"] = v.KeptCount
 	data["TaskSummary"] = v.TaskSummary
 	data["Completed"] = v.Completed
 	data["Base"] = v.Base

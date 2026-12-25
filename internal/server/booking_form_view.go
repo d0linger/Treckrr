@@ -47,7 +47,7 @@ func (s *Server) entryFormPeople(r *http.Request, entry *models.Entry) ([]models
 func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *models.Entry, copyMode bool) error {
 	v := newBookingValues()
 	v["booking_kind"], v["unit"] = entryBookingKind(entry), entry.Unit
-	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), entry.TaskLabel, entry.Note
+	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), formText(entry.TaskLabel, maxNameLen), entry.Note
 	v["hours"], v["quantity"], v["unit_price"] = entry.Hours.String(), entry.Quantity.String(), entry.UnitPrice.String()
 	if entry.Unit == models.UnitMannstunde {
 		v["hours"] = entry.Quantity.String()
@@ -70,7 +70,7 @@ func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *mode
 		return err
 	}
 	if v["booking_kind"] == "equipment" && entry.TractorID == nil && len(ids) == 0 {
-		v["mode"], v["partner_label"], v["partner_rate"] = "free", entry.MachineLabels, entry.HourlyRate.String()
+		v["mode"], v["partner_label"], v["partner_rate"] = "free", formText(entry.MachineLabels, maxNameLen), entry.HourlyRate.String()
 	}
 	people, err := s.entryFormPeople(r, entry)
 	if err != nil {
@@ -95,6 +95,9 @@ func (s *Server) setEntryBookingForm(r *http.Request, data pageData, entry *mode
 		if data["MeterReadingsJSON"], err = s.meterReadingsAttr(r.Context(), year.BaseID); err != nil {
 			return err
 		}
+	}
+	if err := s.priceTermsData(r.Context(), data, entry.NeighborID); err != nil {
+		return err
 	}
 	fields, err := s.store.ListFields(r.Context(), entry.NeighborID)
 	if err != nil {
@@ -167,6 +170,9 @@ func (s *Server) setLedgerBookingForm(r *http.Request, data pageData, entry *mod
 	if err := s.loadBookingCatalog(r, data, year); err != nil {
 		return err
 	}
+	if err := s.priceTermsData(r.Context(), data, neighborID); err != nil {
+		return err
+	}
 	b := entry.Booking
 	v := newBookingValues()
 	v["booking_kind"], v["booking_direction"] = b.Kind, "out"
@@ -174,9 +180,9 @@ func (s *Server) setLedgerBookingForm(r *http.Request, data pageData, entry *mod
 		v["booking_direction"] = "in"
 	}
 	v["mode"] = orDefault(b.Mode, "free")
-	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), b.TaskLabel, b.Note
+	v["entry_date"], v["task_label"], v["note"] = entry.Date.Format("2006-01-02"), formText(b.TaskLabel, maxNameLen), b.Note
 	v["unit"], v["quantity"], v["unit_price"], v["amount"] = b.Unit, b.Quantity.String(), b.UnitPrice.String(), b.UnitPrice.String()
-	v["hours"], v["partner_rate"], v["partner_label"] = b.Quantity.String(), b.UnitPrice.String(), b.PartnerLabel
+	v["hours"], v["partner_rate"], v["partner_label"] = b.Quantity.String(), b.UnitPrice.String(), formText(b.PartnerLabel, maxNameLen)
 	if unitIsCustom(b.Unit) {
 		v["unit_custom"] = b.Unit
 	}
@@ -231,10 +237,11 @@ func optionalBookingPeople(kind string, people []models.BookingPerson) bool {
 
 // updateBookingEntryV2 edits all parts together; standalone helper links remain intact.
 func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, existing *models.Entry) {
+	back := entryEditURL(existing.ID)
 	r.Form.Set("year_id", strconv.FormatInt(existing.BillingYearID, 10))
 	r.Form.Set("neighbor_id", strconv.FormatInt(existing.NeighborID, 10))
 	if trimmed(r, "booking_kind") != entryBookingKind(existing) || trimmed(r, "booking_direction") != "out" {
-		s.rejectUnifiedBooking(w, r, "Art und Richtung bleiben beim Bearbeiten erhalten.")
+		s.rejectUnifiedBooking(w, r, back, "Art und Richtung bleiben beim Bearbeiten erhalten.")
 		return
 	}
 	previous, err := s.entryFormPeople(r, existing)
@@ -244,26 +251,31 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 	}
 	draft, msg, err := s.parseBookingV2(r, previous, false)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, back, err)
 		return
 	}
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	if draft.LedgerInput != nil || draft.Entry == nil {
-		s.rejectUnifiedBooking(w, r, "Diese Buchung ist keine eigene Leistung.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist keine eigene Leistung.")
 		return
 	}
-	if msg := orphanedRigMessage(existing, draft.Entry, draft.MachineIDs); msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+	lost, err := s.lostEntryEquipment(r.Context(), existing)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	if msg := lost.message(draft.Entry.GespannID, draft.Entry.TractorID, draft.MachineIDs); msg != "" {
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	draft.Entry.ID = existing.ID
 	helpers := bookingHelpers(draft.Entry, draft.BookedPeople)
 	if existing.LinkedEntryID != nil {
 		if len(helpers) > 0 {
-			s.rejectUnifiedBooking(w, r, "Weitere Personen bitte über die zugehörige Hauptbuchung hinzufügen.")
+			s.rejectUnifiedBooking(w, r, back, "Weitere Personen bitte über die zugehörige Hauptbuchung hinzufügen.")
 			return
 		}
 		err = s.store.UpdateEntry(r.Context(), draft.Entry, draft.MachineIDs)
@@ -271,7 +283,7 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 		err = s.store.UpdateEntryGroup(r.Context(), draft.Entry, draft.MachineIDs, helpers)
 	}
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.bookingEditError(w, r, back, existing.NeighborID, existing.BillingYearID, err)
 		return
 	}
 	if existing.LinkedEntryID != nil {
@@ -285,30 +297,41 @@ func (s *Server) updateBookingEntryV2(w http.ResponseWriter, r *http.Request, ex
 
 // updateBookingLedgerV2 preserves direction and every independently priced component.
 func (s *Server) updateBookingLedgerV2(w http.ResponseWriter, r *http.Request, existing *models.LedgerEntry, yearID, neighborID int64) {
+	back := ledgerEditURL(existing.ID)
 	r.Form.Set("year_id", strconv.FormatInt(yearID, 10))
 	r.Form.Set("neighbor_id", strconv.FormatInt(neighborID, 10))
 	if trimmed(r, "booking_kind") != existing.Booking.Kind || (trimmed(r, "booking_direction") == "in") != existing.Amount.IsNegative() {
-		s.rejectUnifiedBooking(w, r, "Art und Richtung bleiben beim Bearbeiten erhalten.")
+		s.rejectUnifiedBooking(w, r, back, "Art und Richtung bleiben beim Bearbeiten erhalten.")
 		return
 	}
 	// The persisted source, not the submitted version, owns edit semantics.
 	r.Form.Set("booking_form_version", "2")
 	draft, msg, err := s.parseBookingV2(r, existing.Booking.BookingPeople(), false)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, back, err)
 		return
 	}
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	if draft.LedgerInput == nil {
-		s.rejectUnifiedBooking(w, r, "Diese Buchung ist eine Verrechnungsposition.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Buchung ist eine Verrechnungsposition.")
+		return
+	}
+	lost, err := s.lostPostingEquipment(r.Context(), existing.Booking)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
+	booking := draft.LedgerInput.Booking
+	if msg := lost.message(booking.GespannID, booking.TractorID, booking.MachineIDs); msg != "" {
+		s.rejectUnifiedBooking(w, r, back, msg)
 		return
 	}
 	preserveLegacyEquipmentSnapshot(&draft.LedgerInput.Booking, existing.Booking)
 	if err := s.store.UpdateLedgerBooking(r.Context(), existing.ID, *draft.LedgerInput); err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.bookingEditError(w, r, back, neighborID, yearID, err)
 		return
 	}
 	s.setFlash(w, r, "success", "Buchung und Personen aktualisiert.")

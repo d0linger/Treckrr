@@ -188,11 +188,12 @@ type fieldChange struct {
 }
 
 // diffFields renders only the changed fields as "Label: old → new", joined with
-// " · ". Empty values render as an em dash so a cleared field is visible.
+// " · ". Empty values render as an em dash so a cleared field is visible. The
+// kind of line break is no change: it is not something a person typed.
 func diffFields(changes ...fieldChange) string {
 	parts := make([]string, 0, len(changes))
 	for _, c := range changes {
-		if c.Old != c.New {
+		if singleBreaks(c.Old) != singleBreaks(c.New) {
 			parts = append(parts, c.Label+": "+orDash(c.Old)+" → "+orDash(c.New))
 		}
 	}

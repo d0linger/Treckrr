@@ -83,7 +83,7 @@ func (s *Server) handleLedgerRecurringCreate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, "/recurring", err)
 		return
 	}
 	s.audit(r, "recurring_create", "ledger", id, "Serie eingerichtet · "+kind)

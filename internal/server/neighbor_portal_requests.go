@@ -523,7 +523,7 @@ func (s *Server) handlePortalContactCreate(w http.ResponseWriter, r *http.Reques
 	if email == access.Neighbor.Email {
 		email = ""
 	}
-	if address == access.Neighbor.Address {
+	if address == singleBreaks(access.Neighbor.Address) {
 		address = ""
 	}
 	if email == "" && address == "" {

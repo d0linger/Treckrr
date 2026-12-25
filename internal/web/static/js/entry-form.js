@@ -6,7 +6,7 @@
 	if (!form) return;
 	var unified = form.treckrrBooking || null;
 
-	var round2 = function (n) { return Math.round(n * 100) / 100; };
+	var amount = window.TreckrrMoney.amount;
 	var fmt = function (n) {
 		return n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €";
 	};
@@ -35,16 +35,17 @@
 	var unitCustomInput = form.querySelector("[data-unit-custom-input]");
 	var noTractorNote = form.querySelector("[data-no-tractor-note]");
 
-	// Mirrors models.PriceBase.BilledHours: the basis' increment rounds catalog
-	// machine hours up and its minimum sets a floor. Whole thousandths of an hour
-	// keep 1,1 / 0,1 from drifting past 11 steps in floating point.
+	// Mirrors models.PriceBase.BilledHours: catalog machine hours up to the basis'
+	// minimum are billed at the minimum, longer ones round up to its increment.
+	// Whole thousandths of an hour keep 1,1 / 0,1 from drifting past 11 steps in
+	// floating point.
 	var billingIncrement = Math.round((parseFloat(form.dataset.billingIncrement) || 0) * 1000);
 	var billingMinimum = Math.round((parseFloat(form.dataset.billingMinimum) || 0) * 1000);
 	function billedHours(hours) {
 		if (!(hours > 0) || (billingIncrement <= 0 && billingMinimum <= 0)) return hours;
 		var milli = Math.round(hours * 1000);
+		if (billingMinimum >= billingIncrement && milli <= billingMinimum) return billingMinimum / 1000;
 		if (billingIncrement > 0) milli = Math.ceil(milli / billingIncrement) * billingIncrement;
-		if (billingMinimum > 0 && milli < billingMinimum) milli = billingMinimum;
 		return milli / 1000;
 	}
 
@@ -52,9 +53,14 @@
 	// booking date discounts own catalog machine rates, never incoming work.
 	var priceTerms = [];
 	try { priceTerms = JSON.parse(form.dataset.priceTerms || "[]"); } catch (_) { priceTerms = []; }
+	// Is this work of the neighbor? A stored booking has its fixed direction in a
+	// hidden field.
+	function incoming() {
+		var direction = form.querySelector('[name="booking_direction"]:checked, [name="booking_direction"][type="hidden"]');
+		return !!direction && direction.value !== "out";
+	}
 	function effectivePriceTerm() {
-		var direction = form.querySelector('[name="booking_direction"]:checked');
-		if (direction && direction.value !== "out") return null;
+		if (incoming()) return null;
 		var date = (form.querySelector('[name="entry_date"]') || {}).value || "";
 		var selected = null;
 		priceTerms.forEach(function (term) {
@@ -194,9 +200,8 @@
 	// machine shares, the fuel adjustment in force and a price agreement, in the
 	// same order and rounding as before.
 	function rateFor(sel, adjustment, term) {
-		var rate = round2(round2(sel.ps * sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
-		if (term) rate = Math.round(rate * (100 - term.pct)) / 100;
-		return rate;
+		var rate = amount(1, amount(sel.ps, sel.loadCost) + machineRates(sel.machineIds) + (adjustment ? adjustment.amount : 0));
+		return term ? amount(rate, 1 - term.pct / 100) : rate;
 	}
 
 	// Rate plate ("Typenschild"): shows which parts make up the hourly rate. The
@@ -222,7 +227,7 @@
 			return;
 		}
 		if (sel.hasTractor) linesEl.appendChild(plateRow(sel.tractorName || "Traktor",
-			plain(sel.ps) + " PS × " + fmt(sel.loadCost) + (sel.loadName ? " (" + sel.loadName + ")" : ""), fmt(round2(sel.ps * sel.loadCost)) + "/h"));
+			plain(sel.ps) + " PS × " + fmt(sel.loadCost) + (sel.loadName ? " (" + sel.loadName + ")" : ""), fmt(amount(sel.ps, sel.loadCost)) + "/h"));
 		sel.machineIds.forEach(function (id) {
 			var m = byId(pricing.machines, id);
 			if (m) linesEl.appendChild(plateRow(m.name || "Maschine", m.width ? plain(m.width) + " AB × " + fmt(m.cost_per_ab) : "", fmt(m.rate) + "/h"));
@@ -368,7 +373,7 @@
 		if (unified && !unified.standard()) { unified.update(); return; }
 		if (!isHours()) {
 			var q = decVal(qtyEl), p = decVal(unitPriceEl);
-			if (qtyCostEl) qtyCostEl.textContent = (q > 0 && p > 0) ? fmt(round2(q * p)) : "–";
+			if (qtyCostEl) qtyCostEl.textContent = (q > 0 && p > 0) ? fmt(amount(q, p)) : "–";
 			if (noTractorNote) noTractorNote.hidden = true;
 			if (unified) unified.update();
 			return;
@@ -388,8 +393,9 @@
 		renderLines(sel, adjustment, term);
 		rateEl.textContent = fmt(rate) + " / h";
 		var hours = billedHours(parseFloat((hoursEl.value || "0").replace(",", ".")));
-		costEl.textContent = hours > 0 ? fmt(round2(hours * rate)) : "–";
-		if (unified) unified.update(hours > 0 ? round2(hours * rate) : null, rate, adjustment, hours > 0 ? hours : null, term);
+		var cost = hours > 0 ? amount(hours, rate) : null;
+		costEl.textContent = cost === null ? "–" : fmt(cost);
+		if (unified) unified.update(cost, rate, adjustment, hours > 0 ? hours : null, term);
 	}
 
 	function applyMode() {
@@ -470,17 +476,21 @@
 		if (form.dataset.checked === "1") return;              // re-submit after the precheck → let it through
 		if (form.dataset.checking === "1") { e.preventDefault(); return; } // a precheck is already in flight
 		var q = form.querySelector('[name="year_id"]'), n = form.querySelector('[name="neighbor_id"]');
-		if (!n || !q) return; // edit form (no ids) → no duplicate check
+		if (!n || !q) return; // no ids → no duplicate check
 		e.preventDefault();
 		form.dataset.checking = "1";
 		var params = new URLSearchParams({
 			neighbor_id: n.value, year_id: q.value,
 			entry_date: (form.querySelector('[name="entry_date"]') || {}).value || "",
-			task_label: (form.querySelector('[name="task_label"]') || {}).value || "",
+			// The server compares own bookings only, not work of the neighbor.
+			task_label: (!incoming() && (form.querySelector('[name="task_label"]') || {}).value) || "",
 			// On the quantity path the hidden hours field may still hold a stale value;
 			// send "0" so the >24h plausibility check doesn't fire on a unit booking.
 			hours: (isHours() && hoursEl && hoursEl.value) || "0"
 		});
+		// A booking that is being changed is no second one of itself.
+		var stored = /^\/entries\/(\d+)\/update$/.exec(form.getAttribute("action") || "");
+		if (stored) params.set("entry_id", stored[1]);
 		function go() {
 			form.dataset.checked = "1";
 			// The first (prevented) submit already tripped app.js's double-submit

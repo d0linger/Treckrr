@@ -44,7 +44,14 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 	})
 	e.postIssue(nid, url.Values{"year_id": {itoa64(yid)}})
 	e.post(fmt.Sprintf("/neighbors/%d/beleg/mark-sent?year=%d", nid, yid), url.Values{})
-	e.post(fmt.Sprintf("/neighbors/%d/beleg/share?year=%d", nid, yid), url.Values{"days": {"14"}})
+	for range 2 {
+		e.post(fmt.Sprintf("/neighbors/%d/beleg/share?year=%d", nid, yid), url.Values{"days": {"14"}})
+	}
+	// An expired link is stored for another while, so it belongs to the export.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE beleg_shares SET expires_at=now()-interval '1 day'
+		WHERE id=(SELECT min(id) FROM beleg_shares WHERE neighbor_id=$1)`, nid); err != nil {
+		t.Fatal(err)
+	}
 
 	// The export must carry all of it.
 	body := e.get(fmt.Sprintf("/neighbors/%d/dsgvo-export.json", nid))
@@ -77,6 +84,9 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 			t.Errorf("the Auskunft contains no %s", name)
 		}
 	}
+	if len(y.ShareLinks) != 2 {
+		t.Errorf("the Auskunft lists %d of 2 stored receipt links", len(y.ShareLinks))
+	}
 	if !strings.Contains(body, "bar an der Hoftür") || !strings.Contains(body, "Gegenleistung Heuernte") {
 		t.Errorf("free-text records are missing from the export")
 	}
@@ -88,6 +98,10 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 	}
 
 	// With the word: master data, free text and photos are gone.
+	before, err := e.st.GetNeighbor(e.ctx, nid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.post(fmt.Sprintf("/neighbors/%d/anonymize", nid), url.Values{"confirm": {"ANONYMISIEREN"}})
 	n, err := e.st.GetNeighbor(e.ctx, nid)
 	if err != nil {
@@ -95,6 +109,11 @@ func TestDSGVOExportAndAnonymizeIntegration(t *testing.T) {
 	}
 	if !n.Anonymized || strings.Contains(n.Name, e.uname) {
 		t.Fatalf("neighbor not anonymised: %v / %q", n.Anonymized, n.Name)
+	}
+	var detail string
+	if err := e.pool.QueryRowContext(e.ctx, `SELECT detail FROM audit_log WHERE action='anonymize' AND entity='neighbor'
+		AND entity_id=$1 AND username=$2`, itoa64(nid), e.uname).Scan(&detail); err != nil || strings.Contains(detail, before.Name) {
+		t.Errorf("the entry about the anonymisation names the neighbor again: %q (%v)", detail, err)
 	}
 	after, err := e.st.ListEntries(e.ctx, nid, yid)
 	if err != nil || len(after) != 1 {

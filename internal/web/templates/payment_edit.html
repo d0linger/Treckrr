@@ -24,7 +24,7 @@
 					<option value="verrechnung" {{if eq .Payment.Method "verrechnung"}}selected{{end}}>Verrechnung</option>
 				</select></label>
 			<label class="field"><span>Notiz</span>
-				<input class="input" name="note" value="{{.Payment.Note}}"></label>
+				<input class="input" name="note" maxlength="500" value="{{.Payment.Note}}"></label>
 		</div>
 		{{if not .User.CanWrite}}</fieldset>{{end}}
 		<div class="btnrow">

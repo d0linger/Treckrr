@@ -35,7 +35,7 @@
 				<input type="hidden" name="base_id" value="{{$.Base.ID}}">
 				<input type="hidden" name="id" value="{{.Gespann.ID}}">
 				<label class="field"><span>Name</span>
-					<input class="input" name="name" value="{{.Gespann.Name}}" required></label>
+					<input class="input" name="name" maxlength="100" value="{{.Gespann.Name}}" required></label>
 				<div class="form__grid form__grid--two">
 				<label class="field"><span>Traktor</span>
 					<select class="select" name="tractor_id">
@@ -84,7 +84,7 @@
 		<form method="post" action="/gespanne" class="form">
 			<input type="hidden" name="base_id" value="{{.Base.ID}}">
 			<label class="field"><span>Name</span>
-				<input class="input" name="name" placeholder="z. B. Mähen" required></label>
+				<input class="input" name="name" maxlength="100" placeholder="z. B. Mähen" required></label>
 			<div class="form__grid form__grid--two">
 			<label class="field"><span>Traktor</span>
 				<select class="select" name="tractor_id">

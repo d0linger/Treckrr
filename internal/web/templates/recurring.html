@@ -14,13 +14,13 @@
 				{{range .Rules}}
 				<tr>
 					<td>{{.NeighborName}}</td>
-					<td>{{.Template.Summary}}</td>
+					<td>{{if .Unreadable}}{{or .Template.TaskLabel "Buchung"}}{{else}}{{.Template.Summary}}{{end}}</td>
 					<td>{{if eq .IntervalKind "monthly"}}monatlich{{else}}wöchentlich{{end}}</td>
 					<td>{{.NextRun.Format "02.01.2006"}}{{with .EndsOn}}<br><span class="muted small">endet {{.Format "02.01.2006"}}</span>{{end}}</td>
-					<td>{{if .Active}}<span class="tag tag--paid">aktiv</span>{{else}}<span class="tag tag--open">pausiert</span>{{end}}{{if and .Active .LastError}} <span class="tag tag--open" title="{{.LastError}}">wartet</span><br><span class="muted small">{{.LastError}}{{if .LastErrorAt}} (seit {{pdate .LastErrorAt}}){{end}}</span>{{end}}</td>
+					<td>{{if .Active}}<span class="tag tag--paid">aktiv</span>{{else}}<span class="tag tag--open">pausiert</span>{{end}}{{if and .LastError (or .Active .Unreadable)}} <span class="tag tag--open" title="{{.LastError}}">wartet</span><br><span class="muted small">{{.LastError}}{{if .LastErrorAt}} (seit {{pdate .LastErrorAt}}){{end}}</span>{{end}}</td>
 					<td>
 						{{if $.User.CanWrite}}<div class="recur__acts">
-							{{if .Active}}
+							{{if and .Active (not .Unreadable)}}
 							<form method="post" action="/recurring/{{.ID}}/run-now"
 								data-confirm="Jetzt eine zusätzliche Buchung für heute erstellen? Der Rhythmus bleibt unverändert.">
 								<button class="btn btn--ghost btn--sm" type="submit">Jetzt ausführen</button></form>
@@ -31,7 +31,7 @@
 							<form method="post" action="/recurring/{{.ID}}/toggle"><button class="btn btn--ghost btn--sm" type="submit">{{if .Active}}Pausieren{{else}}Fortsetzen{{end}}</button></form>
 							<form method="post" action="/recurring/{{.ID}}/delete" data-confirm-danger data-confirm="Serie entfernen? Bereits erstellte Buchungen bleiben erhalten."><button class="btn btn--ghost btn--icon" type="submit" aria-label="Serie entfernen">{{template "ic-trash"}}</button></form>
 						</div>{{end}}
-						<details class="disclosure disclosure--plain recur__preview">
+						{{if not .Unreadable}}<details class="disclosure disclosure--plain recur__preview">
 							<summary>Nächste Termine</summary>
 							<div class="ratechips">{{range .Upcoming}}<span class="chip">{{.Format "02.01.2006"}}</span>{{else}}<span class="muted small">Keine weiteren Termine innerhalb der Laufzeit.</span>{{end}}</div>
 						</details>
@@ -50,7 +50,7 @@
 								<button class="btn btn--primary btn--sm" type="submit">Speichern</button>
 							</form>
 							<p class="muted small">Die Änderung gilt nur für noch nicht erzeugte Termine. Bereits gebuchte Leistungen bleiben unverändert. Für einen anderen Inhalt die Serie entfernen und aus der korrigierten Buchung neu einrichten.</p>
-						</details>{{end}}
+						</details>{{end}}{{end}}
 					</td>
 				</tr>
 				{{end}}

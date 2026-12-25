@@ -38,7 +38,8 @@ func TestStatementPaymentNotes(t *testing.T) {
 		"bank import":       {models.Payment{Note: "Bank-Import: RE-1", ImportBatchID: &batch}, "Zahlung · Bank-Import: RE-1"},
 		"counter-entry": {models.Payment{Note: "Korrektur Bankimport #4 / Position 1", ImportBatchID: &batch, Reversal: true},
 			"Korrektur · Korrektur Bankimport #4 / Position 1"},
-		"settled balance": {models.Payment{Note: noteBalanceSettled}, "Zahlung · Restbetrag beglichen"},
+		"settled balance":                {models.Payment{Note: noteBalanceSettled}, "Zahlung · Restbetrag beglichen"},
+		"typed, linked to a bank credit": {models.Payment{Note: "bar vom Schwager", ImportBatchID: &batch, Linked: true}, "Zahlung"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.payment.Amount = decimal.NewFromInt(5)

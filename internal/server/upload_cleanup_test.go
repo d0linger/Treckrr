@@ -17,6 +17,7 @@ import (
 func TestLargeUploadLeavesNoTempFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir) // the same on Windows
 	s := testServer()
 	session := &http.Cookie{Name: sessionCookie, Value: "session"}
 	probe := httptest.NewRequest(http.MethodGet, "/", nil)

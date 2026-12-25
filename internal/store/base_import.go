@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/shopspring/decimal"
+
+	"github.com/d0linger/treckrr/internal/models"
 )
 
 // RateLoad, RateTractor and RateMachine are the validated rows of an imported
@@ -44,6 +47,8 @@ type RateListImport struct {
 	BaseID          int64
 	Gespanne        int
 	GespanneSkipped []string
+	// FuelAdjustments are the surcharges taken over from the comparison basis.
+	FuelAdjustments []models.FuelAdjustment
 }
 
 // rateKey follows the database's case-sensitive per-basis identity. Folding
@@ -51,17 +56,32 @@ type RateListImport struct {
 func rateKey(s string) string { return s }
 
 // CreateBaseFromRateList creates a new, unlocked basis from an imported list in
-// one transaction. File order becomes the sort order. With a comparison basis,
-// machines without an own self-cost value keep that basis' value, and every
-// rig whose tractor, load level and machines all exist again (matched by
-// Kennung or name) is recreated; the others are reported by name. Existing
-// bases, years and bookings are never touched.
-func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64) (RateListImport, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+// one transaction. File order becomes the sort order. The list holds rates
+// only, so everything else comes from the comparison basis as in CloneBase: the
+// billing rule, the surcharges, and for a machine of the same name the cost
+// model and, unless the list names one, the self-cost. An item of the same name
+// counts as its copy, so that its QR label stays valid. Every rig whose tractor,
+// load level and machines all exist again (matched by Kennung or name) is
+// recreated; the others are reported by name. Existing bases, years and
+// bookings are never touched. seen is the BaseRevision of the comparison basis
+// that the operator confirmed; another one now is ErrBaseChanged. The transaction
+// reads a single snapshot, so what changes after that check does not come along.
+func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64, seen string) (RateListImport, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return RateListImport{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if sourceBaseID > 0 {
+		var now string
+		err := tx.QueryRowContext(ctx, baseRevisionSQL, sourceBaseID).Scan(&now)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && now != seen {
+			return RateListImport{}, ErrBaseChanged
+		}
+		if err != nil {
+			return RateListImport{}, err
+		}
+	}
 	var result RateListImport
 	if err := tx.QueryRowContext(ctx, `INSERT INTO price_bases (year, name, billing_increment_h, minimum_h)
 		SELECT $1, $2, COALESCE(src.billing_increment_h, 0), COALESCE(src.minimum_h, 0)
@@ -82,49 +102,39 @@ func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name strin
 	tractors := map[string]int64{}
 	for i, t := range list.Tractors {
 		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO tractors (base_id, ident, name, ps, active, sort_order)
-			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, result.BaseID, t.Ident, t.Name, t.PS, t.Active, i+1).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO tractors (base_id, ident, name, ps, active, sort_order, lineage_id)
+			SELECT $1, $2, $3, $4, $5, $6, `+lineageOf+`
+			  FROM (SELECT 1) one LEFT JOIN tractors src ON src.base_id = $7 AND src.ident = $2
+			RETURNING id`, result.BaseID, t.Ident, t.Name, t.PS, t.Active, i+1, sourceBaseID).Scan(&id); err != nil {
 			return RateListImport{}, fmt.Errorf("tractor %q: %w", t.Ident, err)
 		}
 		tractors[rateKey(t.Ident)] = id
 	}
-	selfCosts := map[string]decimal.Decimal{}
-	if sourceBaseID > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT name, self_cost_per_h FROM machines WHERE base_id = $1`, sourceBaseID)
-		if err != nil {
-			return RateListImport{}, err
-		}
-		for rows.Next() {
-			var n string
-			var cost decimal.Decimal
-			if err := rows.Scan(&n, &cost); err != nil {
-				_ = rows.Close()
-				return RateListImport{}, err
-			}
-			if _, seen := selfCosts[rateKey(n)]; !seen {
-				selfCosts[rateKey(n)] = cost
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return RateListImport{}, err
-		}
-	}
 	machines := map[string]int64{}
 	for i, m := range list.Machines {
-		selfCost := selfCosts[rateKey(m.Name)]
-		if m.SelfCostPerH != nil {
-			selfCost = *m.SelfCostPerH
-		}
 		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO machines (base_id, name, working_width, cost_per_ab, active, category, sort_order, self_cost_per_h)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-			result.BaseID, m.Name, m.Width, m.CostPerAB, m.Active, m.Category, i+1, selfCost).Scan(&id); err != nil {
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO machines (base_id, name, working_width, cost_per_ab, active, category, sort_order,
+			        self_cost_per_h, acquisition_cost, residual_value, useful_years, annual_hours,
+			        fuel_cost_per_h, annual_maintenance, annual_insurance, annual_other_cost, lineage_id)
+			SELECT $1, $2, $3, $4, $5, $6, $7,
+			       COALESCE($8::numeric, src.self_cost_per_h, 0), COALESCE(src.acquisition_cost, 0),
+			       COALESCE(src.residual_value, 0), COALESCE(src.useful_years, 0), COALESCE(src.annual_hours, 0),
+			       COALESCE(src.fuel_cost_per_h, 0), COALESCE(src.annual_maintenance, 0),
+			       COALESCE(src.annual_insurance, 0), COALESCE(src.annual_other_cost, 0), `+lineageOf+`
+			  FROM (SELECT 1) one LEFT JOIN machines src ON src.base_id = $9 AND src.name = $2
+			RETURNING id`,
+			result.BaseID, m.Name, m.Width, m.CostPerAB, m.Active, m.Category, i+1, m.SelfCostPerH, sourceBaseID).
+			Scan(&id); err != nil {
 			return RateListImport{}, fmt.Errorf("machine %q: %w", m.Name, err)
 		}
 		machines[rateKey(m.Name)] = id
 	}
 	if sourceBaseID > 0 {
 		if err := copyMatchingGespanne(ctx, tx, sourceBaseID, &result, loads, tractors, machines); err != nil {
+			return RateListImport{}, err
+		}
+		if result.FuelAdjustments, err = copyFuelAdjustments(ctx, tx, sourceBaseID, result.BaseID, year); err != nil {
 			return RateListImport{}, err
 		}
 	}
@@ -140,28 +150,28 @@ func copyMatchingGespanne(ctx context.Context, tx *sql.Tx, sourceBaseID int64, r
 		hasTractor, hasLoad bool
 		machines            []string
 		sortOrder           int
+		lineageID           int64
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT g.id, g.name, g.sort_order, t.ident, l.name,
+		SELECT `+lineageOf+`, src.name, src.sort_order, t.ident, l.name,
 		       COALESCE(json_agg(m.name ORDER BY m.name) FILTER (WHERE m.id IS NOT NULL), '[]')
-		  FROM gespanne g
-		  LEFT JOIN tractors t ON t.id = g.tractor_id
-		  LEFT JOIN load_levels l ON l.id = g.load_level_id
-		  LEFT JOIN gespann_machines gm ON gm.gespann_id = g.id
+		  FROM gespanne src
+		  LEFT JOIN tractors t ON t.id = src.tractor_id
+		  LEFT JOIN load_levels l ON l.id = src.load_level_id
+		  LEFT JOIN gespann_machines gm ON gm.gespann_id = src.id
 		  LEFT JOIN machines m ON m.id = gm.machine_id
-		 WHERE g.base_id = $1
-		 GROUP BY g.id, g.name, g.sort_order, t.ident, l.name
-		 ORDER BY g.sort_order, g.id`, sourceBaseID)
+		 WHERE src.base_id = $1
+		 GROUP BY src.id, t.ident, l.name
+		 ORDER BY src.sort_order, src.id`, sourceBaseID)
 	if err != nil {
 		return err
 	}
 	var rigs []rig
 	for rows.Next() {
-		var id int64
 		var r rig
 		var tractor, load *string
 		var names []byte
-		if err := rows.Scan(&id, &r.name, &r.sortOrder, &tractor, &load, &names); err != nil {
+		if err := rows.Scan(&r.lineageID, &r.name, &r.sortOrder, &tractor, &load, &names); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -176,6 +186,12 @@ func copyMatchingGespanne(ctx context.Context, tx *sql.Tx, sourceBaseID int64, r
 			r.load, r.hasLoad = *load, true
 		}
 		rigs = append(rigs, r)
+	}
+	// A read that breaks off ends the loop like the last row does. Without this
+	// check the new basis would silently lack the remaining rigs.
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read rigs: %w", err)
 	}
 	if err := rows.Close(); err != nil {
 		return err
@@ -211,8 +227,8 @@ func copyMatchingGespanne(ctx context.Context, tx *sql.Tx, sourceBaseID int64, r
 			continue
 		}
 		var gid int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO gespanne (base_id, name, tractor_id, load_level_id, sort_order)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id`, result.BaseID, r.name, tractorID, loadID, r.sortOrder).Scan(&gid); err != nil {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO gespanne (base_id, name, tractor_id, load_level_id, sort_order, lineage_id)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, result.BaseID, r.name, tractorID, loadID, r.sortOrder, r.lineageID).Scan(&gid); err != nil {
 			return fmt.Errorf("rig %q: %w", r.name, err)
 		}
 		for _, mid := range machineIDs {

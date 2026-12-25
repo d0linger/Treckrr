@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/d0linger/treckrr/internal/models"
@@ -11,7 +13,11 @@ import (
 
 // ListFuelAdjustments returns all versions for a price basis, newest first.
 func (s *Store) ListFuelAdjustments(ctx context.Context, baseID int64) ([]models.FuelAdjustment, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return listFuelAdjustments(ctx, s.db, baseID)
+}
+
+func listFuelAdjustments(ctx context.Context, query statementQueryer, baseID int64) ([]models.FuelAdjustment, error) {
+	rows, err := query.QueryContext(ctx, `
 		SELECT id, base_id, effective_from, label, amount_per_h, created_at, updated_at
 		  FROM fuel_adjustments
 		 WHERE base_id=$1
@@ -93,4 +99,43 @@ func EffectiveFuelAdjustment(adjustments []models.FuelAdjustment, date time.Time
 		}
 	}
 	return selected
+}
+
+// CarriedFuelAdjustments returns the versions that a copy of a basis for the
+// given year keeps, oldest first: the one in force on 1 January, dated to that
+// day, and every later one unchanged. Versions replaced before then no longer
+// count there. Leaving one of these out would change prices without a word.
+func CarriedFuelAdjustments(adjustments []models.FuelAdjustment, year int) []models.FuelAdjustment {
+	start := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+	var carried []models.FuelAdjustment
+	if current := EffectiveFuelAdjustment(adjustments, start); current != nil {
+		rebased := *current
+		rebased.EffectiveFrom = start
+		carried = append(carried, rebased)
+	}
+	for _, adjustment := range adjustments {
+		if adjustment.EffectiveFrom.After(start) {
+			carried = append(carried, adjustment)
+		}
+	}
+	slices.SortFunc(carried, func(a, b models.FuelAdjustment) int { return a.EffectiveFrom.Compare(b.EffectiveFrom) })
+	return carried
+}
+
+// copyFuelAdjustments gives the copy of a basis the versions that
+// CarriedFuelAdjustments keeps and returns them.
+func copyFuelAdjustments(ctx context.Context, tx *sql.Tx, sourceID, copyID int64, year int) ([]models.FuelAdjustment, error) {
+	adjustments, err := listFuelAdjustments(ctx, tx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("copy fuel adjustments: %w", err)
+	}
+	carried := CarriedFuelAdjustments(adjustments, year)
+	for _, adjustment := range carried {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO fuel_adjustments (base_id, effective_from, label, amount_per_h)
+			VALUES ($1,$2,$3,$4)`, copyID, adjustment.EffectiveFrom, adjustment.Label, adjustment.AmountPerH); err != nil {
+			return nil, fmt.Errorf("copy fuel adjustment: %w", err)
+		}
+	}
+	return carried, nil
 }

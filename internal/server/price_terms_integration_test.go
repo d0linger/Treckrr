@@ -64,6 +64,21 @@ func TestPriceTermsIntegration(t *testing.T) {
 		t.Error("booking form does not pass the term to the preview")
 	}
 
+	// The forms that change or copy a booking show the same price as the server.
+	entry := e.bookings()[0]
+	unified("2026-04-04", "in")
+	postings, err := e.st.ListNeighborLedger(e.ctx, e.yearID64, e.neighborID)
+	if err != nil || len(postings) != 1 {
+		t.Fatalf("postings = %+v, %v", postings, err)
+	}
+	for _, page := range []string{"/entries/" + itoa64(entry.ID), "/ledger/" + itoa64(postings[0].ID)} {
+		for _, form := range []string{page + "/edit", page + "/copy"} {
+			if !strings.Contains(e.get(form), "data-price-terms=") {
+				t.Errorf("%s does not pass the term to the preview", form)
+			}
+		}
+	}
+
 	legacy("2026-04-10")
 	unified("2026-04-11", "out")
 	unified("2026-04-12", "in")

@@ -310,6 +310,7 @@ func (s *Server) handleRecurringRunNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entryID, booked, err := s.store.RunRecurringNow(r.Context(), id)
+	reason, refused := store.RecurringWaitReason(err)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		s.notFound(w, r)
@@ -318,6 +319,8 @@ func (s *Server) handleRecurringRunNow(w http.ResponseWriter, r *http.Request) {
 		s.setFlash(w, r, "error", "Die Serie ist pausiert — bitte zuerst aktivieren.")
 	case errors.Is(err, store.ErrRecurringEnded):
 		s.setFlash(w, r, "error", "Die Laufzeit dieser Serie ist bereits beendet.")
+	case refused:
+		s.setFlash(w, r, "error", "Nichts gebucht: "+reason)
 	case err != nil:
 		s.serverError(w, r.URL.Path, err)
 		return

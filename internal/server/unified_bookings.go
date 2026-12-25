@@ -91,7 +91,7 @@ func ledgerBookingFromForm(r *http.Request, kind, direction string) (store.Ledge
 	var ok bool
 	switch kind {
 	case "fixed":
-		b.Unit, b.Quantity = "Pauschale", decimal.NewFromInt(1)
+		b.Unit, b.Quantity = models.UnitPauschale, decimal.NewFromInt(1)
 		b.UnitPrice, ok = positiveBookingDecimal(r, "amount")
 	case "quantity":
 		b.Unit = trimmed(r, "unit")
@@ -308,14 +308,14 @@ func (s *Server) probeBookingReplay(w http.ResponseWriter, r *http.Request, prob
 	}
 	states, err := s.store.ProbeReplay(r.Context(), yearID, neighborID, probes)
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return true, false
 	}
 	recorded := true
 	for _, state := range states {
 		switch state {
 		case store.ReplayForeign:
-			s.unifiedBookingError(w, r, store.ErrIdempotencyConflict)
+			s.unifiedBookingError(w, r, newBookingURL(r), store.ErrIdempotencyConflict)
 			return true, false
 		case store.ReplayDiffers:
 			s.rejectStoredReplay(w, r, replayDiffersMsg, neighborBookingURL(neighborID, yearID))
@@ -334,33 +334,60 @@ func (s *Server) probeBookingReplay(w http.ResponseWriter, r *http.Request, prob
 
 // rejectUnifiedBooking gives offline capture a recoverable status instead of a
 // misleading success redirect, while preserving the interactive flash workflow.
-func (s *Server) rejectUnifiedBooking(w http.ResponseWriter, r *http.Request, msg string) {
+// back is the page the form came from. A refused change must not end on the
+// empty form for a new booking: typed again there, the work is booked twice.
+func (s *Server) rejectUnifiedBooking(w http.ResponseWriter, r *http.Request, back, msg string) {
 	if r.Header.Get("X-Offline-Replay") == "1" {
 		http.Error(w, msg, http.StatusUnprocessableEntity)
 		return
 	}
 	s.setFlash(w, r, "error", msg)
-	redirect(w, r, neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id")))
+	redirect(w, r, back)
 }
 
 // unifiedBookingError translates account/replay guards without treating a real
 // database outage as a permanently invalid offline booking.
-func (s *Server) unifiedBookingError(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) unifiedBookingError(w http.ResponseWriter, r *http.Request, back string, err error) {
 	switch {
 	case errors.Is(err, store.ErrPortalRequestState):
-		s.rejectUnifiedBooking(w, r, "Diese Anfrage ist nicht mehr für diese Buchung offen. Bitte den Stand im Anfrageeingang prüfen.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Anfrage ist nicht mehr für diese Buchung offen. Bitte den Stand im Anfrageeingang prüfen.")
 	case errors.Is(err, store.ErrBookingKindLocked):
-		s.rejectUnifiedBooking(w, r, "Buchungsart und Verrechnungsrichtung bleiben beim Bearbeiten erhalten. Bitte bei Bedarf stornieren und neu erfassen.")
+		s.rejectUnifiedBooking(w, r, back, "Buchungsart und Verrechnungsrichtung bleiben beim Bearbeiten erhalten. Bitte bei Bedarf stornieren und neu erfassen.")
 	case errors.Is(err, store.ErrIdempotencyConflict):
-		s.rejectUnifiedBooking(w, r, "Diese Buchungskennung wurde bereits für eine andere Buchung verwendet. Bitte als neue Buchung erfassen.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Buchungskennung wurde bereits für eine andere Buchung verwendet. Bitte als neue Buchung erfassen.")
 	case errors.Is(err, store.ErrInvoiceLocked):
-		s.rejectUnifiedBooking(w, r, "Diese Position gehört zu einer festgeschriebenen Rechnung und kann nicht geändert werden. Neue Leistungen bleiben im offenen Jahr möglich.")
+		s.rejectUnifiedBooking(w, r, back, "Diese Position gehört zu einer festgeschriebenen Rechnung und kann nicht geändert werden. Neue Leistungen bleiben im offenen Jahr möglich.")
 	case errors.Is(err, store.ErrYearCompleted):
-		s.rejectUnifiedBooking(w, r, "Das Abrechnungsjahr ist abgeschlossen.")
+		s.rejectUnifiedBooking(w, r, back, "Das Abrechnungsjahr ist abgeschlossen.")
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrNeighborAnonymized):
-		s.rejectUnifiedBooking(w, r, "Dieser Nachbar ist für das Abrechnungsjahr nicht verfügbar.")
+		s.rejectUnifiedBooking(w, r, back, "Dieser Nachbar ist für das Abrechnungsjahr nicht verfügbar.")
 	default:
 		s.serverError(w, r.URL.Path, err)
+	}
+}
+
+// bookingEditError answers a change of a stored booking that was not saved. If
+// somebody deleted it meanwhile, its own page is gone too; the account is not.
+func (s *Server) bookingEditError(w http.ResponseWriter, r *http.Request, back string, neighborID, yearID int64, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		s.rejectUnifiedBooking(w, r, neighborBookingsURL(neighborID, yearID),
+			"Diese Buchung wurde inzwischen geändert oder gelöscht. Bitte den aktuellen Stand prüfen.")
+		return
+	}
+	s.unifiedBookingError(w, r, back, err)
+}
+
+// missingBooking answers a change of a booking that cannot be loaded. Its page
+// was still open, so the form names the account of a booking deleted meanwhile.
+func (s *Server) missingBooking(w http.ResponseWriter, r *http.Request, err error) {
+	neighborID, yearID := formInt64(r, "neighbor_id"), formInt64(r, "year_id")
+	switch {
+	case !errors.Is(err, store.ErrNotFound):
+		s.serverError(w, r.URL.Path, err)
+	case neighborID == 0 || yearID == 0:
+		s.notFound(w, r)
+	default:
+		s.bookingEditError(w, r, "", neighborID, yearID, err)
 	}
 }
 
@@ -369,7 +396,7 @@ func (s *Server) unifiedBookingError(w http.ResponseWriter, r *http.Request, err
 func (s *Server) handleUnifiedLedgerCreate(w http.ResponseWriter, r *http.Request) bool {
 	kind, direction, msg := unifiedBookingSelection(r)
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, newBookingURL(r), msg)
 		return true
 	}
 	if direction == "out" && kind != "fixed" {
@@ -377,12 +404,12 @@ func (s *Server) handleUnifiedLedgerCreate(w http.ResponseWriter, r *http.Reques
 	}
 	in, msg := ledgerBookingFromForm(r, kind, direction)
 	if msg != "" {
-		s.rejectUnifiedBooking(w, r, msg)
+		s.rejectUnifiedBooking(w, r, newBookingURL(r), msg)
 		return true
 	}
 	result, err := s.store.CreateBooking(r.Context(), store.BookingCommand{Ledger: &in})
 	if err != nil {
-		s.unifiedBookingError(w, r, err)
+		s.unifiedBookingError(w, r, newBookingURL(r), err)
 		return true
 	}
 	if r.Header.Get("X-Offline-Replay") == "1" {

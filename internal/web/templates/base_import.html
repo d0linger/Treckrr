@@ -1,6 +1,7 @@
 {{define "content"}}
 <section class="stack">
 	<a class="backlink" href="/bases#preisliste">‹ Bemessungsgrundlagen</a>
+	{{if .Outdated}}<p class="flash flash--info" role="alert">Die Vergleichsgrundlage wurde seit der Vorschau geändert. Es wurde noch nichts angelegt. Bitte die aktuelle Vorschau prüfen.</p>{{end}}
 	{{with .Preview}}
 	<div class="card stack stack--tight">
 		<h2>Preisliste für {{$.ImportYear}} prüfen</h2>
@@ -44,7 +45,11 @@
 		<input type="hidden" name="name" value="{{$.ImportName}}">
 		<input type="hidden" name="source_base_id" value="{{if $.ImportSourceID}}{{$.ImportSourceID}}{{end}}">
 		<input type="hidden" name="csv" value="{{$.ImportCSV}}">
-		{{if .SourceName}}<p class="muted small">Gespanne der Vergleichsgrundlage werden übernommen, wenn Traktor, Belastungsstufe und alle Maschinen wieder vorkommen.</p>{{end}}
+		<input type="hidden" name="preview" value="{{$.Fingerprint}}">
+		{{if .SourceName}}
+		{{with .FuelAdjustmentText}}<p><strong>Diesel- &amp; Betriebsmittelanpassung wird übernommen:</strong> {{.}}. Sie kommt zu den Sätzen dieser Liste dazu.</p>{{else}}<p class="muted small">Die Vergleichsgrundlage hat für {{$.ImportYear}} keine Diesel- &amp; Betriebsmittelanpassung.</p>{{end}}
+		<p class="muted small">Abrechnungstakt, Mindestzeit und die Kalkulation gleichnamiger Maschinen kommen ebenfalls mit. Gespanne werden übernommen, wenn Traktor, Belastungsstufe und alle Maschinen wieder vorkommen.</p>
+		{{else}}<p class="muted small">Ohne Vergleichsgrundlage werden weder Gespanne noch eine Diesel- &amp; Betriebsmittelanpassung übernommen.</p>{{end}}
 		<button class="btn btn--primary" type="submit">Grundlage {{$.ImportYear}} anlegen</button>
 	</form>
 	{{end}}

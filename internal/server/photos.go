@@ -21,7 +21,8 @@ import (
 
 	// Register decoders for the formats a phone camera produces. Decoding into a
 	// plain image.Image and re-encoding as JPEG drops all EXIF metadata (the
-	// stripping is a side effect of not carrying it through image.Image).
+	// stripping is a side effect of not carrying it through image.Image). The
+	// orientation is applied before (uprightImage).
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -111,22 +112,98 @@ func photoSlotsFor(need int64) int64 {
 
 var errPhotoBusy = &photoError{"Gerade werden zu viele Bilder verarbeitet. Bitte in einem Moment erneut versuchen."}
 
-// processPhoto decodes an uploaded image and re-encodes it as a JPEG, stripping
-// EXIF (orientation/GPS/etc.) in the process. It rejects non-images and images
+// processPhoto decodes an uploaded image and re-encodes it upright as a JPEG,
+// stripping EXIF (GPS etc.) in the process. It rejects non-images and images
 // whose declared dimensions are implausibly large before decoding them.
 func processPhoto(raw []byte) ([]byte, error) {
 	if _, err := photoBudget(raw); err != nil {
 		return nil, err
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	img, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
+	}
+	if format == "jpeg" {
+		if f, _ := jpegHeaders(raw); f.orientation > 1 {
+			img = uprightImage{img, f.orientation}
+		}
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// uprightImage shows an image the way its EXIF orientation (2 to 8) asks for. It
+// maps each pixel as it is read, so turning a photo needs no second image in
+// memory and the decode budget holds.
+type uprightImage struct {
+	image.Image
+	orientation int
+}
+
+// sideways reports whether the stored rows are the columns of the photo.
+func (u uprightImage) sideways() bool { return u.orientation >= 5 }
+
+func (u uprightImage) Bounds() image.Rectangle {
+	size := u.Image.Bounds().Size()
+	if u.sideways() {
+		size.X, size.Y = size.Y, size.X
+	}
+	return image.Rectangle{Max: size}
+}
+
+func (u uprightImage) At(x, y int) color.Color {
+	if u.sideways() {
+		x, y = y, x
+	}
+	stored := u.Image.Bounds()
+	switch u.orientation {
+	case 2, 3, 7, 8:
+		x = stored.Dx() - 1 - x
+	}
+	switch u.orientation {
+	case 3, 4, 6, 7:
+		y = stored.Dy() - 1 - y
+	}
+	return u.Image.At(stored.Min.X+x, stored.Min.Y+y)
+}
+
+// exifOrientation returns the orientation (1 to 8) that a camera noted in the
+// metadata of its picture, or 0 if there is none to be read.
+func exifOrientation(exif []byte) int {
+	tiff, ok := bytes.CutPrefix(exif, []byte("Exif\x00\x00"))
+	if !ok || len(tiff) < 8 {
+		return 0
+	}
+	var order binary.ByteOrder
+	switch string(tiff[:4]) {
+	case "II*\x00":
+		order = binary.LittleEndian
+	case "MM\x00*":
+		order = binary.BigEndian
+	default:
+		return 0
+	}
+	// The first directory: a count, then 12 bytes per entry (tag, type, number of
+	// values, value).
+	directory := int64(order.Uint32(tiff[4:]))
+	if directory+2 > int64(len(tiff)) {
+		return 0
+	}
+	entries := tiff[directory+2:]
+	for n := order.Uint16(tiff[directory:]); n > 0 && len(entries) >= 12; n-- {
+		if order.Uint16(entries) == 0x0112 {
+			const short = 3 // a 16-bit number
+			if v := order.Uint16(entries[8:]); order.Uint16(entries[2:]) == short && order.Uint32(entries[4:]) == 1 && v <= 8 {
+				return int(v)
+			}
+			return 0
+		}
+		entries = entries[12:]
+	}
+	return 0
 }
 
 // photoBudget reads only the image header and returns the decoder memory a
@@ -325,7 +402,8 @@ type jpegComponent struct {
 // jpegInfo is what the decoder sizes its buffers by: the start-of-frame
 // header, and the markers that decide whether a three-component file is
 // converted to RGB. complete reports that the walk reached the end of the
-// image; the color markers of an unread tail are unknown.
+// image; the color markers of an unread tail are unknown. orientation is the
+// first one noted (exifOrientation), which the decoder ignores.
 type jpegInfo struct {
 	progressive   bool
 	width, height int
@@ -334,6 +412,7 @@ type jpegInfo struct {
 	adobe         bool
 	adobeRGB      bool
 	complete      bool
+	orientation   int
 }
 
 // convertsToRGB mirrors the decoder's choice, which it makes after the last
@@ -375,9 +454,9 @@ func (f jpegInfo) flex(maxH, maxV int) bool {
 // does: fill bytes, stray non-marker bytes and standalone markers are skipped,
 // every other segment by its length, and a scan's entropy-coded data up to the
 // next real marker. It reads the start-of-frame segment the decoder accepts
-// (baseline, extended or progressive) and the JFIF and Adobe markers; like
-// the decoder, a later APP0 or APP14 overrides an earlier one. ok is false if
-// no frame header was found.
+// (baseline, extended or progressive), the JFIF and Adobe markers, and the EXIF
+// orientation; like the decoder, a later APP0 or APP14 overrides an earlier one.
+// ok is false if no frame header was found.
 func jpegHeaders(raw []byte) (info jpegInfo, ok bool) {
 	if len(raw) < 2 || raw[0] != 0xff || raw[1] != 0xd8 {
 		return info, false
@@ -416,6 +495,8 @@ func jpegHeaders(raw []byte) (info jpegInfo, ok bool) {
 			frame = true
 		case marker == 0xe0 && len(seg) >= 5:
 			info.jfif = string(seg[:5]) == "JFIF\x00"
+		case marker == 0xe1 && info.orientation == 0:
+			info.orientation = exifOrientation(seg)
 		case marker == 0xee && len(seg) >= 12 && string(seg[:5]) == "Adobe":
 			info.adobe, info.adobeRGB = true, seg[11] == 0
 		}

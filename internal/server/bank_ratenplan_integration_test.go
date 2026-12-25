@@ -295,7 +295,7 @@ func TestForeignCurrencyCSVRejectedAtPreviewAndCommitIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A token issued by a previous binary must pass the same parser at commit.
-	token, err := e.st.SaveImportUpload(e.ctx, store.ImportUploadPayment, uid, 0, raw)
+	token, err := e.st.SaveImportUpload(e.ctx, store.ImportUploadPayment, uid, 0, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,6 +328,11 @@ func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
 	if err := e.st.FinishPaymentImportBatch(e.ctx, batch, true); err != nil {
 		t.Fatal(err)
 	}
+	run, err := e.st.StartPaymentImport(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.End()
 	target := "/payments/import/batches/" + itoa64(batch)
 	unbookable := credit
 	unbookable.YearID = -1
@@ -342,7 +347,7 @@ func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/payments/import", nil)
-			s.commitPaymentImportBatch(w, r, batch, ids, tc.rows)
+			s.commitPaymentImportBatch(w, r, run, batch, ids, tc.rows, nil)
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != target {
 				t.Fatalf("recovered batch response = %d, location %q", w.Code, w.Header().Get("Location"))
 			}
@@ -351,7 +356,7 @@ func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
 	invalid := credit
 	invalid.Txn.Amount = decimal.Zero
 	w := httptest.NewRecorder()
-	s.commitPaymentImportBatch(w, httptest.NewRequest(http.MethodPost, "/payments/import", nil), batch, ids, []paymentImportRow{invalid})
+	s.commitPaymentImportBatch(w, httptest.NewRequest(http.MethodPost, "/payments/import", nil), run, batch, ids, []paymentImportRow{invalid}, nil)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected store failure returned %d", w.Code)
 	}

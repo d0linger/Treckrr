@@ -65,7 +65,7 @@
 				<button class="btn btn--ghost stepper__btn" type="button" data-hours-step="0.25" aria-label="Viertelstunde mehr">+</button>
 			</span></label>
 	</div>
-	{{if .Base.HasBillingRule}}<p class="muted small" data-booking-catalog-rate data-billing-rule-note>Abrechnung laut Grundlage: Maschinenstunden {{if .Base.BillingIncrementH.IsPositive}}auf {{num .Base.BillingIncrementH}} h aufgerundet{{end}}{{if and .Base.BillingIncrementH.IsPositive .Base.MinimumH.IsPositive}}, {{end}}{{if .Base.MinimumH.IsPositive}}mindestens {{num .Base.MinimumH}} h je Einsatz{{end}}. Mannstunden bleiben genau.</p>{{end}}
+	{{if .Base.HasBillingRule}}<p class="muted small" data-booking-catalog-rate data-billing-rule-note>Abrechnung laut Grundlage: Maschinenstunden {{template "billing-rule" .Base}}. Mannstunden bleiben genau.</p>{{end}}
 	{{with .PriceTermToday}}<p class="muted small" data-booking-catalog-rate data-price-term-note>Preisvereinbarung mit {{$.Neighbor.Name}}: eigene Maschinenstunden abzgl. {{num .DiscountPct}} % {{.Label}} (maßgeblich ist das Buchungsdatum).</p>{{end}}
 	<details class="disclosure form-details" data-booking-panel="equipment:out" data-meter {{if index $v "meter_start"}}open{{end}}>
 		<summary>Betriebsstundenzähler <span class="muted small">optional, mit Traktor</span></summary>
@@ -122,7 +122,7 @@
 		<label class="field" data-field-text {{if ne $fieldSel "other"}}hidden{{end}}><span>Feldname</span><input class="input" name="field_label" maxlength="100" value="{{index $v "field_label"}}" placeholder="z. B. Wiese am Bach"></label>
 	</div>
 	<label class="field"><span>Tätigkeit / Beschreibung</span><input class="input" name="task_label" maxlength="100" value="{{index $v "task_label"}}" placeholder="z. B. Mähen oder Materialkosten" data-booking-task {{if or (eq $kind "quantity") (eq $kind "fixed")}}required{{end}}><span class="sr-only" data-booking-task-help></span></label>
-	<details class="disclosure form-details" {{if index $v "note"}}open{{end}}><summary>Weitere Angaben <span class="muted small">optional</span></summary><label class="field"><span>Notiz / Belegreferenz</span><input class="input" name="note" maxlength="2000" value="{{index $v "note"}}"></label>{{if and (not .BookingEdit) (not .BookingCopy)}}<button class="btn btn--ghost btn--xs" type="button" data-defaults-reset>Gemerkte Vorgaben löschen</button>{{end}}</details>
+	<details class="disclosure form-details" {{if index $v "note"}}open{{end}}><summary>Weitere Angaben <span class="muted small">optional</span></summary><label class="field"><span>Notiz / Belegreferenz</span><input class="input" name="note" maxlength="500" value="{{index $v "note"}}"></label>{{if and (not .BookingEdit) (not .BookingCopy)}}<button class="btn btn--ghost btn--xs" type="button" data-defaults-reset>Gemerkte Vorgaben löschen</button>{{end}}</details>
 	{{if and (not .BookingEdit) (not .BookingLocked)}}<details class="disclosure form-details" data-booking-panel="equipment:out labor:out quantity:out fixed:out" data-signature-panel>
 		<summary>Unterschrift vor Ort <span class="muted small">optional</span></summary>
 		{{template "signature-pad" .}}

@@ -71,7 +71,7 @@ func (r *mockPaymentRows) Columns() []string {
 	case strings.Contains(r.query, "p.deleted_at,"):
 		return []string{"billing_year_id", "neighbor_id", "amount", "paid_on", "method", "deleted_at", "imported", "reversal"}
 	case strings.Contains(r.query, "FROM payments"):
-		return []string{"id", "billing_year_id", "neighbor_id", "amount", "paid_on", "note", "method", "invoice_id", "number", "batch_id", "reversal", "created_at"}
+		return []string{"id", "billing_year_id", "neighbor_id", "amount", "paid_on", "note", "method", "invoice_id", "number", "batch_id", "linked", "reversal", "reversed", "created_at"}
 	default:
 		return []string{"id"}
 	}
@@ -116,7 +116,7 @@ func (r *mockPaymentRows) Next(dest []driver.Value) error {
 			0,
 			time.UTC,
 		)
-		copy(dest, []driver.Value{int64(1), int64(1), int64(1), "100.00", date, "note", "bar", nil, "", nil, false, date})
+		copy(dest, []driver.Value{int64(1), int64(1), int64(1), "100.00", date, "note", "bar", nil, "", nil, false, false, false, date})
 	default:
 		dest[0] = int64(1)
 	}

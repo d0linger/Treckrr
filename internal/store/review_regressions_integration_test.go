@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -138,7 +139,11 @@ func TestRateImportPreservesCaseDistinctRigPartsAndOwnCostsIntegration(t *testin
 		}
 		list.Machines = append(list.Machines, store.RateMachine{Name: name, Width: decimal.NewFromInt(2), CostPerAB: decimal.NewFromInt(5), Active: true})
 	}
-	result, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", list, base)
+	seen, err := st.BaseRevision(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", list, base, seen)
 	if err != nil || result.Gespanne != 2 {
 		t.Fatalf("import rigs: %+v %v", result, err)
 	}
@@ -152,5 +157,127 @@ func TestRateImportPreservesCaseDistinctRigPartsAndOwnCostsIntegration(t *testin
 		if part != name || !cost.Equal(decimal.NewFromInt(int64(i+1))) {
 			t.Fatalf("case-distinct catalog changed: %q -> %q, own cost %s", name, part, cost)
 		}
+	}
+}
+
+// TestRateImportRefusesChangedSourceIntegration: the operator confirmed the
+// comparison basis as it was. A change since then must not come along unseen.
+func TestRateImportRefusesChangedSourceIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx := t.Context()
+	base, err := st.CreateEmptyBase(ctx, 2020, "Synthetic source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := st.BaseRevision(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(change string) {
+		t.Helper()
+		if _, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", store.RateList{}, base, seen); !errors.Is(err, store.ErrBaseChanged) {
+			t.Errorf("copy after %s = %v, want ErrBaseChanged", change, err)
+		}
+	}
+	if err := st.UpdateBaseBillingRule(ctx, base, dec("0.25"), dec("1")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a change")
+	if seen, err = st.BaseRevision(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateGespann(ctx, base, "Synthetic rig", nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	refused("a new rig")
+	if seen, err = st.BaseRevision(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", store.RateList{}, base, seen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(ctx, `DELETE FROM price_bases WHERE id=$1`, base); err != nil {
+		t.Fatal(err)
+	}
+	refused("the deletion")
+	var copies int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM price_bases WHERE name='Synthetic import'`).Scan(&copies); err != nil || copies != 1 {
+		t.Errorf("%d copies (%v), want 1", copies, err)
+	}
+}
+
+// TestBaseCopyTakesOneStateIntegration: a rig that changes while its basis is
+// being copied comes along as it was before, with all of its machines.
+func TestBaseCopyTakesOneStateIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clone func(ctx context.Context, st *store.Store, base int64, seen string) (int64, error)
+	}{
+		{"with new rates", func(ctx context.Context, st *store.Store, base int64, seen string) (int64, error) {
+			created, err := st.CreateBaseFromRateList(ctx, 2021, "Synthetic import", store.RateList{Machines: []store.RateMachine{
+				{Name: "Mower", Width: dec("2"), CostPerAB: dec("6"), Active: true}}}, base, seen)
+			return created.BaseID, err
+		}},
+		{"as it is", func(ctx context.Context, st *store.Store, base int64, _ string) (int64, error) {
+			return st.CloneBase(ctx, base, 2021, "Synthetic copy")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, pool := scratchStore(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			base, err := st.CreateEmptyBase(ctx, 2020, "Synthetic source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mower, err := st.CreateMachine(ctx, base, "Mower", dec("2"), dec("5"), "", 0, dec("0"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig, err := st.CreateGespann(ctx, base, "As confirmed", nil, nil, []int64{mower}, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, err := st.BaseRevision(ctx, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder, err := pool.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback() }()
+			var holderPID int
+			if err := holder.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.ExecContext(ctx, `LOCK TABLE machines IN SHARE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			type outcome struct {
+				base int64
+				err  error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				id, err := tc.clone(ctx, st, base, seen)
+				done <- outcome{id, err}
+			}()
+			waitForDatabaseBlock(t, ctx, pool, holderPID) // it writes the machines, the rigs come later
+			if err := st.UpdateGespann(ctx, base, rig, "Changed meanwhile", nil, nil, []int64{mower}, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := holder.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			rigs, err := st.ListGespanne(ctx, got.base)
+			if err != nil || len(rigs) != 1 || rigs[0].Name != "As confirmed" || len(rigs[0].MachineIDs) != 1 {
+				t.Errorf("rigs of the copy = %+v (%v), want the confirmed one with its machine", rigs, err)
+			}
+		})
 	}
 }

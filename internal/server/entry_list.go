@@ -431,7 +431,7 @@ func (s *Server) handlePaymentCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.ImportBatchID != nil || p.Reversal {
-		s.setFlash(w, r, "error", "Importierte Zahlungen können nicht dupliziert werden. Verwende bei Bedarf die Gegenbuchung im Importjournal.")
+		s.setFlash(w, r, "error", "Importierte Zahlungen können nicht dupliziert werden. Korrigiert werden sie im Importjournal.")
 		redirect(w, r, neighborURL(p.NeighborID, p.BillingYearID))
 		return
 	}

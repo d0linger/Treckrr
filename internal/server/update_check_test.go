@@ -15,19 +15,44 @@ func TestNewerRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		current, latest string
-		want            bool
+		newer, known    bool
 	}{
-		{"v1.4.2", "v1.5.0", true},
-		{"v1.4.2", "1.4.10", true},
-		{"v1.4.2", "v1.4.2", false},
-		{"v1.5.0", "v1.4.9", false},
-		{"v2.0.0-rc1", "v2.0.0", false},
-		{"dev", "v9.9.9", false},
-		{"abc1234567*", "v1.0.0", false},
-		{"v1.4.2", "latest", false},
+		{"v1.4.2", "v1.5.0", true, true},
+		{"v1.4.2", "1.4.10", true, true},
+		{"v1.4.2", "v1.4.2", false, true},
+		{"v1.5.0", "v1.4.9", false, true},
+		{"v2.0.0-rc1", "v2.0.0", true, true},
+		{"v2.0.0-rc1", "v1.9.0", false, true},
+		{"dev", "v9.9.9", false, false},
+		{"abc1234567*", "v1.0.0", false, false},
+		{"v1.4.2", "latest", false, false},
+		{"v1.4.2", "v2.0.0-rc1", false, false},
+		// What Go calls a build of a commit without a tag, or with local changes.
+		{"v0.0.0-20261224150405-0a1b2c3d4e5f+dirty", "v1.0.0", false, false},
+		{"v1.4.3-0.20261224150405-0a1b2c3d4e5f", "v1.4.2", false, false},
+		{"v1.4.2+dirty", "v1.4.2", false, false},
 	} {
-		if got := newerRelease(tc.current, tc.latest); got != tc.want {
-			t.Errorf("newerRelease(%q, %q) = %v, want %v", tc.current, tc.latest, got, tc.want)
+		if newer, known := newerRelease(tc.current, tc.latest); newer != tc.newer || known != tc.known {
+			t.Errorf("newerRelease(%q, %q) = %v, %v, want %v, %v", tc.current, tc.latest, newer, known, tc.newer, tc.known)
+		}
+	}
+}
+
+// TestUpdateLine never calls a build current that could not be compared.
+func TestUpdateLine(t *testing.T) {
+	previous := releaseVersion
+	t.Cleanup(func() { releaseVersion = previous })
+	for current, want := range map[string]systemCheck{
+		"v1.4.2":      {Value: "Neue Version v1.5.0 verfügbar", Tone: "warn"},
+		"v1.5.0":      {Value: "aktuell (neueste Veröffentlichung v1.5.0)", Tone: "ok"},
+		"dev-0a1b2c3": {Value: "nicht vergleichbar mit der neuesten Veröffentlichung v1.5.0", Tone: "ok"},
+	} {
+		releaseVersion = current
+		s := &Server{cfg: &config.Config{UpdateCheck: true}}
+		s.updates.latest, s.updates.url = "v1.5.0", "https://example.invalid/release"
+		want.Area, want.Label, want.Href = "Betrieb", "Update-Hinweis", s.updates.url
+		if got := s.updateStatus().check(); got != want {
+			t.Errorf("%s: %+v, want %+v", current, got, want)
 		}
 	}
 }

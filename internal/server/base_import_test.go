@@ -94,3 +94,25 @@ func TestDiffRateListAgainstSource(t *testing.T) {
 		t.Errorf("statuses %q %q", p.Rows[3].Status, p.Rows[1].Status)
 	}
 }
+
+// TestRateListFingerprint: a browser submits the list with other line ends than
+// the uploaded file. The preview must still count as the one that was shown.
+func TestRateListFingerprint(t *testing.T) {
+	preview := func(raw, amount string) string {
+		rows, fileErr := parseRateList([]byte(raw))
+		if fileErr != "" {
+			t.Fatal(fileErr)
+		}
+		p := diffRateList(rows, nil, nil, nil)
+		p.FuelAdjustments = []models.FuelAdjustment{{Label: "Diesel", AmountPerH: decimal.RequireFromString(amount)}}
+		return p.fingerprint()
+	}
+	list := "Art;Name;Kosten je PS·h\nBelastungsstufe;\"zwei\nZeilen\";0,1\n"
+	shown := preview(list, "4")
+	if preview(strings.ReplaceAll(list, "\n", "\r\n"), "4") != shown {
+		t.Error("other line ends count as a change")
+	}
+	if preview(strings.Replace(list, "0,1", "0,2", 1), "4") == shown || preview(list, "5") == shown {
+		t.Error("another rate or surcharge does not count as a change")
+	}
+}

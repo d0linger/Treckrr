@@ -38,6 +38,53 @@ func TestRecurringWithDeletedEquipmentIntegration(t *testing.T) {
 	}
 }
 
+// TestRecurringWithOneDeletedMachineIntegration: a series whose template names two
+// machines goes on at its price after one of them was deleted. "Neu berechnen"
+// must not take the missing machine off that price.
+func TestRecurringWithOneDeletedMachineIntegration(t *testing.T) {
+	ctx := t.Context()
+	st, pool, yearID, neighborID := scratchBookingFixtureYear(t, time.Now().Year())
+	year, err := st.GetBillingYear(ctx, yearID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tractorID, err := st.CreateTractor(ctx, year.BaseID, "T1", "", dec("100"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadID, err := st.CreateLoadLevel(ctx, year.BaseID, "mittel", dec("0.30"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineID, err := st.CreateMachine(ctx, year.BaseID, "Wender", dec("2"), dec("5"), "Sonstige", 1, dec("0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 100 PS × 0,30 + 10 € for the "Wender" + 10 € for a "Schwader" that is gone.
+	for _, rest := range []string{
+		fmt.Sprintf(`"tractor_id":%d,"load_level_id":%d,"tractor_label":"T1","load_label":"mittel","hourly_rate":"50","cost":"100"`, tractorID, loadID),
+		`"hourly_rate":"20","cost":"40"`,
+	} {
+		template := fmt.Sprintf(`{"unit":"h","hours":"2","task_label":"Schwaden","machine_labels":"Schwader, Wender","machine_ids":[904,%d],%s}`, machineID, rest)
+		if _, err := pool.ExecContext(ctx, `INSERT INTO recurring_entries (neighbor_id,template,interval_kind,next_run) VALUES ($1,$2::jsonb,'weekly',$3)`,
+			neighborID, template, time.Now().Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := st.RunDueRecurring(ctx); err != nil || n != 2 {
+		t.Fatalf("run = %d, %v, want two bookings", n, err)
+	}
+	rows, err := st.RecalcPreview(ctx, yearID, &neighborID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("preview = %d rows, %v", len(rows), err)
+	}
+	for _, r := range rows {
+		if r.Changed || !r.NewCost.Equal(r.OldCost) {
+			t.Errorf("a booking of %s € would be recalculated to %s € without its deleted machine", r.OldCost, r.NewCost)
+		}
+	}
+}
+
 // TestRecurringRepeatAfterDeletionIntegration: today's booking of a series stays
 // recognized after the rig and a helper it was booked with were deleted.
 func TestRecurringRepeatAfterDeletionIntegration(t *testing.T) {

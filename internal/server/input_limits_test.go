@@ -1,18 +1,121 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 
 	"github.com/d0linger/treckrr/internal/config"
 	"github.com/d0linger/treckrr/internal/models"
 )
+
+// formField is an input or a textarea of a page.
+type formField struct {
+	page, tag string
+	method    string // of its form
+	attr      map[string]string
+}
+
+// formFields lists the fields of all pages.
+func formFields(t *testing.T) (fields []formField) {
+	t.Helper()
+	pages, err := filepath.Glob("../web/templates/*.html")
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("%d templates, err=%v", len(pages), err)
+	}
+	for _, page := range pages {
+		raw, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		method, limits := "", 0
+		for tokens := html.NewTokenizer(bytes.NewReader(raw)); tokens.Next() != html.ErrorToken; {
+			tag := tokens.Token()
+			attr := make(map[string]string, len(tag.Attr))
+			for _, a := range tag.Attr {
+				attr[a.Key] = a.Val
+			}
+			switch tag.Data {
+			case "form":
+				method = attr["method"] // none at its end
+			case "input", "textarea":
+				if tag.Type != html.EndTagToken {
+					fields = append(fields, formField{filepath.Base(page), tag.Data, method, attr})
+				}
+				if _, limited := attr["maxlength"]; limited {
+					limits++
+				}
+			}
+		}
+		if n := bytes.Count(raw, []byte("maxlength=")); n != limits {
+			t.Errorf("%s: %d of its %d limits belong to a field", filepath.Base(page), limits, n)
+		}
+	}
+	return fields
+}
+
+// TestFormsAllowNoMoreThanTheServerTakes compares every maxlength of the pages
+// with maxNoteLen, the longest free text any handler takes.
+func TestFormsAllowNoMoreThanTheServerTakes(t *testing.T) {
+	for _, field := range formFields(t) {
+		limit, limited := field.attr["maxlength"]
+		if n, err := strconv.Atoi(limit); limited && (err != nil || n > maxNoteLen) {
+			t.Errorf("%s: %q allows %q characters, the server takes %d", field.page, field.attr["name"], limit, maxNoteLen)
+		}
+	}
+}
+
+// TestFormOffersKnownUnits: an erasure replaces every unit that is not known.
+func TestFormOffersKnownUnits(t *testing.T) {
+	page, err := os.ReadFile("../web/templates/booking_form.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, units, _ := strings.Cut(string(page), `name="unit" data-unit>`)
+	units, _, _ = strings.Cut(units, "</select>")
+	offered := regexp.MustCompile(`<option value="([^"]+)"`).FindAllStringSubmatch(units, -1)
+	if len(offered) < 6 {
+		t.Fatalf("the form offers %q", offered)
+	}
+	for _, option := range offered {
+		if unit := option[1]; unit != "__custom" && !slices.Contains(models.KnownUnits, unit) {
+			t.Errorf("the form offers %q, which is not a known unit", unit)
+		}
+	}
+}
+
+// TestEveryFreeTextFieldHasALimit: without a maxlength the page takes any text,
+// and the server refuses it only after everything was typed.
+func TestEveryFreeTextFieldHasALimit(t *testing.T) {
+	// Not kept as typed: a repeated word, a schedule and a file.
+	exempt := []string{"confirm", "volume_cron", "s3_cron", "csv"}
+	for _, field := range formFields(t) {
+		attr := field.attr
+		if field.page == "login.html" || field.method != "post" && field.method != "dialog" ||
+			attr["inputmode"] == "decimal" || attr["inputmode"] == "numeric" {
+			continue
+		}
+		switch attr["type"] {
+		case "", "text", "email", "tel", "url", "search":
+			if attr["maxlength"] == "" && !slices.Contains(exempt, attr["name"]) {
+				t.Errorf("%s: <%s name=%q> has no maxlength", field.page, field.tag, attr["name"])
+			}
+		}
+	}
+}
 
 // TestInvoiceInputLimits rejects oversized values before any database work.
 func TestInvoiceInputLimits(t *testing.T) {

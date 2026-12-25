@@ -394,7 +394,10 @@
 		return flushing;
 	}
 
-	/** Booking history shown after a successful booking form submission. */
+	/**
+	 * Booking history shown after the answer to a booking form. A portal request
+	 * that is still open, because the booking was refused, opens its form again.
+	 */
 	function accountURL(f) {
 		var n = f.querySelector('[name="neighbor_id"]'), y = f.querySelector('[name="year_id"]');
 		var next = f.querySelector('[name="continue_booking"]'), view = next && next.value === "1" ? "booking" : "bookings";
@@ -406,6 +409,8 @@
 			if (direction) target += "&next_direction=" + encodeURIComponent(direction.value);
 			if (date) target += "&next_date=" + encodeURIComponent(date.value);
 		}
+		var request = f.querySelector('[name="portal_request"]');
+		if (request && request.value) target += "&anfrage=" + encodeURIComponent(request.value);
 		return target;
 	}
 	function rotateKeys(f) {

@@ -6,10 +6,14 @@ import (
 	"strings"
 )
 
-// trimmed returns the trimmed value of a form field.
+// trimmed returns the trimmed value of a form field, with a line break as one
+// character: the browser counts it as one for maxlength, but sends two (CR LF).
 func trimmed(r *http.Request, name string) string {
-	return strings.TrimSpace(r.FormValue(name))
+	return strings.TrimSpace(singleBreaks(r.FormValue(name)))
 }
+
+// singleBreaks makes texts comparable: those from earlier versions have CR LF.
+func singleBreaks(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
@@ -66,6 +70,21 @@ func neighborBookingsURL(id, yearID int64) string {
 func neighborPaymentsURL(id, yearID int64) string {
 	return neighborSectionURL(id, yearID, "payments")
 }
+
+// newBookingURL is the capture view of the account that a booking form names,
+// and of the portal request it answers. Apart from the request, the work would
+// be booked and the request would stay open.
+func newBookingURL(r *http.Request) string {
+	back := neighborBookingURL(formInt64(r, "neighbor_id"), formInt64(r, "year_id"))
+	if id := formInt64(r, "portal_request"); id > 0 {
+		back += "&anfrage=" + itoa64(id)
+	}
+	return back
+}
+
+// entryEditURL and ledgerEditURL open a stored booking or account posting.
+func entryEditURL(id int64) string  { return "/entries/" + itoa64(id) + "/edit" }
+func ledgerEditURL(id int64) string { return "/ledger/" + itoa64(id) + "/edit" }
 
 func pricesURL(baseID int64) string   { return "/prices" + baseQuery(baseID) }
 func gespanneURL(baseID int64) string { return "/gespanne" + baseQuery(baseID) }

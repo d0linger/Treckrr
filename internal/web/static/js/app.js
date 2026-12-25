@@ -19,6 +19,18 @@
 	}
 	window.TreckrrDialog = { trapFocus: trapDialogFocus };
 
+	/** Multiplies a quantity by a price and rounds to the cent like money.Amount on the server. Both factors
+	 * have at most four decimals, so they are multiplied as whole ten-thousandths: as floating point,
+	 * 1.25 × 45.98 falls just below half a cent and would lose that cent. What is left below a whole cent
+	 * comes from the last digits alone, because a number does not hold every product above 90 million. */
+	window.TreckrrMoney = {
+		amount: function (quantity, price) {
+			var units = Math.round(quantity * 10000), rate = Math.round(price * 10000), cent = 1000000;
+			var rest = (units % cent) * (rate % cent) % cent;
+			return (Math.round((units * rate - rest) / cent) + (rest * 2 >= cent ? 1 : 0)) / 100;
+		}
+	};
+
 	// Theme persistence: mirror the server-chosen theme into localStorage and
 	// re-apply it on pages that render without the cookie (login, offline, or a
 	// service-worker-cached shell). The cookie remains the primary mechanism.

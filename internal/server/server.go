@@ -296,6 +296,13 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 					return
 				}
 				limit = maxPhotoUpload
+			} else if r.URL.Path == "/payments/import" {
+				// The commit of a statement has a field or two for each of up to
+				// bankimport.MaxRows credits. Without a session, auth leads to the
+				// login page.
+				if s.currentUser(r) != nil {
+					limit = maxImportUpload
+				}
 			} else if isImportUploadPath(r.URL.Path) {
 				// The import previews take the statement or CSV itself (up to
 				// maxImportPayloadLen); same authenticated-only rule as photos.
@@ -328,7 +335,7 @@ func isBackupUploadPath(p string) bool {
 // maxImportUpload is the body allowance of the two import previews: the file
 // itself (maxImportPayloadLen, which the handlers enforce on the content) plus
 // headroom for the multipart framing and the few other form fields. The commits
-// that follow send only a token, so they stay under maxRequestBody.
+// that follow send a token instead of the file.
 const maxImportUpload = maxImportPayloadLen + 64<<10
 
 // isImportUploadPath reports the routes that receive an import file: the

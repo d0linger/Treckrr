@@ -21,12 +21,11 @@ type RetainedPayment struct {
 // ListRetainedPayments includes deleted_at so an access export cannot silently
 // omit records merely hidden from the ordinary payment history.
 func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int64) ([]RetainedPayment, error) {
+	// An import from before the journal (0067) has no counter-entry. On the wrong
+	// account it could only be deleted.
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.billing_year_id, p.neighbor_id, p.amount, p.paid_on, p.note,
-		        p.method, p.invoice_id, COALESCE(iv.number,''),
-		        (SELECT r.batch_id FROM payment_import_rows r
-		          WHERE r.payment_id=p.id OR r.reversal_payment_id=p.id LIMIT 1),
-		        p.reversal_of_payment_id IS NOT NULL, p.created_at, p.deleted_at, p.preferred_invoice_id
+		`SELECT `+paymentCols+`, p.deleted_at, p.preferred_invoice_id, p.deleted_at IS NOT NULL
+		        AND EXISTS (SELECT 1 FROM payment_imports i WHERE i.payment_id IS NULL AND i.imported_at=p.created_at)
 		   FROM payments p LEFT JOIN invoices iv ON iv.id=p.invoice_id
 		  WHERE p.billing_year_id=$1 AND p.neighbor_id=$2 ORDER BY p.paid_on, p.id`, yearID, neighborID)
 	if err != nil {
@@ -36,11 +35,11 @@ func (s *Store) ListRetainedPayments(ctx context.Context, yearID, neighborID int
 	out := []RetainedPayment{}
 	for rows.Next() {
 		var p RetainedPayment
-		if err := rows.Scan(&p.ID, &p.BillingYearID, &p.NeighborID, &p.Amount, &p.PaidOn, &p.Note,
-			&p.Method, &p.InvoiceID, &p.InvoiceNumber, &p.ImportBatchID, &p.Reversal, &p.Created,
-			&p.DeletedAt, &p.PreferredInvoiceID); err != nil {
+		var importDeleted bool
+		if err := rows.Scan(append(paymentDest(&p.Payment), &p.DeletedAt, &p.PreferredInvoiceID, &importDeleted)...); err != nil {
 			return nil, err
 		}
+		p.Reversed = p.Reversed || importDeleted
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -79,7 +78,8 @@ func (s *Store) ListNeighborInvoiceSourceExport(ctx context.Context, yearID, nei
 }
 
 // NeighborPaymentImportExport is the personal transaction metadata retained in
-// the payment-import journal for one neighbor.
+// the payment-import journal for one neighbor. Reference and payer are empty when
+// the credit may be somebody else's.
 type NeighborPaymentImportExport struct {
 	BatchID         int64           `json:"batch_id"`
 	RowNo           int             `json:"row_no"`
@@ -93,13 +93,19 @@ type NeighborPaymentImportExport struct {
 }
 
 // ListNeighborPaymentImportExport returns journal rows directly attributed to
-// the subject in a billing year, including unmatched business refusals.
+// the subject in a billing year, including unmatched business refusals. A credit
+// that was booked back was on the wrong account, and one that the operator chose
+// the account for and that was then refused may have been. A duplicate does not
+// tell what became of the first one.
 func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, neighborID int64) ([]NeighborPaymentImportExport, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT batch_id, row_no, transaction_date, amount, reference,
-		       payer_name, payer_iban, status, reason
-		  FROM payment_import_rows
-		 WHERE billing_year_id=$1 AND neighbor_id=$2 ORDER BY batch_id, row_no`, yearID, neighborID)
+		SELECT batch_id, row_no, transaction_date, amount,
+		       CASE WHEN own THEN reference ELSE '' END,
+		       CASE WHEN own THEN payer_name ELSE '' END,
+		       CASE WHEN own THEN payer_iban ELSE '' END, status, reason
+		  FROM payment_import_rows,
+		       LATERAL (SELECT status='booked' OR status NOT IN ('reversed','duplicate') AND match_method IN ($3,$4) AS own) credit
+		 WHERE billing_year_id=$1 AND neighbor_id=$2 ORDER BY batch_id, row_no`, yearID, neighborID, MatchReference, MatchIBAN)
 	if err != nil {
 		return nil, err
 	}
@@ -119,14 +125,16 @@ func (s *Store) ListNeighborPaymentImportExport(ctx context.Context, yearID, nei
 // NeighborRecurringExport is independent of billing-year membership: a stored
 // template may be the only remaining record for this neighbor.
 type NeighborRecurringExport struct {
-	ID           int64                `json:"id"`
-	Template     models.RecurTemplate `json:"template"`
-	IntervalKind string               `json:"interval_kind"`
-	NextRun      time.Time            `json:"next_run"`
-	EndsOn       *time.Time           `json:"ends_on,omitempty"`
-	Active       bool                 `json:"active"`
-	CreatedAt    time.Time            `json:"created_at"`
-	LastRunAt    *time.Time           `json:"last_run_at,omitempty"`
+	ID       int64                 `json:"id"`
+	Template *models.RecurTemplate `json:"template,omitempty"`
+	// RawTemplate is the stored JSON of a template that cannot be read.
+	RawTemplate  json.RawMessage `json:"raw_template,omitempty"`
+	IntervalKind string          `json:"interval_kind"`
+	NextRun      time.Time       `json:"next_run"`
+	EndsOn       *time.Time      `json:"ends_on,omitempty"`
+	Active       bool            `json:"active"`
+	CreatedAt    time.Time       `json:"created_at"`
+	LastRunAt    *time.Time      `json:"last_run_at,omitempty"`
 }
 
 // ListNeighborRecurringExport scopes templates directly to the subject, including
@@ -147,8 +155,10 @@ func (s *Store) ListNeighborRecurringExport(ctx context.Context, neighborID int6
 			&rule.Active, &rule.CreatedAt, &rule.LastRunAt); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(blob, &rule.Template); err != nil {
-			return nil, err
+		if template, err := decodeRecurTemplate(blob); err == nil {
+			rule.Template = &template
+		} else {
+			rule.RawTemplate = blob
 		}
 		out = append(out, rule)
 	}

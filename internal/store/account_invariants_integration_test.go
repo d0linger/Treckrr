@@ -375,8 +375,8 @@ func TestRecalcCannotCommitAfterInvoiceFreeze(t *testing.T) {
 	}
 	recalcDone := make(chan recalcResult, 1)
 	go func() {
-		updated, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
-		recalcDone <- recalcResult{updated: updated, err: err}
+		result, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
+		recalcDone <- recalcResult{updated: result.Updated, err: err}
 	}()
 	waitForLockWaiters(t, ctx, pool, holderPID, 2)
 	if err := holder.Commit(); err != nil {
@@ -470,7 +470,7 @@ func TestRecalcWaitsForPriceEdits(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, _, _, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
+		_, err := st.ApplyRecalc(ctx, yearID, &neighborID, "")
 		done <- err
 	}()
 	waitForDatabaseBlock(t, ctx, pool, backendPID)

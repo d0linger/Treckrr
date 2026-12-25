@@ -165,6 +165,7 @@ const (
 	msgBookingDate        = "Bitte ein gültiges Datum eingeben."
 	msgMoneyCents         = "Bitte einen Betrag mit höchstens zwei Nachkommastellen eingeben."
 	msgFormKeyConflict    = "Dieses Formular wurde bereits mit anderen Angaben gespeichert — bitte die Seite neu laden und erneut erfassen."
+	msgImportedPayment    = "Importierte Zahlungen werden im Importjournal korrigiert: mit „Gegenbuchen“ oder, wenn sie nur verknüpft sind, mit „Verknüpfung lösen“."
 	msgLedgerTransferEdit = "Ein Übertrag kann nicht einseitig geändert werden — bitte den Übertrag als Ganzes stornieren oder rückgängig machen und neu übernehmen."
 )
 
@@ -183,7 +184,7 @@ func (s *Server) handlePaymentDelete(w http.ResponseWriter, r *http.Request) {
 	deleted, err := s.store.DeletePayment(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrImportedPaymentImmutable):
-		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
+		s.setFlash(w, r, "error", msgImportedPayment)
 	case err != nil:
 		s.flashFailure(w, r, "Löschen fehlgeschlagen.", err)
 	case deleted:
@@ -387,7 +388,7 @@ func (s *Server) handlePaymentEditForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p.ImportBatchID != nil || p.Reversal {
-		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
+		s.setFlash(w, r, "error", msgImportedPayment)
 		redirect(w, r, neighborPaymentsURL(p.NeighborID, p.BillingYearID))
 		return
 	}
@@ -461,7 +462,7 @@ func (s *Server) handlePaymentUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.UpdatePayment(r.Context(), id, amount, paidOn, note, paymentMethod(r))
 	if errors.Is(err, store.ErrImportedPaymentImmutable) {
-		s.setFlash(w, r, "error", "Importierte Zahlungen werden im Importjournal durch eine Gegenbuchung korrigiert.")
+		s.setFlash(w, r, "error", msgImportedPayment)
 		redirect(w, r, back)
 		return
 	}

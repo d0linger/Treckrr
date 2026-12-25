@@ -50,18 +50,7 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.DemoMode {
 		add("Betrieb", "Übungsinstanz", "DEMO_MODE aktiv: Beispieldaten, kein Versand", "warn", "")
 	}
-	switch {
-	case !updates.Enabled:
-		add("Betrieb", "Update-Hinweis", "aus (UPDATE_CHECK=true schaltet ihn ein)", "ok", "")
-	case updates.Error != "":
-		add("Betrieb", "Update-Hinweis", "Abfrage fehlgeschlagen: "+updates.Error, "warn", "")
-	case updates.Latest == "":
-		add("Betrieb", "Update-Hinweis", "noch nicht abgefragt", "ok", "")
-	case updates.Newer:
-		add("Betrieb", "Update-Hinweis", "Neue Version "+updates.Latest+" verfügbar", "warn", updates.URL)
-	default:
-		add("Betrieb", "Update-Hinweis", "aktuell (neueste Veröffentlichung "+updates.Latest+")", "ok", updates.URL)
-	}
+	checks = append(checks, updates.check())
 
 	add("Datenbank", "PostgreSQL", info.PostgresVersion, "ok", "")
 	add("Datenbank", "Größe", humanSize(info.DatabaseBytes), "ok", "")

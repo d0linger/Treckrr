@@ -12,7 +12,16 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-var hiddenFieldRe = regexp.MustCompile(`<input type="hidden" name="(year|name|source_base_id|csv)" value="([^"]*)">`)
+var hiddenFieldRe = regexp.MustCompile(`<input type="hidden" name="(year|name|source_base_id|csv|preview)" value="([^"]*)">`)
+
+// rateImportForm is what the preview of a rate list submits to create the basis.
+func rateImportForm(page string) url.Values {
+	form := url.Values{}
+	for _, m := range hiddenFieldRe.FindAllStringSubmatch(page, -1) {
+		form.Set(m[1], html.UnescapeString(m[2]))
+	}
+	return form
+}
 
 // TestBaseUpliftIntegration raises the env basis' load-level rates by 10 %
 // and leaves machines alone: the preview shows only that change, and the
@@ -39,10 +48,7 @@ func TestBaseUpliftIntegration(t *testing.T) {
 	if strings.Contains(plain, "Kosten je m·h 5 →") {
 		t.Fatal("machines must stay unchanged without a machine percentage")
 	}
-	form := url.Values{}
-	for _, m := range hiddenFieldRe.FindAllStringSubmatch(preview, -1) {
-		form.Set(m[1], html.UnescapeString(m[2]))
-	}
+	form := rateImportForm(preview)
 	if form.Get("csv") == "" {
 		t.Fatal("preview form carries no rate list")
 	}

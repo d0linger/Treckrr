@@ -71,11 +71,21 @@ func (s *Store) LatestBillingYear(ctx context.Context) (*models.BillingYear, err
 
 // CreateBillingYear inserts a new billing year bound to a basis.
 func (s *Store) CreateBillingYear(ctx context.Context, year int, baseID int64, label string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockNewYears(ctx, tx); err != nil {
+		return 0, err
+	}
 	var id int64
-	err := s.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO billing_years (year, base_id, label) VALUES ($1,$2,$3) RETURNING id`,
-		year, baseID, label).Scan(&id)
-	return id, err
+		year, baseID, label).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // UpdateBillingYear changes the basis and label of a billing year.

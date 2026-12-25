@@ -22,12 +22,16 @@
 	var catalogEquipment = function () { return kind.value === "equipment" && mode.value !== "free"; };
 	var standard = function () { return catalogEquipment() || key() === "quantity:out"; };
 	var positive = function (n) { return Number.isFinite(n) && n > 0; };
-	var round = function (n) { return Math.round((n + Number.EPSILON) * 100) / 100; };
+	var amountOf = window.TreckrrMoney.amount;
+	var round = function (n) { return amountOf(1, n); };
 	var fmt = function (n) { return n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €"; };
 	var rowField = function (row, name) { return row.querySelector('[name="' + name + '"]'); };
 	var personRows = function () { return Array.from(rows.querySelectorAll("[data-person-row]")); };
 	var activeRows = function () { return personRows().filter(function (row) { return !row.hidden; }); };
 	var populated = function (row) { return ["person_id", "person_name", "person_hours", "person_rate"].some(function (name) { return !!rowField(row, name).value.trim(); }); };
+	// The server fills an empty rate with the one agreed before, as long as the
+	// booked person stays the same, and else with the person's master rate.
+	var defaultRate = function (row, option) { return Number(Number(rowField(row, "person_row_id").value) > 0 && option.defaultSelected ? rowField(row, "person_rate").defaultValue : option.dataset.personRate); };
 	var snapshot = function (list) { return list.map(function (el) { return { value: el.value, checked: el.checked }; }); };
 	var restore = function (list, values) { list.forEach(function (el, i) { el.value = values[i].value; if (el.type === "radio" || el.type === "checkbox") el.checked = values[i].checked; }); };
 	var defaults = snapshot(controls);
@@ -103,12 +107,13 @@
 		field("gespann_id").required = kind.value === "equipment" && mode.value === "gespann" && !locked;
 		field("gespann_id").dispatchEvent(new CustomEvent("seg:sync"));
 		field("hours").required = kind.value === "equipment" && !locked;
-		field("hours").step = catalogEquipment() ? "0.001" : "0.0001";
-		field("hours").min = catalogEquipment() ? "0.001" : "0.0001";
+		var hoursStep = catalogEquipment() || (kind.value === "equipment" && direction() === "out") ? "0.001" : "0.0001";
+		field("hours").step = hoursStep;
+		field("hours").min = hoursStep;
 		field("task_label").required = (kind.value === "quantity" || kind.value === "fixed") && !locked;
 		form.querySelector("[data-booking-task-help]").textContent = kind.value === "equipment" ? "Optional – ohne Eingabe wird das gewählte Gespann oder Gefährt übernommen." : kind.value === "labor" ? "Optional – ohne Eingabe wird die gewählte Person übernommen." : "Bitte die Leistung oder Kostenposition beschreiben.";
 		form.querySelector("[data-booking-hours-label]").textContent = kind.value === "labor" ? "Standard-Mannstunden (optional)" : "Stunden";
-		form.querySelectorAll("[data-booking-catalog-rate]").forEach(function (node) { node.hidden = !catalogEquipment(); });
+		form.querySelectorAll("[data-booking-catalog-rate]").forEach(function (node) { node.hidden = !catalogEquipment() || (node.hasAttribute("data-price-term-note") && direction() !== "out"); });
 		form.querySelector("[data-person-heading]").textContent = kind.value === "labor" ? "Personen und Mannstunden" : "Personen mitbuchen";
 		form.querySelector("[data-person-help]").textContent = (kind.value === "equipment" || kind.value === "labor" ? "Leere Mannstunden übernehmen die Stunden oben. " : "Mannstunden bitte je Person eingeben. ") + "Der Stammsatz wird übernommen und kann je Person geändert werden.";
 		var own = direction() === "out", legacyFixed = own && kind.value === "fixed" && value("booking_form_version") !== "3";
@@ -142,7 +147,7 @@
 	function updatePreview(cost, rate, adjustment, billedHours, term) {
 		if (arguments.length) { machineCost = cost; machineRate = rate; machineAdjustment = adjustment || null; machineHours = billedHours || null; machineTerm = term || null; }
 		var lines = [], total = 0, valid = true;
-		var add = function (label, qty, price) { if (!positive(qty) || !positive(price)) { valid = false; return; } var amount = round(qty * price); total = round(total + amount); lines.push({ label: label, qty: qty, price: price, amount: amount }); };
+		var add = function (label, qty, price) { if (!positive(qty) || !positive(price)) { valid = false; return; } var amount = amountOf(qty, price); total = round(total + amount); lines.push({ label: label, qty: qty, price: price, amount: amount }); };
 		if (kind.value === "fixed") add("Material / Pauschale", 1, number("amount"));
 		else if (kind.value === "quantity") add("Mengenleistung · " + (unit.value === "__custom" ? value("unit_custom") : unit.value), number("quantity"), number("unit_price"));
 		else if (kind.value === "equipment") { if (catalogEquipment()) { if (positive(machineCost) && positive(machineRate)) add("Maschinenleistung" + (machineAdjustment && positive(machineAdjustment.amount) ? " inkl. " + machineAdjustment.label + " (+" + fmt(machineAdjustment.amount) + "/h)" : "") + (machineTerm ? " abzgl. " + machineTerm.pct.toLocaleString("de-DE") + " % " + machineTerm.label : ""), positive(machineHours) ? machineHours : number("hours"), machineRate); else valid = false; } else add(value("partner_label") || "Maschinenleistung", number("hours"), number("partner_rate")); }
@@ -151,7 +156,7 @@
 			var selected = rowField(row, "person_id"); if (selected.disabled || rowField(row, "person_state").value !== "active" || !populated(row)) return;
 			count++;
 			var option = selected.selectedOptions[0], name = selected.value ? option.textContent : rowField(row, "person_name").value.trim();
-			var rate = rowField(row, "person_rate").value ? numeric(rowField(row, "person_rate")) : selected.value ? Number(option.dataset.personRate) : 0;
+			var rate = rowField(row, "person_rate").value ? numeric(rowField(row, "person_rate")) : selected.value ? defaultRate(row, option) : 0;
 			var hours = rowField(row, "person_hours").value ? numeric(rowField(row, "person_hours")) : kind.value === "equipment" || kind.value === "labor" ? number("hours") : 0;
 			if (!name) valid = false; add("Mannstunden · " + name, hours, rate);
 		});

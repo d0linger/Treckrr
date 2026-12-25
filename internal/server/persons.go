@@ -25,13 +25,6 @@ import (
 // model. These legacy endpoints remain available for existing callers and the
 // dedicated travel surcharge; they do not reinterpret supplier counterclaims.
 
-const (
-	// Shared with the store, which books the same unit for a series' companion.
-	unitMannstunde = models.UnitMannstunde
-	unitAnfahrt    = "Anfahrt"
-	unitKm         = "km"
-)
-
 // handlePersons renders the Personenstamm.
 func (s *Server) handlePersons(w http.ResponseWriter, r *http.Request) {
 	persons, err := s.store.ListPersons(r.Context())
@@ -300,7 +293,7 @@ func (s *Server) handleMannstundenAdd(w http.ResponseWriter, r *http.Request) {
 	s.bookExtra(w, r, neighborID, yearID, &models.Entry{
 		Date:      date,
 		TaskLabel: "Mannstunden " + person.Name,
-		Unit:      unitMannstunde,
+		Unit:      models.UnitMannstunde,
 		Quantity:  hours,
 		UnitPrice: rate,
 		Cost:      cost,
@@ -377,7 +370,7 @@ func (s *Server) handleAnfahrtAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		cost := money.Amount(km, company.TravelPerKm)
 		e = &models.Entry{
-			Date: date, TaskLabel: "Anfahrt", Unit: unitKm,
+			Date: date, TaskLabel: "Anfahrt", Unit: models.UnitKm,
 			Quantity: km, UnitPrice: company.TravelPerKm, Cost: cost, Note: note,
 		}
 		detail = fmt.Sprintf("Anfahrt %s km × %s = %s €", km.String(), company.TravelPerKm.StringFixed(2), cost.StringFixed(2))
@@ -388,7 +381,7 @@ func (s *Server) handleAnfahrtAdd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e = &models.Entry{
-			Date: date, TaskLabel: "Anfahrtspauschale", Unit: unitAnfahrt,
+			Date: date, TaskLabel: "Anfahrtspauschale", Unit: models.UnitAnfahrt,
 			Quantity: decimal.NewFromInt(1), UnitPrice: company.TravelFlat, Cost: company.TravelFlat, Note: note,
 		}
 		detail = "Anfahrtspauschale " + company.TravelFlat.StringFixed(2) + " €"

@@ -31,7 +31,8 @@ var (
 )
 
 // PaymentImportRowInput is the immutable parsed and matched state captured
-// before a payment import starts writing individual payments.
+// before a payment import starts writing individual payments. A NeighborID
+// without a YearID says whom a credit on no account concerns, for the erasure.
 type PaymentImportRowInput struct {
 	RowNo                           int
 	TransactionHash                 string
@@ -84,9 +85,16 @@ type PaymentImportRow struct {
 	YearID, NeighborID, InvoiceID             int64
 }
 
-// Correctable reports whether the row has a booked payment without a counter-entry.
+// Linked reports whether the credit was linked to a payment recorded before.
+func (r PaymentImportRow) Linked() bool {
+	return r.Status == PaymentImportBooked && r.MatchMethod == matchMethodLink
+}
+
+// Correctable reports whether the import booked a payment that has no
+// counter-entry. A link is taken back instead: a counter-entry would take money
+// off the account that the import never put there.
 func (r PaymentImportRow) Correctable() bool {
-	return r.Status == PaymentImportBooked && r.PaymentID != 0 && r.ReversalPaymentID == 0
+	return r.Status == PaymentImportBooked && !r.Linked() && r.PaymentID != 0 && r.ReversalPaymentID == 0
 }
 
 // StatusLabel returns the operator-facing German row status.
@@ -444,13 +452,13 @@ func (s *Store) ReverseImportedPayment(ctx context.Context, rowID int64) (int64,
 	var amount decimal.Decimal
 	var paidOn time.Time
 	var invoiceID sql.NullInt64
-	var status string
+	var status, matchMethod string
 	var reversalID sql.NullInt64
 	err = tx.QueryRowContext(ctx, `
-		SELECT r.batch_id, r.row_no, r.status, r.reversal_payment_id, p.id, p.amount, p.paid_on, p.invoice_id
+		SELECT r.batch_id, r.row_no, r.status, r.match_method, r.reversal_payment_id, p.id, p.amount, p.paid_on, p.invoice_id
 		  FROM payment_import_rows r JOIN payments p ON p.id=r.payment_id
 		 WHERE r.id=$1 FOR UPDATE OF r, p`, rowID).Scan(
-		&batchID, &rowNo, &status, &reversalID, &paymentID, &amount, &paidOn, &invoiceID)
+		&batchID, &rowNo, &status, &matchMethod, &reversalID, &paymentID, &amount, &paidOn, &invoiceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -460,7 +468,7 @@ func (s *Store) ReverseImportedPayment(ctx context.Context, rowID int64) (int64,
 	if status == PaymentImportReversed || reversalID.Valid {
 		return 0, batchID, ErrImportAlreadyReversed
 	}
-	if status != PaymentImportBooked {
+	if status != PaymentImportBooked || matchMethod == matchMethodLink {
 		return 0, batchID, ErrNotFound
 	}
 	note := fmt.Sprintf("Korrektur Bankimport #%d / Position %d", batchID, rowNo)

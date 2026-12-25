@@ -2,7 +2,10 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
+	"github.com/d0linger/treckrr/internal/web"
 )
 
 // A rate list (Bemessungsgrundlage) arrives every few years and used to be typed
@@ -302,7 +306,34 @@ type rateListPreview struct {
 	Removed                    []rateRemoved
 	New, Changed, Same, Errors int
 	SourceName                 string
+	SourceRevision             string                  // of the comparison basis
+	FuelAdjustments            []models.FuelAdjustment // taken over from it
 	Valid                      bool
+}
+
+// FuelAdjustmentText names the surcharges that the new basis takes over.
+func (p rateListPreview) FuelAdjustmentText() string { return fuelAdjustmentText(p.FuelAdjustments) }
+
+// fingerprint names the dry run that the operator saw. Its form submits it, so a
+// change of the comparison basis does not slip into the confirmed list, not even
+// one that the page does not show, such as a cost model or a rig.
+func (p rateListPreview) fingerprint() string {
+	shown, _ := json.Marshal(p) // plain values only
+	sum := sha256.Sum256(shown)
+	return hex.EncodeToString(sum[:])
+}
+
+// fuelAdjustmentText lists surcharges as "Dieselzuschlag +4,20 €/h ab 01.01.2027".
+func fuelAdjustmentText(adjustments []models.FuelAdjustment) string {
+	parts := make([]string, 0, len(adjustments))
+	for _, a := range adjustments {
+		sign := ""
+		if a.AmountPerH.IsPositive() {
+			sign = "+"
+		}
+		parts = append(parts, a.Label+" "+sign+web.Money(a.AmountPerH)+"/h ab "+web.Date(a.EffectiveFrom))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // diffRateList marks every valid row as new, changed or unchanged against the
@@ -613,7 +644,7 @@ func (s *Server) handleBaseUpliftPreview(w http.ResponseWriter, r *http.Request)
 		redirect(w, r, "/bases#anpassen")
 		return
 	}
-	s.renderRateImport(w, r, req, preview)
+	s.renderRateImport(w, r, req, preview, false)
 }
 
 // rateImportRequest is the form shared by preview and commit.
@@ -676,12 +707,22 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		loads    []models.LoadLevel
 		tractors []models.Tractor
 		machines []models.Machine
+		carried  []models.FuelAdjustment
 		source   string
+		revision string
 	)
 	if req.SourceID > 0 {
-		base, err := s.store.GetBase(r.Context(), req.SourceID)
-		if err != nil {
+		// The revision first, so that a change while the basis is read is noticed.
+		var base *models.PriceBase
+		var err error
+		if revision, err = s.store.BaseRevision(r.Context(), req.SourceID); err == nil {
+			base, err = s.store.GetBase(r.Context(), req.SourceID)
+		}
+		if errors.Is(err, store.ErrNotFound) {
 			return rateListPreview{}, "Die Vergleichsgrundlage existiert nicht mehr.", nil
+		}
+		if err != nil {
+			return rateListPreview{}, "", err
 		}
 		source = strconv.Itoa(base.Year) + " — " + base.Name
 		if loads, err = s.store.ListLoadLevels(r.Context(), req.SourceID); err != nil {
@@ -693,9 +734,14 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		if machines, err = s.store.ListMachines(r.Context(), req.SourceID); err != nil {
 			return rateListPreview{}, "", err
 		}
+		adjustments, err := s.store.ListFuelAdjustments(r.Context(), req.SourceID)
+		if err != nil {
+			return rateListPreview{}, "", err
+		}
+		carried = store.CarriedFuelAdjustments(adjustments, req.Year)
 	}
 	preview := diffRateList(rows, loads, tractors, machines)
-	preview.SourceName = source
+	preview.SourceName, preview.SourceRevision, preview.FuelAdjustments = source, revision, carried
 	return preview, "", nil
 }
 
@@ -716,12 +762,13 @@ func (s *Server) handleBaseImportPreview(w http.ResponseWriter, r *http.Request)
 		redirect(w, r, "/bases")
 		return
 	}
-	s.renderRateImport(w, r, req, preview)
+	s.renderRateImport(w, r, req, preview, false)
 }
 
-func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req rateImportRequest, preview rateListPreview) {
+// renderRateImport shows the dry run; outdated says that it replaces another one.
+func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req rateImportRequest, preview rateListPreview, outdated bool) {
 	data := s.newPage(w, r, "Preisliste prüfen", "bases")
-	data["Preview"] = preview
+	data["Preview"], data["Fingerprint"], data["Outdated"] = preview, preview.fingerprint(), outdated
 	data["ImportYear"] = req.Year
 	data["ImportName"] = req.Name
 	data["ImportSourceID"] = req.SourceID
@@ -730,7 +777,7 @@ func (s *Server) renderRateImport(w http.ResponseWriter, r *http.Request, req ra
 }
 
 // handleBaseImportCommit creates the new basis after re-validating the exact
-// text the preview showed.
+// text the preview showed, and only if it still yields that preview.
 func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.readRateImportRequest(w, r)
 	if !ok {
@@ -747,19 +794,28 @@ func (s *Server) handleBaseImportCommit(w http.ResponseWriter, r *http.Request) 
 		redirect(w, r, "/bases")
 		return
 	}
-	if !preview.Valid {
-		s.renderRateImport(w, r, req, preview)
+	if outdated := r.PostFormValue("preview") != preview.fingerprint(); outdated || !preview.Valid {
+		s.renderRateImport(w, r, req, preview, outdated)
 		return
 	}
-	result, err := s.store.CreateBaseFromRateList(r.Context(), req.Year, req.Name, rateList(preview.Rows), req.SourceID)
+	result, err := s.store.CreateBaseFromRateList(r.Context(), req.Year, req.Name, rateList(preview.Rows), req.SourceID, preview.SourceRevision)
+	if errors.Is(err, store.ErrBaseChanged) {
+		s.setFlash(w, r, "error", "Die Vergleichsgrundlage wurde gerade geändert. Es wurde nichts angelegt. Bitte die Vorschau neu erstellen.")
+		redirect(w, r, "/bases")
+		return
+	}
 	if err != nil {
 		s.serverError(w, "base import: create", err)
 		return
 	}
 	detail := req.Name + " · aus Preisliste: " + strconv.Itoa(preview.New) + " neu, " + strconv.Itoa(preview.Changed) +
 		" geändert, " + strconv.Itoa(preview.Same) + " unverändert, " + strconv.Itoa(len(preview.Removed)) + " entfallen"
-	s.audit(r, "import", "base", result.BaseID, detail)
 	msg := "Bemessungsgrundlage " + strconv.Itoa(req.Year) + " aus der Preisliste angelegt."
+	if carried := fuelAdjustmentText(result.FuelAdjustments); carried != "" {
+		detail += " · übernommen: " + carried
+		msg += " Übernommen: " + carried + "."
+	}
+	s.audit(r, "import", "base", result.BaseID, detail)
 	if result.Gespanne > 0 {
 		msg += " " + strconv.Itoa(result.Gespanne) + " Gespann(e) übernommen."
 	}

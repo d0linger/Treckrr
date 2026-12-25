@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/d0linger/treckrr/internal/db"
 )
 
 // ErrBusy rejects another large backup job before it allocates memory.
@@ -92,17 +94,11 @@ func (s *Service) acquireClusterWork(ctx context.Context, lost func()) (func(), 
 	if s.db == nil {
 		return func() {}, nil
 	}
-	conn, err := s.db.Conn(ctx)
+	conn, err := db.TryLock(ctx, s.db, backupWorkLeaseKey)
 	if err != nil {
 		return nil, err
 	}
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, backupWorkLeaseKey).Scan(&acquired); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	if !acquired {
-		_ = conn.Close()
+	if conn == nil {
 		return nil, ErrBusy
 	}
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -146,13 +142,9 @@ func (s *Service) acquireClusterWork(ctx context.Context, lost func()) (func(), 
 			_ = conn.Close()
 			return
 		}
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(releaseCtx, `SELECT pg_advisory_unlock($1)`, backupWorkLeaseKey); err != nil {
+		if err := db.Unlock(conn, backupWorkLeaseKey); err != nil {
 			slog.Error("backup: cluster work lease release failed", "err", err)
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
-		_ = conn.Close()
 	}, nil
 }
 

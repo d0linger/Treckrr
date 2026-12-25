@@ -256,6 +256,7 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 			"Fotos: Die angegebenen URLs benötigen eine interne Anmeldung. Berechtigte Fotos herunterladen und als Dateien sicher mitliefern; URLs allein sind keine vollständige Kopie.",
 			"E-Mail-Anhänge: Gespeicherte Dateien anhand der mail_outbox-ID und Anhangsmetadaten prüfen und separat sicher mitliefern; Anhangsbytes und technische SMTP-Fehler sind nicht enthalten.",
 			"Protokolle: Personenbezogene Audit- und Betriebsprotokolle durch einen Administrator prüfen, fremde Daten und Zugangsdaten entfernen und einen berechtigten Auszug separat mitliefern. Eine Namenssuche allein ist nicht vollständig.",
+			"Bankeingänge: Bei gegengebuchten und nur von Hand zugeordneten, nicht verbuchten Eingängen fehlen Verwendungszweck und Zahler, weil sie jemand anderem gehören können. Im Zahlungsimport prüfen und eigene Angaben der Person separat mitliefern. Dort auch nach Eingängen suchen, die keinem Konto zugeordnet sind.",
 			"Weitere Rollen und Archive: Personenstamm, Benutzerkonten und Sicherungen separat prüfen, falls diese dieselbe betroffene Person betreffen. Dieser Export ordnet diese Rollen nicht automatisch zu.",
 		},
 	}
@@ -335,7 +336,7 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 			s.serverError(w, r.URL.Path, err)
 			return
 		}
-		shares, err := s.store.ListBelegShares(r.Context(), n.ID, y.ID)
+		shares, err := s.store.ListAllBelegShares(r.Context(), n.ID, y.ID)
 		if err != nil {
 			s.serverError(w, r.URL.Path, err)
 			return
@@ -386,7 +387,7 @@ func (s *Server) handleNeighborDataExport(w http.ResponseWriter, r *http.Request
 			dy.Payments = append(dy.Payments, dsgvoPayment{
 				ID: p.ID, CreatedAt: p.Created, DeletedAt: p.DeletedAt,
 				PaidOn: p.PaidOn, Amount: p.Amount, Method: p.Method,
-				Invoice: p.InvoiceNumber, InvoiceID: p.InvoiceID, PreferredInvoiceID: p.PreferredInvoiceID, Note: p.Note,
+				Invoice: p.InvoiceNumber, InvoiceID: p.InvoiceID, PreferredInvoiceID: p.PreferredInvoiceID, Note: p.SharedNote(),
 			})
 		}
 		for _, l := range ledger {

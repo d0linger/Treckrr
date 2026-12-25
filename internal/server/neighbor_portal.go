@@ -465,7 +465,7 @@ func (s *Server) statementFeedbackFromForm(w http.ResponseWriter, r *http.Reques
 		s.badRequest(w, "Ungültige Rückmeldung.")
 		return out, false
 	}
-	out.Message = strings.TrimSpace(r.FormValue("message"))
+	out.Message = trimmed(r, "message")
 	if utf8.RuneCountInString(out.Message) > maxNoteLen {
 		s.badRequest(w, "Die Nachricht ist zu lang.")
 		return out, false
@@ -524,7 +524,7 @@ func (s *Server) invoiceFeedbackFromForm(w http.ResponseWriter, r *http.Request)
 		s.badRequest(w, "Ungültige Rückmeldung.")
 		return out, false
 	}
-	out.Message = strings.TrimSpace(r.FormValue("message"))
+	out.Message = trimmed(r, "message")
 	if utf8.RuneCountInString(out.Message) > maxNoteLen {
 		s.badRequest(w, "Die Nachricht ist zu lang.")
 		return out, false

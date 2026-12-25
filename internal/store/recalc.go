@@ -32,6 +32,9 @@ var (
 // is Hours billed by the basis' increment and minimum (equal to Hours without a
 // rule or when the booking already satisfies it). PriceTerm* is the neighbor's
 // standing price term effective on the booking date, already in NewRate.
+// Unresolved is a rig that the basis does not have (any more): nobody can say
+// what the booking would cost today, so it stays as it is. Behind means that
+// nobody has compared or confirmed the price since the basis changed.
 type RecalcRow struct {
 	EntryID             int64
 	Date                time.Time
@@ -53,12 +56,19 @@ type RecalcRow struct {
 	LoadLabel           string
 	MachineLabels       string
 	Changed             bool
+	Unresolved          bool
+	Behind              bool
 }
+
+// Unconfirmed reports whether the operator has yet to confirm the price of a
+// booking that the basis cannot price.
+func (r RecalcRow) Unconfirmed() bool { return r.Unresolved && r.Behind }
 
 // RecalcPreview recomputes each non-voided booking of a year (optionally a single
 // neighbor) from the current values of the year's basis items — same tractor/
 // load/machines as booked, current prices — without writing. Bookings whose
-// items no longer resolve (e.g. missing) are returned unchanged.
+// items no longer resolve (missing, or of another basis) are returned unchanged.
+// Those of an erased neighbor are left out: nothing may change them any more.
 func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int64) ([]RecalcRow, error) {
 	year, err := s.GetBillingYear(ctx, yearID)
 	if err != nil {
@@ -116,18 +126,23 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 	if err != nil {
 		return nil, err
 	}
+	behind, err := s.PricedBeforeBasis(ctx, yearID, neighborID)
+	if err != nil {
+		return nil, err
+	}
 	ns, err := s.ListNeighbors(ctx)
 	if err != nil {
 		return nil, err
 	}
 	names := make(map[int64]string, len(ns))
+	erased := make(map[int64]bool)
 	for _, n := range ns {
-		names[n.ID] = n.Name
+		names[n.ID], erased[n.ID] = n.Name, n.Anonymized
 	}
 
 	out := make([]RecalcRow, 0, len(entries))
 	for _, e := range entries {
-		if e.Voided || e.InvoiceLocked {
+		if e.Voided || e.InvoiceLocked || erased[e.NeighborID] {
 			continue
 		}
 		row := RecalcRow{
@@ -135,6 +150,7 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 			TaskLabel: e.TaskLabel, Hours: e.Hours, NewHours: e.Hours,
 			OldRate: e.HourlyRate, OldCost: e.Cost, NewRate: e.HourlyRate, NewCost: e.Cost,
 			TractorLabel: e.TractorLabel, LoadLabel: e.LoadLabel, MachineLabels: e.MachineLabels,
+			Behind: behind[e.ID],
 		}
 		// Machines-only bookings (customer's own tractor) carry no tractor id and
 		// must still be repriced: skipping them left them frozen at their original
@@ -148,7 +164,9 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 		//
 		// Deleting a tractor or load level clears the booking's reference but keeps
 		// its label. Such a booking had a rig that no longer resolves; pricing it as
-		// machines-only would silently drop the tractor's share.
+		// machines-only would silently drop the tractor's share. The same goes for
+		// the machines: a series keeps booking those of its template, also in a year
+		// that runs on a copy of the basis.
 		hourly := e.Unit == "" || e.Unit == "h"
 		priceable := hourly && e.TractorID == nil && e.LoadLevelID == nil &&
 			e.TractorLabel == "" && e.LoadLabel == "" && len(emMap[e.ID]) > 0
@@ -161,15 +179,21 @@ func (s *Store) RecalcPreview(ctx context.Context, yearID int64, neighborID *int
 				t, l, priceable = &tv, &lv, true
 			}
 		}
-		if priceable {
-			var ms []models.Machine
-			mnames := make([]string, 0)
-			for _, mid := range emMap[e.ID] {
-				if m, ok := mByID[mid]; ok {
-					ms = append(ms, m)
-					mnames = append(mnames, m.Name)
-				}
+		var ms []models.Machine
+		mnames := make([]string, 0)
+		for _, mid := range emMap[e.ID] {
+			if m, ok := mByID[mid]; ok {
+				ms = append(ms, m)
+				mnames = append(mnames, m.Name)
 			}
+		}
+		if len(ms) < len(emMap[e.ID]) || len(ms) == 0 && e.MachineLabels != "" {
+			priceable = false
+		}
+		// Machine labels alone may be an agreed rate for equipment outside the basis.
+		row.Unresolved = hourly && !priceable &&
+			(e.TractorID != nil || e.TractorLabel != "" || e.LoadLabel != "" || len(emMap[e.ID]) > 0)
+		if priceable {
 			adjustment := EffectiveFuelAdjustment(adjustments, e.Date)
 			adjustmentAmount := decimal.Zero
 			adjustmentLabel := ""
@@ -236,20 +260,20 @@ func (s *Store) entryMachineIDs(ctx context.Context, yearID int64, neighborID *i
 	return out, rows.Err()
 }
 
-// RecalcFingerprint names the outcome a preview showed: which bookings change
-// and every value ApplyRecalc writes or guards on for them. The apply step
-// compares it with the rows it is about to write, so a price, label or booking
-// edit after the operator looked at the preview cannot slip an unseen change
-// into the confirmed one. Rows are hashed by booking id, so the order the
-// preview query happens to return them in does not matter.
+// RecalcFingerprint names the outcome a preview showed: which bookings change or
+// keep an unconfirmed price, and every value ApplyRecalc writes or guards on for
+// them. The apply step compares it with the rows it is about to write, so a
+// price, label or booking edit after the operator looked at the preview cannot
+// slip an unseen change into the confirmed one. Rows are hashed by booking id, so
+// the order the preview query happens to return them in does not matter.
 func RecalcFingerprint(rows []RecalcRow) string {
 	sorted := slices.Clone(rows)
 	slices.SortFunc(sorted, func(a, b RecalcRow) int { return cmp.Compare(a.EntryID, b.EntryID) })
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	for _, r := range sorted {
-		if r.Changed {
-			_ = enc.Encode(recalcWriteArgs(r))
+		if r.Changed || r.Unconfirmed() {
+			_ = enc.Encode(append([]any{r.Changed}, recalcWriteArgs(r)...))
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -267,37 +291,43 @@ func recalcWriteArgs(r RecalcRow) []any {
 	}
 }
 
+// RecalcResult is what ApplyRecalc did: Updated bookings cost NewTotal instead of
+// OldTotal, and the price of Kept ones, which the basis cannot price, is confirmed.
+type RecalcResult struct {
+	Updated, Kept      int
+	OldTotal, NewTotal decimal.Decimal
+}
+
 // ApplyRecalc writes the recomputed rate/cost/labels for the changed bookings of
-// a year (optionally one neighbor) in a single transaction, and returns how many
-// were updated plus the old/new cost totals for the audit trail. confirmed is the
+// a year (optionally one neighbor) in a single transaction. confirmed is the
 // RecalcFingerprint of the preview the operator confirmed; a different outcome
 // now is ErrRecalcConflict. Empty skips that comparison (callers without a
 // preview); the HTTP handler always passes one.
-func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64, confirmed string) (updated int, oldTotal, newTotal decimal.Decimal, err error) {
+func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64, confirmed string) (RecalcResult, error) {
 	// Basis revision as it stood when the preview was priced. If a price item is
 	// edited between the preview and the writes below, the new rates would come
 	// from a basis that no longer exists AND priced_at would be advanced past
 	// items_updated_at — marking the bookings fresh against values never applied.
 	revBefore, err := s.basisRevision(ctx, yearID)
 	if err != nil {
-		return 0, oldTotal, newTotal, err
+		return RecalcResult{}, err
 	}
 	rows, err := s.RecalcPreview(ctx, yearID, neighborID)
 	if err != nil {
-		return 0, oldTotal, newTotal, err
+		return RecalcResult{}, err
 	}
 	// The basis revision and per-booking guards below keep the writes equal to
 	// these rows; this keeps these rows equal to what the operator confirmed.
 	if confirmed != "" && RecalcFingerprint(rows) != confirmed {
-		return 0, oldTotal, newTotal, ErrRecalcConflict
+		return RecalcResult{}, ErrRecalcConflict
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, oldTotal, newTotal, err
+		return RecalcResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, yearID); err != nil {
-		return 0, oldTotal, newTotal, err
+		return RecalcResult{}, err
 	}
 
 	// Re-check the year status inside the transaction (locking the row) so a
@@ -314,10 +344,10 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 	var status string
 	if e := tx.QueryRowContext(ctx,
 		`SELECT status FROM billing_years WHERE id=$1 FOR NO KEY UPDATE`, yearID).Scan(&status); e != nil {
-		return 0, oldTotal, newTotal, e
+		return RecalcResult{}, e
 	}
 	if status == models.YearCompleted {
-		return 0, oldTotal, newTotal, ErrYearCompleted
+		return RecalcResult{}, ErrYearCompleted
 	}
 	// Serialize against Settle/CarryForward: both derive what they write from the
 	// balance and take a row lock on billing_year_neighbors for their account.
@@ -342,22 +372,23 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 		accounts = append(accounts, accountKey{yearID: yearID, neighborID: id})
 	}
 	if e := lockMutableAccounts(ctx, tx, accounts...); e != nil {
-		return 0, oldTotal, newTotal, e
+		return RecalcResult{}, e
 	}
 	// Same optimistic treatment the per-booking guard below uses, one level up.
 	revNow, e := lockBasisRevision(ctx, tx, yearID)
 	if e != nil {
-		return 0, oldTotal, newTotal, e
+		return RecalcResult{}, e
 	}
 	if !revNow.Equal(revBefore) {
-		return 0, oldTotal, newTotal, ErrRecalcConflict
+		return RecalcResult{}, ErrRecalcConflict
 	}
 
+	var result RecalcResult
 	for _, r := range rows {
 		// An invoice may have claimed this source since the preview. The
 		// account lock now prevents another claim until the transaction ends.
 		if e := lockUninvoicedEntry(ctx, tx, r.EntryID); e != nil {
-			return 0, oldTotal, newTotal, e
+			return RecalcResult{}, e
 		}
 		if !r.Changed {
 			// Stamp it anyway. The money did not move, but the booking WAS
@@ -366,12 +397,22 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			// stayed permanently positive after the first partial recalc and the
 			// full preview ran on every render again — the optimisation dying
 			// silently. Guarded like the write below; a miss just means the row was
-			// edited concurrently, and the next run picks it up, so it is not an error.
-			if _, e := tx.ExecContext(ctx,
+			// edited concurrently, and the next run picks it up. It is only an error
+			// for a price that the operator confirms with this.
+			res, e := tx.ExecContext(ctx,
 				`UPDATE entries SET priced_at = now()
 				  WHERE id=$1 AND hourly_rate=$2 AND cost=$3 AND hours=$4`,
-				r.EntryID, r.OldRate, r.OldCost, r.Hours); e != nil {
-				return 0, oldTotal, newTotal, e
+				r.EntryID, r.OldRate, r.OldCost, r.Hours)
+			if e != nil {
+				return RecalcResult{}, e
+			}
+			if r.Unconfirmed() {
+				if n, e := res.RowsAffected(); e != nil {
+					return RecalcResult{}, e
+				} else if n == 0 {
+					return RecalcResult{}, ErrRecalcConflict
+				}
+				result.Kept++
 			}
 			continue
 		}
@@ -389,42 +430,33 @@ func (s *Store) ApplyRecalc(ctx context.Context, yearID int64, neighborID *int64
 			 WHERE id=$8 AND hourly_rate=$9 AND cost=$10 AND hours=$12`,
 			recalcWriteArgs(r)...)
 		if e != nil {
-			return 0, oldTotal, newTotal, e
+			return RecalcResult{}, e
 		}
 		n, e := res.RowsAffected()
 		if e != nil {
-			return 0, oldTotal, newTotal, e
+			return RecalcResult{}, e
 		}
 		if n == 0 {
-			return 0, oldTotal, newTotal, ErrRecalcConflict
+			return RecalcResult{}, ErrRecalcConflict
 		}
 		// The machine shares belong to the price just written; statistics read them.
 		machineIDs, e := entryMachineIDsTx(ctx, tx, r.EntryID)
 		if e != nil {
-			return 0, oldTotal, newTotal, e
+			return RecalcResult{}, e
 		}
 		if e := replaceEntryMachineSnapshotsTx(ctx, tx, r.EntryID, machineIDs); e != nil {
-			return 0, oldTotal, newTotal, e
+			return RecalcResult{}, e
 		}
-		updated++
-		oldTotal = oldTotal.Add(r.OldCost)
-		newTotal = newTotal.Add(r.NewCost)
+		result.Updated++
+		result.OldTotal = result.OldTotal.Add(r.OldCost)
+		result.NewTotal = result.NewTotal.Add(r.NewCost)
 	}
-	if err = tx.Commit(); err != nil {
-		return 0, oldTotal, newTotal, err
+	if err := tx.Commit(); err != nil {
+		return RecalcResult{}, err
 	}
-	return updated, oldTotal, newTotal, nil
+	return result, nil
 }
 
-// CountPotentiallyStale reports how many non-voided bookings were priced BEFORE
-// the last change to their year's basis — an exact-negative gate for the
-// repricing badge (0040).
-//
-// Zero means nothing can be stale, so the caller may skip RecalcPreview entirely.
-// A non-zero result is an upper bound, not the answer: a basis edit to an unused
-// tractor marks bookings that would reprice to the same amount. Callers must run
-// the full preview to get the number they display — this only decides whether
-// that work is worth doing.
 // basisRevision returns the year's price-basis revision stamp (0040).
 func (s *Store) basisRevision(ctx context.Context, yearID int64) (time.Time, error) {
 	var ts time.Time
@@ -450,27 +482,78 @@ const notInvoiced = `
 	   AND NOT EXISTS (SELECT 1 FROM invoice_entries ie
 	                    WHERE ie.entry_id=e.id AND ie.active)`
 
-func (s *Store) CountPotentiallyStale(ctx context.Context, yearID int64, neighborID *int64) (int, error) {
-	var n int
-	var err error
+// PricedBeforeBasis returns the non-voided bookings that were priced BEFORE the
+// last change to their year's basis — an exact-negative gate for the repricing
+// badge (0040).
+//
+// None means nothing can be stale, so the caller may skip RecalcPreview entirely.
+// Some are an upper bound, not the answer: a basis edit to an unused tractor
+// marks bookings that would reprice to the same amount. Callers must run the full
+// preview to get the number they display — this only decides whether that work is
+// worth doing.
+func (s *Store) PricedBeforeBasis(ctx context.Context, yearID int64, neighborID *int64) (map[int64]bool, error) {
+	query := `
+		SELECT e.id
+		  FROM entries e
+		  JOIN billing_years y ON y.id = e.billing_year_id
+		  JOIN price_bases  b ON b.id = y.base_id
+		  JOIN neighbors    n ON n.id = e.neighbor_id AND NOT n.anonymized
+		 WHERE e.billing_year_id = $1
+		   AND NOT e.voided AND e.priced_at < b.items_updated_at` + notInvoiced
+	args := []any{yearID}
 	if neighborID != nil {
-		err = s.db.QueryRowContext(ctx, `
-			SELECT count(*)
-			  FROM entries e
-			  JOIN billing_years y ON y.id = e.billing_year_id
-			  JOIN price_bases  b ON b.id = y.base_id
-			 WHERE e.billing_year_id = $1 AND e.neighbor_id = $2
-			   AND NOT e.voided AND e.priced_at < b.items_updated_at`+notInvoiced,
-			yearID, *neighborID).Scan(&n)
-	} else {
-		err = s.db.QueryRowContext(ctx, `
-			SELECT count(*)
-			  FROM entries e
-			  JOIN billing_years y ON y.id = e.billing_year_id
-			  JOIN price_bases  b ON b.id = y.base_id
-			 WHERE e.billing_year_id = $1
-			   AND NOT e.voided AND e.priced_at < b.items_updated_at`+notInvoiced,
-			yearID).Scan(&n)
+		query += ` AND e.neighbor_id = $2`
+		args = append(args, *neighborID)
 	}
-	return n, err
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// stampComparedPrices notes for the bookings of an account that the basis gives
+// them the price they have, so that no page has to compare them again until the
+// basis changes. A booking with another price, or one that the basis cannot price,
+// keeps its stamp.
+func (s *Store) stampComparedPrices(ctx context.Context, yearID, neighborID int64) error {
+	revision, err := s.basisRevision(ctx, yearID)
+	if err != nil {
+		return err
+	}
+	rows, err := s.RecalcPreview(ctx, yearID, &neighborID)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockMutableAccounts(ctx, tx, accountKey{yearID: yearID, neighborID: neighborID}); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.Changed || r.Unresolved || !r.Behind {
+			continue
+		}
+		// The revision from before the comparison: a price item that was edited
+		// since then opens the gate again. A price of a booking that was edited
+		// since then is not the one compared here, so that booking keeps its stamp.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE entries SET priced_at=$5 WHERE id=$1 AND hourly_rate=$2 AND cost=$3 AND hours=$4 AND priced_at<$5`,
+			r.EntryID, r.OldRate, r.OldCost, r.Hours, revision); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -214,8 +216,8 @@ func (s recurringSchedule) args() []any {
 // rescheduled after the runner read it. Nothing was booked.
 var errRecurringChanged = errors.New("recurring rule changed since it was selected")
 
-// recurringRunKey carries the rule an occurrence is booked for into the
-// booking transaction (see confirmRecurringRun and existingEntryForReplay).
+// recurringRunKey carries the rule an occurrence is booked for into the booking
+// transaction (see confirmRecurringRun, existingEntryForReplay, insertEntryTx).
 type recurringRunKey struct{}
 
 type recurringRun struct {
@@ -251,7 +253,8 @@ func confirmRecurringRun(ctx context.Context, tx *sql.Tx) error {
 // withoutDeletedEquipment drops the references to a rig, tractor, load level or
 // machine that no longer exists. The template keeps its price and labels, but
 // entries has foreign keys: a dead ID would fail every run of the rule, and the
-// work would silently never be booked.
+// work would silently never be booked. Without one of its machines it keeps
+// none: a recalculation would take the rest for the whole rig.
 func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTemplate) (models.RecurTemplate, error) {
 	if t.GespannID == nil && t.TractorID == nil && t.LoadLevelID == nil && len(t.MachineIDs) == 0 {
 		return t, nil
@@ -286,18 +289,28 @@ func (s *Store) withoutDeletedEquipment(ctx context.Context, t models.RecurTempl
 			*id = nil
 		}
 	}
-	machines := make([]int64, 0, len(t.MachineIDs))
-	for _, id := range t.MachineIDs {
-		if live[item{"machine", id}] {
-			machines = append(machines, id)
-		}
+	if slices.ContainsFunc(t.MachineIDs, func(id int64) bool { return !live[item{"machine", id}] }) {
+		t.MachineIDs = nil
 	}
-	t.MachineIDs = machines
 	return t, nil
 }
 
-// materializeRecurring preserves accounting direction and per-occurrence retries.
+// materializeRecurring books one occurrence and compares its price, which is the
+// one of the template, with the basis of the year.
 func (s *Store) materializeRecurring(ctx context.Context, occurrence recurringOccurrence) (int64, error) {
+	id, err := s.bookOccurrence(ctx, occurrence)
+	if err != nil || id == 0 || occurrence.Template.LedgerBooking != nil {
+		return id, err
+	}
+	if err := s.stampComparedPrices(ctx, occurrence.YearID, occurrence.NeighborID); err != nil {
+		// It is booked all the same, and the pages go on comparing it.
+		slog.Warn("recurring booking not compared with the price basis", "entry", id, "error", err)
+	}
+	return id, nil
+}
+
+// bookOccurrence preserves accounting direction and per-occurrence retries.
+func (s *Store) bookOccurrence(ctx context.Context, occurrence recurringOccurrence) (int64, error) {
 	ctx = context.WithValue(ctx, recurringRunKey{}, recurringRun{
 		ruleID: occurrence.RuleID, schedule: occurrence.Schedule,
 	})

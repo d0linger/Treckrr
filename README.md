@@ -96,13 +96,13 @@ without a tractor, for work the customer's own tractor pulls.
 - Tractors, implements, rigs and helpers with their own man-hour rate, travel surcharges and fuel adjustments.
 - Capture by form, quick-entry table, bounded recurring series, start/end time or stopwatch, copy-from-existing or CSV import with preview, with a duplicate warning.
 - Hour-meter readings, a field reference per neighbour, receipt photos shared straight from the phone, and an on-site signature.
-- QR labels on tractors and rigs open a booking draft. Offline capture replays under the user who captured it when the connection returns.
+- QR labels on tractors and rigs open a booking draft and stay valid when the rate basis is copied for a new year. Offline capture replays under the user who captured it when the connection returns.
 - List, calendar and saved views, bulk actions, and storno that voids without deleting.
 
 **Rate bases**
 
 - One basis per year: tractors by PS and load level, implements by working width or unit, a billing increment and minimum time.
-- Compare two bases side by side, lock one, raise it by a percentage, or import a published rate list with a diff preview.
+- Compare two bases side by side, lock one, raise it by a percentage, or import a published rate list with a diff preview. Surcharges and self-cost figures carry over.
 - Standing price terms per neighbour, a printable price sheet and an explicit self-cost calculator per machine.
 
 **Billing and payments**
@@ -110,8 +110,8 @@ without a tractor, for work the customer's own tractor pulls.
 - A billing year per neighbour with ledger positions, reversible payment cancellations, carry-forward, members carried over from last year, a closing checklist and archiving.
 - Several immutable invoices per neighbour and year, plus storno, credit notes and payment requests. **Batch issuing** issues a whole year at once and shows what would be issued, blocked or skipped.
 - Austrian VAT modes: small-business exemption (with its turnover ceiling), flat-rate § 22, or standard taxation.
-- PDF with EPC QR code, e-mail through a retrying outbox, and validated ebInterface XML.
-- Payments with bank-statement import (camt.052/054, MT940) and IBAN matching, installment plans, Skonto and credit handling.
+- PDF, GiroCode (EPC QR) on the invoice page, e-mail through a retrying outbox, and validated ebInterface XML.
+- Payments with bank-statement import (camt.052/054, MT940) and IBAN matching, installment plans, Skonto and credit handling. A credit that may already be recorded by hand, or imported from another file format, waits for a decision instead of being booked twice: link it to the recorded payment, which can be undone, or book it as well.
 - Dunning with a recorded ladder, per-neighbour terms, fees, grace periods and batch runs.
 
 **For the neighbours**

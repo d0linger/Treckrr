@@ -3,12 +3,14 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/d0linger/treckrr/internal/bankimport"
 	"github.com/d0linger/treckrr/internal/store"
 )
 
@@ -79,7 +81,8 @@ func TestImportCommitSkipReason(t *testing.T) {
 // TestPaymentImportSkipReasonAndSummary pins WEB-04: a refused credit is
 // reported by name, the rest of the statement is still booked.
 func TestPaymentImportSkipReasonAndSummary(t *testing.T) {
-	for _, err := range []error{store.ErrNeighborAnonymized, store.ErrNotFound, store.ErrYearCompleted, store.ErrInvoiceLocked} {
+	for _, err := range []error{store.ErrNeighborAnonymized, store.ErrNotFound, store.ErrYearCompleted, store.ErrInvoiceLocked,
+		store.ErrPaymentRecordedSince, store.ErrRecordedPaymentChanged} {
 		if _, ok := paymentImportSkipReason(fmt.Errorf("wrapped: %w", err)); !ok {
 			t.Errorf("%v not treated as a per-credit refusal", err)
 		}
@@ -87,12 +90,19 @@ func TestPaymentImportSkipReasonAndSummary(t *testing.T) {
 	if _, ok := paymentImportSkipReason(errors.New("connection reset")); ok {
 		t.Error("an infrastructure error was treated as a per-credit refusal")
 	}
-	msg := paymentImportSummary(2, []paymentImportSkip{{Label: "2026-001", Reason: "Nachbar anonymisiert"}})
-	if msg != "2 Zahlung(en) importiert und zugeordnet. 1 übersprungen: 2026-001 (Nachbar anonymisiert)." {
-		t.Errorf("summary = %q", msg)
-	}
-	if msg := paymentImportSummary(1, nil); msg != "1 Zahlung(en) importiert und zugeordnet." {
-		t.Errorf("clean summary = %q", msg)
+	for _, tc := range []struct {
+		result paymentImportResult
+		want   string
+	}{
+		{paymentImportResult{Booked: 2, Skipped: []paymentImportSkip{{Label: "2026-001", Reason: "Nachbar anonymisiert"}}},
+			"2 Zahlung(en) importiert und zugeordnet. 1 übersprungen: 2026-001 (Nachbar anonymisiert)."},
+		{paymentImportResult{Booked: 1}, "1 Zahlung(en) importiert und zugeordnet."},
+		{paymentImportResult{Linked: 2, Waiting: 3},
+			"0 Zahlung(en) importiert und zugeordnet. 2 mit einer erfassten Zahlung verknüpft. 3 nicht verbucht, weil evtl. bereits erfasst."},
+	} {
+		if msg := tc.result.Summary(); msg != tc.want {
+			t.Errorf("summary = %q, want %q", msg, tc.want)
+		}
 	}
 }
 
@@ -129,6 +139,18 @@ func TestLimitBodyImportUploadRequiresSession(t *testing.T) {
 		if rr.Code != http.StatusForbidden {
 			t.Errorf("%s anonymous status = %d, want 403", path, rr.Code)
 		}
+	}
+	// The commit is a form like any other: without a session it keeps the usual
+	// limit and gets as far as the redirect to the login page.
+	var read int64
+	h = s.limitBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { read, _ = io.Copy(io.Discard, r.Body) }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/payments/import", strings.NewReader(strings.Repeat("x", maxRequestBody+1))))
+	if read != maxRequestBody {
+		t.Errorf("an anonymous commit is read up to %d bytes, want %d", read, maxRequestBody)
+	}
+	credit := url.Values{assignField + strings.Repeat("f", 64): {linkChoice + "1234567890:1000000000.00:20261231"}, warnedField + strings.Repeat("f", 64): {"1"}}
+	if form := bankimport.MaxRows * len("&"+credit.Encode()); form > maxImportUpload {
+		t.Errorf("a commit with every credit takes up to %d bytes, more than %d", form, maxImportUpload)
 	}
 	if maxImportUpload <= maxImportPayloadLen || maxImportUpload >= maxPhotoUpload {
 		t.Errorf("maxImportUpload = %d, want just above the %d payload cap", maxImportUpload, maxImportPayloadLen)

@@ -246,11 +246,21 @@ func (s *Store) ListBelegFeedback(ctx context.Context, neighborID, yearID int64)
 // ListBelegShares returns a Beleg's active (unexpired) links, newest first —
 // the self-service list on the Beleg page.
 func (s *Store) ListBelegShares(ctx context.Context, neighborID, yearID int64) ([]models.BelegShare, error) {
+	return s.listBelegShares(ctx, neighborID, yearID, true)
+}
+
+// ListAllBelegShares returns every stored link of an account, expired ones
+// included, for the data-subject export.
+func (s *Store) ListAllBelegShares(ctx context.Context, neighborID, yearID int64) ([]models.BelegShare, error) {
+	return s.listBelegShares(ctx, neighborID, yearID, false)
+}
+
+func (s *Store) listBelegShares(ctx context.Context, neighborID, yearID int64, activeOnly bool) ([]models.BelegShare, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, expires_at, created_at, created_by, last_used_at, invoice_id
 		   FROM beleg_shares
-		  WHERE neighbor_id = $1 AND billing_year_id = $2 AND expires_at > now()
-		  ORDER BY created_at DESC`, neighborID, yearID)
+		  WHERE neighbor_id = $1 AND billing_year_id = $2 AND (NOT $3 OR expires_at > now())
+		  ORDER BY created_at DESC, id DESC`, neighborID, yearID, activeOnly)
 	if err != nil {
 		return nil, err
 	}

@@ -68,7 +68,7 @@
 				<h3>Jahresdaten bearbeiten</h3>
 				<form method="post" action="/years/{{.ID}}/update" class="form">
 					<label class="field"><span>Bezeichnung</span>
-						<input class="input" type="text" name="label" value="{{.Label}}"></label>
+						<input class="input" type="text" name="label" maxlength="100" value="{{.Label}}"></label>
 					<label class="field"><span>Bemessungsgrundlage</span>
 						<select class="select" name="base_id" {{if gt .Entries 0}}disabled title="Nicht änderbar – es gibt bereits Buchungen"{{end}}>
 							{{$b := .BaseID}}
@@ -114,7 +114,7 @@
 			<details class="disclosure form-details">
 				<summary>Bezeichnung hinzufügen <span class="muted small">optional</span></summary>
 				<label class="field"><span>Bezeichnung</span>
-					<input class="input" type="text" name="label" placeholder="Abrechnung"></label>
+					<input class="input" type="text" name="label" maxlength="100" placeholder="Abrechnung"></label>
 			</details>
 			<button class="btn btn--primary" type="submit">Anlegen</button>
 		</form>

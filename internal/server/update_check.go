@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,45 +43,67 @@ type updateView struct {
 	Published time.Time
 	Checked   time.Time
 	Newer     bool
-	Error     string
+	// Comparable is false when one of the two is no release, for example in a
+	// development build.
+	Comparable bool
+	Error      string
 }
 
-// semver parses "v1.2.3" or "1.2.3" (pre-release suffixes ignored) into its
-// three numbers.
-func semver(v string) ([3]int, bool) {
-	var out [3]int
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
+// check is the line about updates on the system page.
+func (v updateView) check() systemCheck {
+	line := systemCheck{Area: "Betrieb", Label: "Update-Hinweis", Tone: "ok"}
+	switch {
+	case !v.Enabled:
+		line.Value = "aus (UPDATE_CHECK=true schaltet ihn ein)"
+	case v.Error != "":
+		line.Value, line.Tone = "Abfrage fehlgeschlagen: "+v.Error, "warn"
+	case v.Latest == "":
+		line.Value = "noch nicht abgefragt"
+	case !v.Comparable:
+		line.Value, line.Href = "nicht vergleichbar mit der neuesten Veröffentlichung "+v.Latest, v.URL
+	case v.Newer:
+		line.Value, line.Tone, line.Href = "Neue Version "+v.Latest+" verfügbar", "warn", v.URL
+	default:
+		line.Value, line.Href = "aktuell (neueste Veröffentlichung "+v.Latest+")", v.URL
 	}
-	parts := strings.Split(v, ".")
-	if len(parts) != 3 {
-		return out, false
-	}
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return out, false
-		}
-		out[i] = n
-	}
-	return out, true
+	return line
 }
 
-// newerRelease reports whether latest is a higher version than current. An
-// unparsable current version (a development build) never claims an update.
-func newerRelease(current, latest string) bool {
-	c, okC := semver(current)
-	l, okL := semver(latest)
-	if !okC || !okL {
-		return false
+var (
+	// releaseTag matches "v1.2.3" and a pre-release of it, "v1.2.3-rc1".
+	releaseTag = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$`)
+	// untagged matches the end of the version that Go gives a build of a commit
+	// without a tag: "v0.0.0-20261224150405-0a1b2c3d4e5f".
+	untagged = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
+)
+
+// parseRelease reads the three numbers of a release, and whether it is a
+// pre-release. A build of anything else has no place in the order of releases.
+func parseRelease(version string) (number [3]int, pre, ok bool) {
+	m := releaseTag.FindStringSubmatch(strings.TrimSpace(version))
+	if m == nil || untagged.MatchString(m[4]) {
+		return number, false, false
 	}
-	for i := range 3 {
-		if l[i] != c[i] {
-			return l[i] > c[i]
+	for i := range number {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return number, false, false
 		}
+		number[i] = n
 	}
-	return false
+	return number, m[4] != "", true
+}
+
+// newerRelease reports whether latest comes after current, and whether the two
+// can be compared at all.
+func newerRelease(current, latest string) (newer, known bool) {
+	c, preC, okC := parseRelease(current)
+	l, preL, okL := parseRelease(latest)
+	if !okC || !okL || preL {
+		return false, false
+	}
+	order := slices.Compare(l[:], c[:])
+	return order > 0 || order == 0 && preC, true
 }
 
 // CheckForUpdate looks up the newest release at most once per interval when
@@ -156,6 +180,6 @@ func (s *Server) updateStatus() updateView {
 	defer s.updates.mu.Unlock()
 	v.Enabled = true
 	v.Latest, v.URL, v.Published, v.Checked, v.Error = s.updates.latest, s.updates.url, s.updates.published, s.updates.checked, s.updates.err
-	v.Newer = newerRelease(v.Current, v.Latest)
+	v.Newer, v.Comparable = newerRelease(v.Current, v.Latest)
 	return v
 }

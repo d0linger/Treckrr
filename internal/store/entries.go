@@ -69,7 +69,8 @@ func (s *Store) GetNeighbor(ctx context.Context, id int64) (*models.Neighbor, er
 // types free text all over the app and any of it can name a person: booking notes
 // and task labels, ledger descriptions, payment notes, and the receipt photos —
 // a Wiegeschein shows names and plates. All of that is live working data with no
-// retention claim of its own once the person is erased.
+// retention claim of its own once the person is erased. TestErasureReachesEveryText
+// fails for a new text that nobody decided about.
 //
 // What stays, deliberately: the FROZEN invoice snapshots and the amounts. They
 // are the tax record (§ 132 BAO, seven years), and scrubbing the live row while
@@ -91,8 +92,8 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 	// The lock that creating a link takes (lockPersonalDataNeighbor): from
 	// here on no new link appears. It does not block what a submission through
 	// an existing link inserts.
-	var found bool
-	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM neighbors WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&found)
+	var iban string
+	err = tx.QueryRowContext(ctx, `SELECT upper(replace(iban, ' ', '')) FROM neighbors WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&iban)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -141,6 +142,12 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			        field_label = '', field_id = NULL
 			 WHERE neighbor_id = $1 AND (note <> '' OR task_label <> '' OR person_name <> '' OR void_reason <> '' OR request_fingerprint IS NOT NULL
 			        OR (price_term_label <> '' AND price_term_label <> 'Preisvereinbarung') OR field_label <> '' OR field_id IS NOT NULL)`,
+			// A vehicle that the operator typed. Names of the price basis stay,
+			// the statistics count by them.
+			`UPDATE entries e SET machine_labels = '' WHERE neighbor_id = $1 AND tractor_id IS NULL
+			    AND NOT EXISTS (SELECT 1 FROM entry_machines m WHERE m.entry_id = e.id)
+			    AND EXISTS (SELECT 1 FROM unnest(string_to_array(machine_labels, ', ')) AS label
+			                 WHERE label NOT IN (SELECT name FROM machines))`,
 			`DELETE FROM neighbor_fields WHERE neighbor_id = $1`,
 			`DELETE FROM neighbor_price_terms WHERE neighbor_id = $1`,
 			// Helpers on the neighbor's side could tell who the neighbor was, so
@@ -160,10 +167,6 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			 END
 			 WHERE neighbor_id = $1 AND (description <> '' OR void_reason <> '' OR booking IS NOT NULL)`,
 			`UPDATE payments SET note = '' WHERE neighbor_id = $1 AND note <> ''`,
-			`UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
-			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND
-			       (neighbor_id = $1 OR (status = 'duplicate' AND neighbor_id IS NULL AND transaction_hash IN (
-			         SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)))`,
 			`DELETE FROM mail_outbox WHERE neighbor_id = $1`,
 			// What came in through the links deleted above. Portal requests
 			// hold the person's own words and proposed contact data.
@@ -175,6 +178,9 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			// Notifications repeat the name next to an overdue payment, a
 			// blocked series, an objection or a portal request.
 			`DELETE FROM notifications WHERE neighbor_id = $1`,
+			// A saved view of one neighbor's bookings usually has their name. It
+			// keeps the ID as the address had it, maybe +22 or 0022.
+			`DELETE FROM saved_views WHERE '&' || query || '&' ~ ('&neighbor_id=(%2B)?0*' || $1::bigint || '&')`,
 			// Ratenplan notes are operator-typed free text about the person
 			// ("zahlt monatlich, Sohn holt das Geld") — the same class as the
 			// booking notes above.
@@ -187,6 +193,13 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 			if _, err := tx.ExecContext(ctx, q, id); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET unit = 'Einheit'
+			WHERE neighbor_id = $1 AND unit NOT IN ('', 'Einheit') AND unit <> ALL($2)`, id, models.KnownUnits); err != nil {
+			return err
+		}
+		if err := eraseImportedCredits(ctx, tx, id, iban); err != nil {
+			return err
 		}
 		// Notifications from before they were linked to a neighbor that the
 		// upgrade could not link, because the series, request or neighbor
@@ -204,6 +217,37 @@ func (s *Store) AnonymizeNeighbor(ctx context.Context, id int64) error {
 		return tx.Commit()
 	}
 	return ErrNotFound
+}
+
+// eraseImportedCredits clears text and payer of a neighbor's bank credits: those
+// assigned to them, and unless they are booked for somebody else, other rows of
+// the same credits and what came from their bank account. That is the stored one
+// (iban) or one that has paid for nobody else, but not one that is stored for
+// another neighbor. A payment that was booked back repeats the text in its note.
+// Uploaded statements may name anybody and can be uploaded again.
+func eraseImportedCredits(ctx context.Context, tx *sql.Tx, neighborID int64, iban string) error {
+	_, err := tx.ExecContext(ctx, `
+		WITH own_accounts AS (
+			(SELECT $2::text AS iban WHERE $2::text <> ''
+			UNION
+			SELECT payer_iban FROM payment_import_rows WHERE status = 'booked' AND payer_iban <> ''
+			 GROUP BY payer_iban HAVING bool_and(neighbor_id IS NOT DISTINCT FROM $1))
+			EXCEPT
+			SELECT upper(replace(iban, ' ', '')) FROM neighbors WHERE id <> $1
+		), cleared AS (
+			UPDATE payment_import_rows SET reference = '', payer_name = '', payer_iban = ''
+			 WHERE (reference <> '' OR payer_name <> '' OR payer_iban <> '') AND (neighbor_id = $1
+			    OR status <> 'booked' AND (payer_iban IN (SELECT iban FROM own_accounts)
+			        OR transaction_hash IN (SELECT transaction_hash FROM payment_import_rows WHERE neighbor_id = $1)))
+			RETURNING status, payment_id
+		)
+		UPDATE payments SET note = '' WHERE note <> '' AND id IN (SELECT payment_id FROM cleared WHERE status = 'reversed')`,
+		neighborID, iban)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM import_uploads`)
+	return err
 }
 
 // SetNeighborArchived archives or reactivates a neighbor.
@@ -227,8 +271,10 @@ func (s *Store) SetNeighborArchived(ctx context.Context, id int64, archived bool
 // SimilarEntryExists reports whether a non-voided booking with the same named
 // task already exists for this neighbor+year on the given date — a strong
 // duplicate signal used to warn (not block) before a second identical entry. An
-// empty task never matches (too weak a signal to warn on).
-func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID int64, date time.Time, task string) (bool, error) {
+// empty task never matches (too weak a signal to warn on). changedID is the
+// booking that is being changed, 0 for a new one: neither it nor its helpers
+// count.
+func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID, changedID int64, date time.Time, task string) (bool, error) {
 	if strings.TrimSpace(task) == "" {
 		return false, nil
 	}
@@ -236,8 +282,9 @@ func (s *Store) SimilarEntryExists(ctx context.Context, neighborID, yearID int64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM entries
 		   WHERE neighbor_id=$1 AND billing_year_id=$2 AND NOT voided
-		     AND entry_date=$3 AND task_label=$4)`,
-		neighborID, yearID, date, task).Scan(&exists)
+		     AND entry_date=$3 AND task_label=$4
+		     AND id<>$5 AND linked_entry_id IS DISTINCT FROM $5)`,
+		neighborID, yearID, date, task, changedID).Scan(&exists)
 	return exists, err
 }
 
@@ -371,6 +418,9 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 			return 0, err
 		}
 	}
+	// A series books at the price of its template, whenever that was. Until it is
+	// compared (materializeRecurring), it counts as older than any price basis.
+	_, series := ctx.Value(recurringRunKey{}).(recurringRun)
 	var id int64
 	err := tx.QueryRowContext(ctx,
 		`INSERT INTO entries
@@ -378,9 +428,10 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 		    tractor_label, load_label, machine_labels, hours, hourly_rate,
 		    fuel_adjustment_label, fuel_adjustment_per_h, cost, note,
 		    unit, quantity, unit_price, idempotency_key, person_id, linked_entry_id, request_fingerprint, person_name,
-		    price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end)
+		    price_term_label, price_term_pct, price_term_per_h, field_id, field_label, meter_start, meter_end, priced_at)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,
-		         COALESCE(NULLIF($24,''),(SELECT name FROM persons WHERE id=$21),''), $25, $26, $27, $28, $29, $30, $31)
+		         COALESCE(NULLIF($24,''),(SELECT name FROM persons WHERE id=$21),''), $25, $26, $27, $28, $29, $30, $31,
+		         CASE WHEN $32::boolean THEN 'epoch' ELSE now() END)
 		 ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
 		 RETURNING id`,
 		e.NeighborID, e.BillingYearID, e.Date, e.TaskLabel, nullInt(e.GespannID), nullInt(e.TractorID),
@@ -388,7 +439,7 @@ func insertEntryTx(ctx context.Context, tx *sql.Tx, e *models.Entry, machineIDs 
 		e.HourlyRate, e.FuelAdjustmentLabel, e.FuelAdjustmentPerH, e.Cost, e.Note,
 		e.Unit, e.Quantity, e.UnitPrice, nullStr(e.IdempotencyKey), nullInt(e.PersonID),
 		nullInt(e.LinkedEntryID), nullStr(e.RequestFingerprint), e.PersonName,
-		e.PriceTermLabel, e.PriceTermPct, e.PriceTermPerH, nullInt(e.FieldID), e.FieldLabel, e.MeterStart, e.MeterEnd).Scan(&id)
+		e.PriceTermLabel, e.PriceTermPct, e.PriceTermPerH, nullInt(e.FieldID), e.FieldLabel, e.MeterStart, e.MeterEnd, series).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		var neighborID, yearID int64
 		if err := tx.QueryRowContext(ctx,

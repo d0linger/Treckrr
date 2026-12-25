@@ -17,7 +17,7 @@
 					<input class="input" name="hourly_rate" inputmode="decimal" placeholder="z. B. 18,00"></label>
 			</div>
 			<label class="field"><span>Notiz</span>
-				<input class="input" name="note" placeholder="optional"></label>
+				<input class="input" name="note" maxlength="500" placeholder="optional"></label>
 			<button class="btn btn--primary btn--sm" type="submit">Anlegen</button>
 		</form>
 	</details>{{end}}
@@ -58,7 +58,7 @@
 							<input class="input" name="hourly_rate" inputmode="decimal" value="{{numInput .HourlyRate}}"></label>
 					</div>
 					<label class="field"><span>Notiz</span>
-						<input class="input" name="note" value="{{.Note}}"></label>
+						<input class="input" name="note" maxlength="500" value="{{.Note}}"></label>
 					<button class="btn btn--primary btn--sm" type="submit">Speichern</button>
 				</form>
 				<div class="btnrow">

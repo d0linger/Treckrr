@@ -129,6 +129,8 @@ func TestPaymentImportByTokenIntegration(t *testing.T) {
 	if page := e.post("/payments/import", outdated); !strings.Contains(page, msgImportExpired) {
 		t.Error("an outdated preview was accepted")
 	}
+	// The form of a statement with many credits exceeds that cap as well.
+	form.Set("padding", strings.Repeat("x", maxRequestBody))
 	done := e.post("/payments/import", form)
 	if !strings.Contains(done, "1 Zahlung(en) importiert") {
 		t.Errorf("commit flash does not report the booked credit")

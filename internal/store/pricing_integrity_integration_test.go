@@ -12,7 +12,7 @@ import (
 )
 
 // TestCloneBaseCopiesEveryMachineColumn compares whole rows, so a column added
-// later cannot be forgotten in the copy.
+// later cannot be forgotten in the copy. Both rows name the original as lineage.
 func TestCloneBaseCopiesEveryMachineColumn(t *testing.T) {
 	st, pool, yearID, _ := scratchBookingFixture(t)
 	ctx := t.Context()
@@ -35,7 +35,8 @@ func TestCloneBaseCopiesEveryMachineColumn(t *testing.T) {
 	}
 	row := func(baseID int64) (out string) {
 		t.Helper()
-		if err := pool.QueryRowContext(ctx, `SELECT (to_jsonb(m) - 'id' - 'base_id')::text FROM machines m WHERE base_id=$1`, baseID).Scan(&out); err != nil {
+		if err := pool.QueryRowContext(ctx, `SELECT (to_jsonb(m) - 'id' - 'base_id' || jsonb_build_object('lineage_id', COALESCE(lineage_id, id)))::text
+			FROM machines m WHERE base_id=$1`, baseID).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out
@@ -94,9 +95,9 @@ func TestRecalcMachineShares(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, _, _, err := st.ApplyRecalc(ctx, yearID, nil, "")
-	if err != nil || updated != 1 {
-		t.Fatalf("recalculated %d bookings, %v, want only the machines-only one", updated, err)
+	result, err := st.ApplyRecalc(ctx, yearID, nil, "")
+	if err != nil || result.Updated != 1 {
+		t.Fatalf("recalculated %d bookings, %v, want only the machines-only one", result.Updated, err)
 	}
 	for _, tc := range []struct {
 		id                        int64
@@ -143,7 +144,7 @@ func TestPaymentsRequireDate(t *testing.T) {
 			return err
 		},
 		"import": func() error {
-			_, err := st.ImportPayment(ctx, 1, "hash", yearID, neighborID, 0, dec("1"), zero, "")
+			_, err := startImport(t, st).ImportPayment(ctx, 1, "hash", yearID, neighborID, 0, dec("1"), zero, "", nil)
 			return err
 		},
 	} {
