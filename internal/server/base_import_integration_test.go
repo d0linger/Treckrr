@@ -95,9 +95,9 @@ func TestRateListRoundTripIntegration(t *testing.T) {
 	}
 }
 
-// TestRateListPreviewOutdatedIntegration: the new basis takes over the surcharges
-// and the billing rule of the comparison basis. What changed after the preview
-// came along unseen.
+// TestRateListPreviewOutdatedIntegration: the new basis takes over the surcharges,
+// the billing rule and the rigs of the comparison basis. What changed after the
+// preview came along unseen.
 func TestRateListPreviewOutdatedIntegration(t *testing.T) {
 	e := newItEnv(t)
 	name := "IT-Veraltet " + e.uname
@@ -135,6 +135,10 @@ func TestRateListPreviewOutdatedIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	outdatedBy("the billing rule")
+	if err := e.st.UpdateGespann(e.ctx, e.baseID64, e.gespannID, "IT-Gespann", &e.tractorID, &e.loadID, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	outdatedBy("the rig")
 	e.post("/bases/import", form)
 	if n := created(); n != 1 {
 		t.Errorf("%d bases were created from the current preview, want 1", n)

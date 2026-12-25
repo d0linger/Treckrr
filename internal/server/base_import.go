@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -307,7 +306,7 @@ type rateListPreview struct {
 	Removed                    []rateRemoved
 	New, Changed, Same, Errors int
 	SourceName                 string
-	SourceRevision             time.Time               // of the comparison basis
+	SourceRevision             string                  // of the comparison basis
 	FuelAdjustments            []models.FuelAdjustment // taken over from it
 	Valid                      bool
 }
@@ -317,7 +316,7 @@ func (p rateListPreview) FuelAdjustmentText() string { return fuelAdjustmentText
 
 // fingerprint names the dry run that the operator saw. Its form submits it, so a
 // change of the comparison basis does not slip into the confirmed list, not even
-// one that the page does not show, such as a cost model.
+// one that the page does not show, such as a cost model or a rig.
 func (p rateListPreview) fingerprint() string {
 	shown, _ := json.Marshal(p) // plain values only
 	sum := sha256.Sum256(shown)
@@ -710,7 +709,7 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		machines []models.Machine
 		carried  []models.FuelAdjustment
 		source   string
-		revision time.Time
+		revision string
 	)
 	if req.SourceID > 0 {
 		// The revision first, so that a change while the basis is read is noticed.
@@ -742,7 +741,7 @@ func (s *Server) rateListPreviewFor(r *http.Request, req rateImportRequest) (rat
 		carried = store.CarriedFuelAdjustments(adjustments, req.Year)
 	}
 	preview := diffRateList(rows, loads, tractors, machines)
-	preview.SourceName, preview.SourceRevision, preview.FuelAdjustments = source, revision.UTC(), carried
+	preview.SourceName, preview.SourceRevision, preview.FuelAdjustments = source, revision, carried
 	return preview, "", nil
 }
 

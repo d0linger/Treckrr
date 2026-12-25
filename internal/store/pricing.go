@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -92,18 +91,25 @@ func (s *Store) GetBase(ctx context.Context, id int64) (*models.PriceBase, error
 	return &b, err
 }
 
-// BaseRevision tells when a price basis last changed: its billing rule or one of
-// its tractors, load levels, machines or surcharges.
-func (s *Store) BaseRevision(ctx context.Context, id int64) (time.Time, error) {
-	var revision time.Time
+// BaseRevision names the state of a price basis: when its billing rule or one of
+// its tractors, load levels, machines or surcharges last changed, and what its
+// rigs consist of. A changed rig leaves no time behind, because that would ask
+// for a recalculation although no price changed.
+func (s *Store) BaseRevision(ctx context.Context, id int64) (string, error) {
+	var revision string
 	err := s.db.QueryRowContext(ctx, baseRevisionSQL, id).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return revision, ErrNotFound
+		return "", ErrNotFound
 	}
 	return revision, err
 }
 
-const baseRevisionSQL = `SELECT items_updated_at FROM price_bases WHERE id=$1`
+const baseRevisionSQL = `
+	SELECT json_build_array(b.items_updated_at, (
+	       SELECT json_agg(json_build_array(g.id, g.name, g.sort_order, g.tractor_id, g.load_level_id,
+	              ARRAY(SELECT machine_id FROM gespann_machines WHERE gespann_id = g.id ORDER BY machine_id)) ORDER BY g.id)
+	         FROM gespanne g WHERE g.base_id = b.id))
+	  FROM price_bases b WHERE b.id=$1`
 
 // LatestBase returns the base with the highest year, or ErrNotFound.
 func (s *Store) LatestBase(ctx context.Context) (*models.PriceBase, error) {

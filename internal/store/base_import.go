@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -65,17 +64,18 @@ func rateKey(s string) string { return s }
 // load level and machines all exist again (matched by Kennung or name) is
 // recreated; the others are reported by name. Existing bases, years and
 // bookings are never touched. seen is the BaseRevision of the comparison basis
-// that the operator confirmed; another one now is ErrBaseChanged.
-func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64, seen time.Time) (RateListImport, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+// that the operator confirmed; another one now is ErrBaseChanged. The transaction
+// reads a single snapshot, so what changes after that check does not come along.
+func (s *Store) CreateBaseFromRateList(ctx context.Context, year int, name string, list RateList, sourceBaseID int64, seen string) (RateListImport, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return RateListImport{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if sourceBaseID > 0 {
-		var now time.Time
-		err := tx.QueryRowContext(ctx, baseRevisionSQL+` FOR SHARE`, sourceBaseID).Scan(&now)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && !now.Equal(seen) {
+		var now string
+		err := tx.QueryRowContext(ctx, baseRevisionSQL, sourceBaseID).Scan(&now)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && now != seen {
 			return RateListImport{}, ErrBaseChanged
 		}
 		if err != nil {
