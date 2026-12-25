@@ -626,6 +626,12 @@ test("the preview rounds to the cent like the server", async ({ page }) => {
       const roundedCents = Math.floor((quarters * cents + 2) / 4);
       if (Math.round(amount(quarters / 4, cents / 100) * 100) !== roundedCents) wrong++;
     }
+    // From 90 million euros on, a number no longer holds the product of both.
+    for (let step = 0; step < 20000; step++) {
+      const units = 95000009 + 20 * step, rate = 95611111 + 20 * step;
+      const roundedCents = (BigInt(units) * BigInt(rate) + BigInt(500000)) / BigInt(1000000);
+      if (BigInt(Math.round(amount(units / 10000, rate / 10000) * 100)) !== roundedCents) wrong++;
+    }
     return wrong;
   })).toBe(0);
 });
