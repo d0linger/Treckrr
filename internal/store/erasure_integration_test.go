@@ -238,6 +238,8 @@ func TestErasureDeletesViewsOfNeighborIntegration(t *testing.T) {
 		for view, query := range map[string]string{
 			"Huber":          fmt.Sprintf("neighbor_id=%d&year=%d", neighbor, year),
 			"Huber, labor":   fmt.Sprintf("kind=labor&neighbor_id=%d", neighbor),
+			"Huber, padded":  fmt.Sprintf("neighbor_id=00%d&year=%d", neighbor, year),
+			"Huber, signed":  fmt.Sprintf("neighbor_id=%%2B%d", neighbor),
 			"another":        fmt.Sprintf("neighbor_id=%d0&year=%d", neighbor, year),
 			"all":            fmt.Sprintf("year=%d", neighbor),
 			"task by chance": fmt.Sprintf("task=neighbor_id%%3D%d", neighbor),

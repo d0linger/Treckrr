@@ -31,7 +31,9 @@ func savedBookingQuery(r *http.Request, yearID int64) string {
 			out.Set(key, value)
 		}
 	}
-	copyValue("neighbor_id", func(v string) bool { id, err := strconv.ParseInt(v, 10, 64); return err == nil && id > 0 })
+	if id, err := strconv.ParseInt(strings.TrimSpace(in.Get("neighbor_id")), 10, 64); err == nil && id > 0 {
+		out.Set("neighbor_id", itoa64(id))
+	}
 	copyValue("task", func(v string) bool { return len(v) <= maxNameLen })
 	copyValue("direction", func(v string) bool { return v == "in" || v == "out" })
 	copyValue("kind", func(v string) bool {

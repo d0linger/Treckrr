@@ -42,3 +42,14 @@ func TestSavedBookingQueryFitsCreateLimit(t *testing.T) {
 		t.Fatalf("maximum canonical query length = %d, exceeds create limit %d", len(query), maxSavedViewQueryLen)
 	}
 }
+
+// TestSavedBookingQueryNamesNeighborOnce: an erasure finds the views of a neighbor
+// by the ID in the stored query.
+func TestSavedBookingQueryNamesNeighborOnce(t *testing.T) {
+	for _, id := range []string{"22", "0022", "+22", " 22 "} {
+		req := httptest.NewRequest(http.MethodGet, "/buchungen?"+url.Values{"neighbor_id": {id}}.Encode(), nil)
+		if got := savedBookingQuery(req, 1); got != "neighbor_id=22&year=1" {
+			t.Errorf("query for neighbor %q = %q", id, got)
+		}
+	}
+}
