@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +14,7 @@ var errStaleMail = errors.New("delivery intent is no longer current")
 
 // staleMail returns the audit action and the reason for holding a mail of this
 // kind. The reason also marks the mail as one that a new invoice or reminder may
-// replace, see CreateMailIntent.
+// replace, see mailOutdated.
 func staleMail(kind string) (action, reason string) {
 	switch kind {
 	case "digest":
@@ -66,6 +68,38 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
+	if err != nil {
+		return false, fmt.Errorf("offener Betrag nicht lesbar: %w", err)
+	}
+	return open.Equal(*m.Meta.OpenAmount), nil
+}
+
+// mailOutdated is true for a waiting mail that asks for another amount than a new
+// request ($3), and for one that is held for that reason ($4). About a mail held after a
+// restore only an operator decides.
+const mailOutdated = `(status='pending' AND (meta->>'open_amount')::numeric IS DISTINCT FROM $3
+		       OR status='held' AND last_error=$4)`
+
+// replacesOutdatedTx reports whether a request may replace the mail of its delivery key
+// if that is outdated: it must be explicit and ask for what is open now, or a late one
+// would replace a newer mail. The caller holds the lock on the neighbor, which keeps the
+// balance still. It is read only if there is something to replace.
+func replacesOutdatedTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, error) {
+	if !m.RetryFailed || m.InvoiceID == 0 || m.Meta.OpenAmount == nil {
+		return false, nil
+	}
+	_, staleReason := staleMail(m.Kind)
+	var outdated bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT `+mailOutdated+mailOfKey,
+		m.DeliveryKey, m.InvoiceID, m.Meta.OpenAmount, staleReason).Scan(&outdated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !outdated {
+		return false, err
+	}
+	open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
 	return err == nil && open.Equal(*m.Meta.OpenAmount), err
 }
 

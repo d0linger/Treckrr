@@ -124,6 +124,14 @@ func defaultMessageID(m OutboxMail) string {
 	return mail.StableMessageID("", m.Recipient, m.Subject, m.Body, atts)
 }
 
+// mailOfKey finds the mail that counts for a delivery key ($1) and its invoice ($2).
+// Earlier versions left a reminder without a link to its invoice as it was and queued
+// the next one under a longer key. The later one counts, whatever became of the first.
+const mailOfKey = `
+		  FROM mail_outbox
+		 WHERE delivery_key=$1 OR invoice_id=$2 AND starts_with(delivery_key, $1 || ':verified:')
+		 ORDER BY id DESC LIMIT 1`
+
 // CreateMailIntent persists a message before SMTP is attempted. DeliveryKey is
 // unique: a repeated request returns the existing intent and never creates a
 // second independently deliverable row. Explicit single-recipient actions may
@@ -145,8 +153,7 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 	requestedMessageID := m.MessageID
 	_, staleReason := staleMail(m.Kind)
 	var storedInvoiceID int64
-	var previousError string
-	var storedOpen decimal.NullDecimal
+	var outdated bool
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OutboxMail{}, false, err
@@ -157,29 +164,22 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, err
 		}
 	}
-	// Only a request that asks for what is open now may replace an unsent mail. The
-	// lock on the neighbor keeps the balance still from here on.
-	current := false
 	if m.InvoiceID != 0 {
-		var valid, unsent bool
-		if err := tx.QueryRowContext(ctx, `SELECT
-			EXISTS(SELECT 1 FROM invoices
-			        WHERE id=$1 AND neighbor_id=$2 AND billing_year_id=$3
-			          AND kind='invoice' AND status='issued' AND content_hash <> ''),
-			EXISTS(SELECT 1 FROM mail_outbox WHERE delivery_key=$4 AND status IN ('pending','held'))`,
-			m.InvoiceID, m.NeighborID, m.BillingYearID, m.DeliveryKey).Scan(&valid, &unsent); err != nil {
+		var valid bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM invoices
+			WHERE id=$1 AND neighbor_id=$2 AND billing_year_id=$3
+			  AND kind='invoice' AND status='issued' AND content_hash <> '')`,
+			m.InvoiceID, m.NeighborID, m.BillingYearID).Scan(&valid); err != nil {
 			return OutboxMail{}, false, err
 		}
 		if !valid {
 			return OutboxMail{}, false, ErrNotFound
 		}
-		if unsent && m.RetryFailed && m.Meta.OpenAmount != nil {
-			open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
-			if err != nil {
-				return OutboxMail{}, false, err
-			}
-			current = open.Equal(*m.Meta.OpenAmount)
-		}
+	}
+	// Before the lock on the queue, so that a slow balance holds up no other mail.
+	mayReplace, err := replacesOutdatedTx(ctx, tx, m)
+	if err != nil {
+		return OutboxMail{}, false, err
 	}
 	// Serialize admission across replicas so two concurrent inserts cannot both
 	// observe the last free slot/byte budget. Return an existing idempotent intent
@@ -189,22 +189,17 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 		return OutboxMail{}, false, err
 	}
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), last_error,
-		       (meta->>'open_amount')::numeric
-		  FROM mail_outbox WHERE delivery_key=$1 FOR UPDATE`, m.DeliveryKey).
-		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &previousError, &storedOpen)
+		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), `+mailOutdated+mailOfKey+` FOR UPDATE`,
+		m.DeliveryKey, nullable(m.InvoiceID), m.Meta.OpenAmount, staleReason).
+		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &outdated)
 	if err == nil {
 		if storedInvoiceID != 0 && storedInvoiceID != m.InvoiceID {
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
 		replace := false
 		switch m.Status {
-		case MailStatusPending:
-			// An older version did not record the amount.
-			replace = current && (!storedOpen.Valid || !storedOpen.Decimal.Equal(*m.Meta.OpenAmount))
-		case MailStatusHeld:
-			// After a restore only an operator decides.
-			replace = current && previousError == staleReason
+		case MailStatusPending, MailStatusHeld:
+			replace = mayReplace && outdated
 		case MailStatusFailed:
 			replace = m.RetryFailed
 		case MailStatusAmbiguous:
