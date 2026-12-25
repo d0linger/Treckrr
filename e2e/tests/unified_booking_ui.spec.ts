@@ -132,6 +132,21 @@ test("all eight variants expose only their successful controls", async ({ page }
   }
 });
 
+/** The server stores three decimals of an hour for own machine work, also at an agreed rate. */
+test("the hours field takes the decimals that the server stores", async ({ page }) => {
+  const form = await mockPage(page);
+  for (const [direction, kind, mode, step] of [
+    ["out", "equipment", "gespann", "0.001"], ["out", "equipment", "free", "0.001"], ["out", "labor", "", "0.0001"],
+    ["in", "equipment", "manual", "0.001"], ["in", "equipment", "free", "0.0001"], ["in", "labor", "", "0.0001"],
+  ]) {
+    await form.locator(`[name="booking_direction"][value="${direction}"]`).check();
+    await form.locator('[name="booking_kind"]').selectOption(kind);
+    if (mode) await form.locator('[name="mode"]').selectOption(mode);
+    const hours = form.locator('[name="hours"]');
+    expect([direction, kind, mode, await hours.getAttribute("step"), await hours.getAttribute("min")]).toEqual([direction, kind, mode, step, step]);
+  }
+});
+
 /** Uses the same maintained tractor and machine controls for both account directions. */
 test("both directions use the shared machine pool", async ({ page }) => {
   const form = await mockPage(page);
