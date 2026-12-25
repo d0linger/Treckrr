@@ -235,11 +235,8 @@ func (s *Store) ProcessMailOutbox(ctx context.Context,
 func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly bool,
 	send MailSender,
 ) (status string, attempted bool, err error) {
-	current, err := s.mailIntentCurrent(ctx, m)
-	if err != nil {
-		return "", false, err
-	}
-	if !current {
+	current, checkErr := s.mailIntentCurrent(ctx, m)
+	if checkErr == nil && !current {
 		status, err := s.holdStaleMail(ctx, m, MailStatusPending, 0)
 		return status, false, err
 	}
@@ -280,6 +277,11 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 	}
 	if err := tx.Commit(); err != nil {
 		return "", false, err
+	}
+	if checkErr != nil {
+		// A mail that cannot be checked is not sent. As a failed attempt it waits for
+		// its next turn, instead of stopping the mails behind it on every run.
+		return s.settleRejected(ctx, m, attempts, attemptSeq, checkErr)
 	}
 
 	// Mark the claim as "DATA started" right before the SMTP DATA command. If

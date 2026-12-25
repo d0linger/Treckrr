@@ -132,30 +132,174 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 	}
 }
 
-func TestDunningMailPaymentBeforeSMTPDataIntegration(t *testing.T) {
+// TestResendReplacesOutdatedWaitingMailIntegration pays part of an invoice while
+// its mail or reminder waits for the next attempt. Sending it again replaces the
+// waiting mail at once. A request for the same amount leaves it alone, and so do
+// a batch and a request that meets a sender at work.
+func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
+	for _, kind := range []string{"beleg", "mahnung"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+			type result struct {
+				mail     store.OutboxMail
+				replaced bool
+				err      error
+			}
+			request := func(amount string, explicit bool) result {
+				open := dec(amount)
+				intent, created, err := st.CreateMailIntent(ctx, store.OutboxMail{
+					Kind: kind, BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+					Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "Demand " + amount,
+					DeliveryKey: "synthetic-resend", RetryFailed: explicit,
+					Meta: store.OutboxMeta{InvoiceNumber: invoice.Number, OpenAmount: &open},
+				})
+				return result{intent, created, err}
+			}
+			waiting := request("100", true)
+			if waiting.err != nil {
+				t.Fatal(waiting.err)
+			}
+			if _, err := st.AttemptMail(ctx, waiting.mail.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+				return errors.New("synthetic SMTP unavailable")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := request("100", true); got.err != nil || got.replaced || got.mail.Attempts != 1 {
+				t.Fatalf("the same amount restarted the waiting mail: %+v", got)
+			}
+			if err := st.AddPayment(ctx, yearID, neighborID, dec("40"), day(2026, 9, 11), "synthetic", "bank"); err != nil {
+				t.Fatal(err)
+			}
+			if got := request("60", false); got.err != nil || got.replaced {
+				t.Fatalf("a batch replaced the waiting mail: %+v", got)
+			}
+
+			claim, err := pool.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = claim.Rollback() }()
+			var claimPID int
+			if err := claim.QueryRowContext(ctx, `UPDATE mail_outbox SET status='sending' WHERE id=$1
+				RETURNING pg_backend_pid()`, waiting.mail.ID).Scan(&claimPID); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan result, 1)
+			go func() { done <- request("60", true) }()
+			waitForDatabaseBlock(t, ctx, pool, claimPID)
+			if err := claim.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-done; got.err != nil || got.replaced || got.mail.Status != store.MailStatusSending {
+				t.Fatalf("a mail was replaced while it was being sent: %+v", got)
+			}
+
+			if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='pending' WHERE id=$1`, waiting.mail.ID); err != nil {
+				t.Fatal(err)
+			}
+			fresh := request("60", true)
+			if fresh.err != nil || !fresh.replaced || fresh.mail.ID != waiting.mail.ID ||
+				fresh.mail.Status != store.MailStatusPending || fresh.mail.Attempts != 0 {
+				t.Fatalf("the waiting mail was not replaced: %+v", fresh)
+			}
+			var body string
+			status, err := st.AttemptMail(ctx, fresh.mail.ID, func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
+				body = text
+				return nil
+			})
+			if err != nil || status != store.MailStatusSent || body != "Demand 60" {
+				t.Fatalf("replaced mail: status=%s body=%q err=%v", status, body, err)
+			}
+		})
+	}
+}
+
+// TestUncheckableMailKeepsQueueMovingIntegration breaks the account of an invoice
+// whose mail is due. That mail is not sent and waits for its next turn, and the
+// one behind it goes out.
+func TestUncheckableMailKeepsQueueMovingIntegration(t *testing.T) {
+	ctx := t.Context()
 	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 	open := invoice.Content.Gross
-	intent, _, err := st.CreateMailIntent(t.Context(), store.OutboxMail{
-		Kind: "mahnung", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
-		Recipient: "synthetic@example.invalid", Subject: "Synthetic reminder", Body: "Original demand",
-		Meta: store.OutboxMeta{InvoiceNumber: invoice.Number, OpenAmount: &open},
-	})
-	if err != nil {
+	const broken, behind = "broken@example.invalid", "behind@example.invalid"
+	for _, message := range []store.OutboxMail{
+		{
+			Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+			Recipient: broken, Subject: "Synthetic", Body: "b", Meta: store.OutboxMeta{OpenAmount: &open},
+		},
+		{Kind: "beleg", Recipient: behind, Subject: "Synthetic", Body: "b"},
+	} {
+		if err := st.EnqueueMail(ctx, message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A reversal without the payment it reverses makes the balance unreadable.
+	var reversal int64
+	if err := pool.QueryRowContext(ctx, `INSERT INTO payments (billing_year_id,neighbor_id,amount)
+		VALUES ($1,$2,-1) RETURNING id`, yearID, neighborID).Scan(&reversal); err != nil {
 		t.Fatal(err)
 	}
-	send := smtpRevokeAtRecipient(t, func() error {
-		return st.AddPayment(t.Context(), yearID, neighborID, open, day(2026, 9, 11), "synthetic", "bank")
-	})
-	status, err := st.AttemptMail(t.Context(), intent.ID, send)
-	if err != nil || status != store.MailStatusHeld {
-		t.Fatalf("stale reminder: status=%s err=%v", status, err)
+	deliver := func() (sent []string) {
+		t.Helper()
+		if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET next_attempt_at=now() WHERE status='pending'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.ProcessMailOutbox(ctx, func(_ context.Context, _, to, _, _, _, _ string, _ []byte) error {
+			sent = append(sent, to)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sent
 	}
-	var attempts, history int
-	if err := pool.QueryRowContext(t.Context(), `SELECT
-		(SELECT count(*) FROM mail_outbox_attempts WHERE outbox_id=$1 AND outcome='failed' AND data_started_at IS NULL AND finished_at IS NOT NULL),
-		(SELECT count(*) FROM dunning_notices)+(SELECT count(*) FROM beleg_sends)`, intent.ID).Scan(&attempts, &history); err != nil || attempts != 1 || history != 0 {
-		t.Fatalf("incorrect pre-DATA bookkeeping: %d/%d, %v", attempts, history, err)
+	if sent := deliver(); len(sent) != 1 || sent[0] != behind {
+		t.Fatalf("sent to %v; want only the mail behind the broken account", sent)
+	}
+	var waits bool
+	if err := pool.QueryRowContext(ctx, `SELECT status='pending' AND attempts=1 AND next_attempt_at>now()
+		AND last_error LIKE '%payment%' FROM mail_outbox WHERE recipient=$1`, broken).Scan(&waits); err != nil || !waits {
+		t.Fatalf("the unchecked mail does not wait for its next turn (%v)", err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE payments SET deleted_at=now() WHERE id=$1`, reversal); err != nil {
+		t.Fatal(err)
+	}
+	if sent := deliver(); len(sent) != 1 || sent[0] != broken {
+		t.Fatalf("sent to %v; want the waiting mail once its account is readable", sent)
+	}
+}
+
+func TestMailPaymentBeforeSMTPDataIntegration(t *testing.T) {
+	for _, kind := range []string{"mahnung", "beleg"} {
+		t.Run(kind, func(t *testing.T) {
+			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+			open := invoice.Content.Gross
+			intent, _, err := st.CreateMailIntent(t.Context(), store.OutboxMail{
+				Kind: kind, BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+				Recipient: "synthetic@example.invalid", Subject: "Synthetic demand", Body: "Original demand",
+				Meta: store.OutboxMeta{InvoiceNumber: invoice.Number, OpenAmount: &open},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := smtpRevokeAtRecipient(t, func() error {
+				return st.AddPayment(t.Context(), yearID, neighborID, open, day(2026, 9, 11), "synthetic", "bank")
+			})
+			status, err := st.AttemptMail(t.Context(), intent.ID, send)
+			if err != nil || status != store.MailStatusHeld {
+				t.Fatalf("stale demand: status=%s err=%v", status, err)
+			}
+			var attempts, history int
+			if err := pool.QueryRowContext(t.Context(), `SELECT
+				(SELECT count(*) FROM mail_outbox_attempts WHERE outbox_id=$1 AND outcome='failed' AND data_started_at IS NULL AND finished_at IS NOT NULL),
+				(SELECT count(*) FROM dunning_notices)+(SELECT count(*) FROM beleg_sends)`, intent.ID).Scan(&attempts, &history); err != nil || attempts != 1 || history != 0 {
+				t.Fatalf("incorrect pre-DATA bookkeeping: %d/%d, %v", attempts, history, err)
+			}
+		})
 	}
 }
 

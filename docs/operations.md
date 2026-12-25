@@ -173,8 +173,8 @@ holds restored mail. Verify balances, invoice snapshots, the migration ledger
 and held-mail counts with delivery disabled before pointing serving instances
 at the recovered database. Retain the former database for rollback. A restore
 that stops between the archive commit and reconciliation leaves a durable
-marker. On the next boot the server holds pending and in-flight mail before
-starting senders or accepting requests.
+marker. On the next boot the server holds all unfinished mail before starting
+senders or accepting requests.
 
 ### Archive size and S3
 

@@ -62,7 +62,7 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 	}
 	var mailID int64
 	var mailStatus string
-	readMail := func() mailSnapshot {
+	readMail := func(t *testing.T) mailSnapshot {
 		t.Helper()
 		var snapshot mailSnapshot
 		if err := e.pool.QueryRowContext(e.ctx, `SELECT id,status,body,message_id,att_data FROM mail_outbox
@@ -72,7 +72,7 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 		}
 		return snapshot
 	}
-	queued := readMail()
+	queued := readMail(t)
 	if mailStatus != store.MailStatusPending {
 		t.Fatalf("mail of a partly paid invoice: status %s; want it to wait for the mail server", mailStatus)
 	}
@@ -87,13 +87,21 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 	if strings.Contains(queued.Body, "178,20 €") {
 		t.Fatal("mail requests the annual balance instead of the selected invoice balance")
 	}
+	// Repeated POSTs cannot rewrite the queued message or its dated payment
+	// snapshot; ordinary retries must send the exact same content and identity.
+	e.post(emailPath, url.Values{})
+	if retained := readMail(t); retained.Body != queued.Body || retained.MessageID != queued.MessageID ||
+		!bytes.Equal(retained.Attachment, queued.Attachment) {
+		t.Fatal("an idempotent mail request rewrote the queued payment snapshot")
+	}
 
 	for _, step := range []struct {
 		name, payment, paid, open, account string
+		retried                            bool // before the invoice is sent again
 	}{
-		{"partial", "50", "150,00 €", "127,20 €", "128.20"},
-		{"fully settled", "127.20", "277,20 €", "0,00 €", "1.00"},
-		{"account credit", "25", "277,20 €", "0,00 €", "-24.00"},
+		{"partial", "50", "150,00 €", "127,20 €", "128.20", true},
+		{"fully settled", "127.20", "277,20 €", "0,00 €", "1.00", false},
+		{"account credit", "25", "277,20 €", "0,00 €", "-24.00", false},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			e.post(fmt.Sprintf("/neighbors/%d/payments", e.neighborID), url.Values{
@@ -110,40 +118,34 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 				!remaining.Equal(decimal.RequireFromString(step.account)) {
 				t.Fatalf("account remaining=%s, error=%v; want %s", remaining, err, step.account)
 			}
-		})
-	}
-
-	// Repeated POSTs cannot rewrite the queued message or its dated payment
-	// snapshot; ordinary retries must send the exact same content and identity.
-	e.post(emailPath, url.Values{})
-	retained := readMail()
-	if retained.Body != queued.Body || retained.MessageID != queued.MessageID ||
-		!bytes.Equal(retained.Attachment, queued.Attachment) {
-		t.Fatal("an idempotent mail request rewrote the queued payment snapshot")
-	}
-	// The invoice was paid while its mail waited: the old demand is held, and
-	// sending the invoice again replaces it with the current amount.
-	for _, want := range []string{store.MailStatusHeld, store.MailStatusSent} {
-		var sent []mailSnapshot
-		status, err := e.st.AttemptMail(e.ctx, mailID, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
-			sent = append(sent, mailSnapshot{Body: body, MessageID: messageID, Attachment: attachment})
-			return nil
-		})
-		if err != nil || status != want {
-			t.Fatalf("queued invoice mail: status %s, error %v; want %s", status, err, want)
-		}
-		if want == store.MailStatusHeld {
-			if len(sent) != 0 {
-				t.Fatal("the mail with the paid amount was sent")
+			// The mail with the old amount is not sent. Sending the invoice again
+			// replaces it, whether it still waits or is already held.
+			if step.retried {
+				status, err := e.st.AttemptMail(e.ctx, mailID, func(context.Context, string, string, string, string, string, string, []byte) error {
+					t.Error("the mail with the paid amount was sent")
+					return nil
+				})
+				if err != nil || status != store.MailStatusHeld {
+					t.Fatalf("outdated invoice mail: status %s, error %v; want held", status, err)
+				}
 			}
 			e.post(emailPath, url.Values{})
-			continue
-		}
-		if len(sent) != 1 || !strings.Contains(sent[0].Body, "Noch offen: 0,00 €") {
-			t.Fatalf("%d mails sent; want one that says nothing is open", len(sent))
-		}
-		assertPaymentDeliveryPDF(t, sent[0].Attachment, "277,20 €", "0,00 €")
+			current := readMail(t)
+			if mailStatus != store.MailStatusPending || !strings.Contains(current.Body, "Noch offen: "+step.open) {
+				t.Fatalf("status %s; want a waiting mail that says %s is open", mailStatus, step.open)
+			}
+			assertPaymentDeliveryPDF(t, current.Attachment, step.paid, step.open)
+		})
 	}
+	var sent []mailSnapshot
+	status, err := e.st.AttemptMail(e.ctx, mailID, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
+		sent = append(sent, mailSnapshot{Body: body, MessageID: messageID, Attachment: attachment})
+		return nil
+	})
+	if err != nil || status != store.MailStatusSent || len(sent) != 1 || !strings.Contains(sent[0].Body, "Noch offen: 0,00 €") {
+		t.Fatalf("status %s, error %v, %d mails sent; want one that says nothing is open", status, err, len(sent))
+	}
+	assertPaymentDeliveryPDF(t, sent[0].Attachment, "277,20 €", "0,00 €")
 	unchanged, err := e.st.GetInvoiceDocument(e.ctx, invoice.ID)
 	if err != nil {
 		t.Fatal(err)

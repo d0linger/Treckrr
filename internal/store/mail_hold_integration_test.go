@@ -24,8 +24,8 @@ func seedOutbox(t *testing.T, st *store.Store, recipient, status string) int64 {
 }
 
 // TestRestoreHoldsRestoredOutboxMailIntegration verifies a restore parks every
-// pending/sending intent for operator release, and release/discard settle
-// them with an audit line.
+// unfinished intent for operator release, and release/discard settle them with
+// an audit line.
 func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	ctx := context.Background()
 	st, pool := scratchStore(t)
@@ -41,6 +41,21 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent); err != nil {
 		t.Fatal(err)
 	}
+	// Already held in the backup: a reminder that is not current. Without a restore,
+	// sending it again would replace it.
+	amount := dec("60")
+	reminder := store.OutboxMail{
+		Kind: "mahnung", Recipient: "outdated@example.invalid", Subject: "x", Body: "b",
+		DeliveryKey: "it:hold:outdated@example.invalid", RetryFailed: true, ForceResend: true,
+		Meta: store.OutboxMeta{OpenAmount: &amount},
+	}
+	outdated, _, err := st.CreateMailIntent(ctx, reminder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := st.AttemptMail(ctx, outdated.ID, nil); err != nil || status != store.MailStatusHeld {
+		t.Fatalf("outdated reminder: status=%q err=%v", status, err)
+	}
 	if err := st.ReconcileAfterRestore(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
@@ -54,12 +69,12 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if statusOf(pending) != "held" || statusOf(sending) != "held" || statusOf(sent) != "sent" {
 		t.Fatalf("statuses after restore: %s %s %s", statusOf(pending), statusOf(sending), statusOf(sent))
 	}
-	if n, err := st.HeldMailCount(ctx); err != nil || n != 2 {
+	if n, err := st.HeldMailCount(ctx); err != nil || n != 3 {
 		t.Fatalf("held count = %d, %v", n, err)
 	}
 	var audited bool
 	if err := pool.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM audit_log WHERE action='mail_held_after_restore' AND detail LIKE '2 %')`).Scan(&audited); err != nil || !audited {
+		`SELECT EXISTS(SELECT 1 FROM audit_log WHERE action='mail_held_after_restore' AND detail LIKE '3 %')`).Scan(&audited); err != nil || !audited {
 		t.Fatalf("no hold audit line (err=%v)", err)
 	}
 
@@ -74,16 +89,18 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new request for the same document reports the held state.
-	again, created, err := st.CreateMailIntent(ctx, store.OutboxMail{
+	for _, request := range []store.OutboxMail{{
 		Kind: "beleg", Recipient: "pending@example.invalid", Subject: "x", Body: "b",
 		DeliveryKey: "it:hold:pending@example.invalid", RetryFailed: true, ForceResend: true,
-	})
-	if err != nil || created || again.Status != store.MailStatusHeld {
-		t.Fatalf("held intent re-request: status=%q created=%v err=%v", again.Status, created, err)
+	}, reminder} {
+		again, created, err := st.CreateMailIntent(ctx, request)
+		if err != nil || created || again.Status != store.MailStatusHeld {
+			t.Fatalf("held intent re-request for %s: status=%q created=%v err=%v", request.Recipient, again.Status, created, err)
+		}
 	}
 
 	held, err := st.ListHeldMail(ctx, 10)
-	if err != nil || len(held) != 2 || held[0].ID != pending {
+	if err != nil || len(held) != 3 || held[0].ID != pending {
 		t.Fatalf("held list = %+v, %v", held, err)
 	}
 	released, err := st.ReleaseHeldMail(ctx, pending)
