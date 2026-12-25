@@ -60,7 +60,7 @@ func (s *Server) loadInvoiceDocumentView(ctx context.Context, invoice models.Inv
 }
 
 // paymentCode is the text of the invoice's GiroCode, the same on its page and in
-// its PDF, or "" while there is nothing to transfer.
+// its PDF, or "" for an invoice without one.
 func (v invoiceDocumentView) paymentCode() string {
 	if !v.HasEpcQR {
 		return ""

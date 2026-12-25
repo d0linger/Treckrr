@@ -2,6 +2,7 @@ package pdftext
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -21,20 +22,22 @@ func (c *Code) String() string {
 	return fmt.Sprintf("code of %d modules on page %d, x %.2f to %.2f, y %.2f to %.2f", c.Size, c.Page, c.Left, c.Right, c.Bottom, c.Top)
 }
 
-// Says reports whether the code is exactly text, module by module.
+// Says reports whether the code is exactly text: the same dark modules, and no
+// other anywhere around it.
 func (c *Code) Says(text string) bool {
 	want, err := qr.Encode(text, qr.M)
-	if err != nil || want.Size != c.Size {
+	if err != nil {
 		return false
 	}
-	for row := range c.Size {
-		for column := range c.Size {
-			if want.Black(column, row) != c.dark[[2]int{row, column}] {
-				return false
+	dark := map[[2]int]bool{}
+	for row := range want.Size {
+		for column := range want.Size {
+			if want.Black(column, row) {
+				dark[[2]int{row, column}] = true
 			}
 		}
 	}
-	return true
+	return maps.Equal(dark, c.dark)
 }
 
 // FindCode returns the QR code of a document, or nil if it has none. Our
