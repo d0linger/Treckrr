@@ -281,3 +281,138 @@ func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
 		})
 	}
 }
+
+// TestPaymentImportWaitsForEveryYearIntegration: at the very moment that the import
+// books a credit, a payment of its amount is recorded for another neighbor in
+// another year, or changed so that it may be the credit. The import waits for it
+// and then leaves the credit open.
+func TestPaymentImportWaitsForEveryYearIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	var base int64
+	if err := pool.QueryRowContext(ctx, `SELECT base_id FROM billing_years WHERE id=$1`, year).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	lastYear, err := st.CreateBillingYear(ctx, 2025, base, "Last year")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, on := dec("10"), day(2025, 12, 30)
+	record := func(method string) func(account int64) (int64, error) {
+		return func(account int64) (int64, error) {
+			result, err := st.RecordPayment(ctx, store.PaymentInput{YearID: lastYear, NeighborID: account, Amount: ten, PaidOn: on, Method: method})
+			return result.PaymentID, err
+		}
+	}
+	waitForBlocked := func(queries int) {
+		t.Helper()
+		for blocked := -1; blocked != queries; time.Sleep(10 * time.Millisecond) {
+			if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
+				t.Fatalf("wait for %d blocked queries: %v", queries, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		before    func(account int64) (int64, error)
+		meanwhile func(account, id int64) error // with the ID from before
+	}{
+		{"recorded", nil, func(account, _ int64) error {
+			_, err := record("überweisung")(account)
+			return err
+		}},
+		{"marked as paid", func(account int64) (int64, error) {
+			return st.AddNeighborLedger(ctx, lastYear, account, ten, "Open", on)
+		}, func(account, _ int64) error {
+			_, err := st.SettleRemaining(ctx, lastYear, account, on, "")
+			return err
+		}},
+		{"no longer cash", record("bar"), func(_, id int64) error {
+			_, err := st.UpdatePayment(ctx, id, ten, on, "", "überweisung")
+			return err
+		}},
+		{"restored", func(account int64) (int64, error) {
+			id, err := record("überweisung")(account)
+			if err != nil {
+				return 0, err
+			}
+			_, err = st.DeletePayment(ctx, id)
+			return id, err
+		}, func(_, id int64) error {
+			_, err := st.RestorePayment(ctx, id)
+			return err
+		}},
+		{"unlinked", func(account int64) (int64, error) {
+			id, err := record("überweisung")(account)
+			if err != nil {
+				return 0, err
+			}
+			_, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("d", 64),
+				[]store.PaymentImportRowInput{{RowNo: 1, TransactionHash: "linked", Amount: ten, Status: store.PaymentImportPending}})
+			if err != nil {
+				return 0, err
+			}
+			run, err := st.StartPaymentImport(ctx)
+			if err != nil {
+				return 0, err
+			}
+			defer run.End()
+			_, err = run.LinkImportedPayment(ctx, ids[0], "linked",
+				store.RecordedPayment{ID: id, YearID: lastYear, NeighborID: account, Amount: ten, PaidOn: on})
+			return ids[0], err
+		}, func(_, row int64) error {
+			_, err := st.UnlinkImportedPayment(ctx, row)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := addAccount(t, st, pool, lastYear, tc.name, "")
+			var id int64
+			if tc.before != nil {
+				if id, err = tc.before(account); err != nil {
+					t.Fatal(err)
+				}
+			}
+			known := knownPayments(t, st)
+			_, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("e", 64), []store.PaymentImportRowInput{
+				{RowNo: 1, TransactionHash: tc.name, Amount: ten, Status: store.PaymentImportPending, YearID: year, NeighborID: neighbor}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := st.StartPaymentImport(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run.End()
+			// Everything is written to the journal last, so this keeps what is
+			// recorded from being committed.
+			journal, err := pool.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = journal.Rollback() }()
+			if _, err := journal.ExecContext(ctx, `LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			recorded, booked := make(chan error, 1), make(chan error, 1)
+			go func() { recorded <- tc.meanwhile(account, id) }()
+			waitForBlocked(1)
+			go func() {
+				_, err := run.ImportPayment(ctx, ids[0], tc.name, year, neighbor, 0, ten, day(2026, 1, 2), "", known)
+				booked <- err
+			}()
+			waitForBlocked(2)
+			if err := journal.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-recorded; err != nil {
+				t.Fatal(err)
+			}
+			if err := <-booked; !errors.Is(err, store.ErrPaymentRecordedSince) {
+				t.Errorf("the credit next to the payment: %v, want %v", err, store.ErrPaymentRecordedSince)
+			}
+		})
+	}
+}

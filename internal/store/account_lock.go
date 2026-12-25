@@ -117,6 +117,14 @@ func lockAccountBoundary(
 	return lockAccount(ctx, tx, yearID, neighborID)
 }
 
+// lockEveryYear keeps all account writers out until the transaction ends, because
+// each of them holds the lock of its year. It comes before any other lock, and in
+// ascending order like lockAccounts.
+func lockEveryYear(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(id) FROM (SELECT id FROM billing_years ORDER BY id) years`)
+	return err
+}
+
 func lockMutableBookingAccount(ctx context.Context, tx *sql.Tx, yearID, neighborID int64) error {
 	if err := lockOpenAccount(ctx, tx, yearID, neighborID); err != nil {
 		return err

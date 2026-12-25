@@ -518,8 +518,7 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // has the hash; that row is retained as a duplicate in its own batch.
 // known has the marks of the recorded payments that the preview was based on. Any
 // other one refuses the credit, if it is that neighbor's or has the amount of the
-// credit: somebody else may have paid. Only the billing year is locked, so one that
-// is recorded for another year at this very moment goes unnoticed.
+// credit: somebody else may have paid.
 // The links of the import come first. Unless all of them are made, every credit is
 // refused, because the preview assigned it as if they were.
 func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, known map[string]bool) (bool, error) {
@@ -537,6 +536,11 @@ func (p *PaymentImport) ImportPayment(ctx context.Context, rowID int64, hash str
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Whoever is recording a payment now, for whatever year, comes before the check
+	// of known or after the booking.
+	if err := lockEveryYear(ctx, tx); err != nil {
+		return false, err
+	}
 	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
 	if err != nil {
 		return false, err
