@@ -303,6 +303,7 @@ func TestAnswersDecideForOthers(t *testing.T) {
 	payment := func(id int64, on time.Time, amount int64) store.RecordedPayment {
 		return store.RecordedPayment{ID: id, YearID: 7, NeighborID: 1, PaidOn: on, Amount: decimal.NewFromInt(amount)}
 	}
+	link := func(p store.RecordedPayment) string { return linkChoice + p.Mark() }
 	unknown := paymentImportRow{Txn: bankimport.Txn{Date: at(6, 5), Amount: decimal.NewFromInt(100)}}
 	automatic := "auto-1-7-71"
 	for _, tc := range []struct {
@@ -316,13 +317,13 @@ func TestAnswersDecideForOthers(t *testing.T) {
 	}{
 		{"the credit is the older payment", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
 			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
-			[]string{"link-1", automatic}, "links waits"},
+			[]string{link(payment(1, at(5, 10), 100)), automatic}, "links waits"},
 		{"the credit is new money", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
 			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
 			[]string{"extra-1-7-71", automatic}, "books waits"},
 		{"the credit is that payment", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
 			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
-			[]string{"link-2", automatic}, "links books"},
+			[]string{link(payment(2, at(6, 5), 100)), automatic}, "links books"},
 		{"nothing decided", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
 			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
 			[]string{leftChoice, automatic}, "waits books"},
@@ -334,12 +335,12 @@ func TestAnswersDecideForOthers(t *testing.T) {
 			[]string{"71", automatic}, "books waits"},
 		{"linked, no room for more", []paymentImportRow{credit(at(6, 6), 100), credit(at(6, 25), 100), unknown},
 			[]store.RecordedPayment{payment(1, at(6, 7), 100)}, 100, "waits books open",
-			[]string{"link-1", automatic, "71"}, "links books books"},
+			[]string{link(payment(1, at(6, 7), 100)), automatic, "71"}, "links books books"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			payments := make(map[int64]store.RecordedPayment)
+			payments := make(map[string]store.RecordedPayment)
 			for _, p := range tc.recorded {
-				payments[p.ID] = p
+				payments[p.Mark()] = p
 			}
 			run := func(answers []string) string {
 				rows := slices.Clone(tc.rows)
@@ -357,7 +358,7 @@ func TestAnswersDecideForOthers(t *testing.T) {
 				states := make([]string, len(rows))
 				for i, row := range rows {
 					switch {
-					case row.LinkTo != 0:
+					case row.LinkTo != nil:
 						states[i] = "links"
 					case row.Matched && !row.Held:
 						states[i] = "books"
@@ -405,10 +406,6 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 				paid += p.amount
 			}
 		}
-		byID := make(map[int64]store.RecordedPayment)
-		for _, p := range recorded {
-			byID[p.ID] = p
-		}
 		run := func(choices url.Values) []paymentImportRow {
 			rows := make([]paymentImportRow, len(transfers))
 			for i, tr := range transfers {
@@ -422,7 +419,7 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 				}
 				rows[i].assign(target, by)
 				if choices != nil {
-					rows[i].answer(choices, nil, byID)
+					rows[i].answer(choices, nil, nil) // nobody links anything here
 				}
 			}
 			err := holdRecorded(rows, recorded, func(int64, int64) (map[int64]decimal.Decimal, error) {
@@ -578,8 +575,14 @@ func TestImportedElsewhere(t *testing.T) {
 
 // TestAnswer: the commit accepts only what the preview could offer.
 func TestAnswer(t *testing.T) {
-	hundred := decimal.NewFromInt(100)
-	recorded := map[int64]store.RecordedPayment{9: {ID: 9, YearID: 8, NeighborID: 1, Amount: hundred}, 10: {ID: 10, YearID: 8, NeighborID: 1, Amount: decimal.NewFromInt(98)}}
+	hundred, on := decimal.NewFromInt(100), time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC)
+	payment := store.RecordedPayment{ID: 9, YearID: 8, NeighborID: 1, Amount: hundred, PaidOn: on}
+	otherDay, otherAmount, unknown := payment, payment, payment
+	otherDay.PaidOn = on.AddDate(0, 0, 1)
+	otherAmount.ID, otherAmount.Amount = 10, decimal.NewFromInt(98)
+	unknown.ID = 8
+	link := func(p store.RecordedPayment) string { return linkChoice + p.Mark() }
+	recorded := map[string]store.RecordedPayment{payment.Mark(): payment, otherAmount.Mark(): otherAmount}
 	issued := map[int64]store.InvoiceRefTarget{5: {ID: 5, YearID: 7, NeighborID: 1, Number: "2026-005"}}
 	open := paymentImportRow{Txn: bankimport.Txn{Hash: "h", Amount: hundred}, Concerns: 1}
 	assigned := open
@@ -603,13 +606,14 @@ func TestAnswer(t *testing.T) {
 		{"left open", open, "", "open"},
 		{"left open, assigned since", assigned, "", "open"},
 		{"left open, imported since", doubtful, "", "open"},
-		{"linked", assigned, "link-9", "linked to 9 on 1/8"},
-		{"linked, nothing assigned", open, "link-9", "linked to 9 on 1/8"},
-		{"linked, maybe imported", warned, "link-9", "linked to 9 on 1/8"},
-		{"linked, imported since", doubtful, "link-9", "changed"},
-		{"linked to another amount", assigned, "link-10", "changed"},
-		{"linked to nothing recorded", assigned, "link-8", "changed"},
-		{"no link", assigned, "9", "changed"},
+		{"linked", assigned, link(payment), "linked to 9 on 1/8"},
+		{"linked, nothing assigned", open, link(payment), "linked to 9 on 1/8"},
+		{"linked, maybe imported", warned, link(payment), "linked to 9 on 1/8"},
+		{"linked, imported since", doubtful, link(payment), "changed"},
+		{"linked to another amount", assigned, link(otherAmount), "changed"},
+		{"linked to nothing recorded", assigned, link(unknown), "changed"},
+		{"linked, day of the payment changed since", assigned, link(otherDay), "changed"},
+		{"no link", assigned, payment.Mark(), "changed"},
 		{"additional money", assigned, "extra-1-7-5", "confirmed on 1/7 for 5"},
 		{"additional money, other assignment", assigned, "extra-1-7-6", "changed"},
 		{"additional money, nothing assigned any more", open, "extra-0-0-0", "changed"},
@@ -628,8 +632,8 @@ func TestAnswer(t *testing.T) {
 			switch {
 			case row.Changed:
 				got = "changed"
-			case row.LinkTo != 0:
-				got = fmt.Sprintf("linked to %d on %d/%d", row.LinkTo, row.NeighborID, row.YearID)
+			case row.LinkTo != nil:
+				got = fmt.Sprintf("linked to %d on %d/%d", row.LinkTo.ID, row.NeighborID, row.YearID)
 			case row.Left:
 				got = "left"
 			case row.Confirmed:

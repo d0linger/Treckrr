@@ -58,7 +58,7 @@
 							{{else if .Held}}{{template "maybe-recorded" .}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Eingang verknüpfen oder verbuchen">
 								<option value="wait">— nicht verbuchen —</option>
-								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
+								{{range .Links}}<option value="link-{{.Mark}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
 								<option value="{{.Extra}}">zusätzlich verbuchen: {{.NeighborName}}{{with .InvoiceNumber}} · {{.}}{{end}}</option>
 							</select>
 							{{else}}
@@ -68,7 +68,7 @@
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
 								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck){{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}
-								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
+								{{range .Links}}<option value="link-{{.Mark}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
 								{{range $.Assignable}}{{if not ($row.Suggests .ID)}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}{{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}{{end}}
 							</select>
 							{{else if not (or .MaybeImported .Recorded)}}<span class="tag tag--open">keine Rechnung gefunden</span>{{end}}

@@ -97,7 +97,7 @@ func pairRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ove
 	var pairs, offers []recordedPair
 	for i := range rows {
 		row := &rows[i]
-		if row.AlreadyImported || row.Confirmed || row.LinkTo != 0 {
+		if row.AlreadyImported || row.Confirmed || row.LinkTo != nil {
 			continue
 		}
 		offers = offers[:0]
@@ -206,7 +206,9 @@ func settledPayments(pairs []recordedPair, reached []searchStep) []bool {
 func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, open invoicesOpen) error {
 	linked := make(map[int64]bool)
 	for _, row := range rows {
-		linked[row.LinkTo] = true
+		if row.LinkTo != nil {
+			linked[row.LinkTo.ID] = true
+		}
 	}
 	recorded = slices.DeleteFunc(slices.Clone(recorded), func(p store.RecordedPayment) bool { return linked[p.ID] })
 	rooms, err := invoiceRooms(rows, recorded, open)

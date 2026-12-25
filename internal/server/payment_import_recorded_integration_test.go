@@ -109,6 +109,11 @@ func (e *recordedImport) payments() []models.Payment {
 	return payments
 }
 
+// linkTo is the choice to link a credit to the payment as it is now.
+func linkTo(p models.Payment) string {
+	return linkChoice + store.RecordedPayment{ID: p.ID, Amount: p.Amount, PaidOn: p.PaidOn}.Mark()
+}
+
 // TestPaymentImportLeavesRecordedTransferIntegration: a transfer that was
 // recorded by hand or with "als bezahlt" once came in again with the statement,
 // so the account showed the money twice.
@@ -148,8 +153,7 @@ func TestPaymentImportLeavesRecordedTransferIntegration(t *testing.T) {
 				t.Error("the result does not name the credit that still waits")
 			}
 
-			link := fmt.Sprintf(`value="link-%d"`, before[0].ID)
-			if strings.Contains(page, link) != tc.link {
+			if strings.Contains(page, `value="`+linkTo(before[0])+`"`) != tc.link {
 				t.Fatalf("link to the recorded payment offered = %v, want %v", !tc.link, tc.link)
 			}
 			if !tc.link {
@@ -160,7 +164,7 @@ func TestPaymentImportLeavesRecordedTransferIntegration(t *testing.T) {
 				}
 				return
 			}
-			form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", before[0].ID))
+			form.Set("assign_"+hashes[0], linkTo(before[0]))
 			result = html.UnescapeString(e.post("/payments/import", form))
 			after := e.payments()
 			if len(after) != 1 || after[0].ImportBatchID == nil || !after[0].Amount.Equal(before[0].Amount) || after[0].Note != before[0].Note {
@@ -247,7 +251,7 @@ func TestPaymentImportHoldsEveryCandidateIntegration(t *testing.T) {
 		t.Error("the preview does not leave both credits to the operator")
 	}
 	form := importForm(t, page)
-	form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", recorded.ID))
+	form.Set("assign_"+hashes[0], linkTo(recorded))
 	form.Set("assign_"+hashes[1], fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID))
 	result := html.UnescapeString(e.post("/payments/import", form))
 	if got := e.payments(); len(got) != 2 {
@@ -301,14 +305,10 @@ func TestPaymentImportAppliesAnswersFirstIntegration(t *testing.T) {
 		unassigned int
 	}{
 		{"link", []string{"2026-05-10", "2026-06-05"}, []string{"01.06.2026;10,00", "03.06.2026;10,50"},
-			0, func(e *recordedImport) string {
-				return "link-" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1 ORDER BY paid_on LIMIT 1`, e.neighborID))
-			}, "1 von 2 Eingängen",
+			0, func(e *recordedImport) string { return linkTo(e.payments()[0]) }, "1 von 2 Eingängen",
 			"1 mit einer erfassten Zahlung verknüpft. 1 nicht verbucht, weil evtl. bereits erfasst.", 2, 1},
 		{"link below another credit", []string{"2026-06-03"}, []string{"01.06.2026;7,00", "02.06.2026;10,00"},
-			1, func(e *recordedImport) string {
-				return "link-" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1`, e.neighborID))
-			}, "1 von 2 Eingängen", "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft.", 2, 0},
+			1, func(e *recordedImport) string { return linkTo(e.payments()[0]) }, "1 von 2 Eingängen", "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft.", 2, 0},
 		{"left open", []string{"2026-06-03;15", "2026-06-10"}, []string{"01.06.2026;10,00", "20.06.2026;10,00", "18.06.2026;4,00"},
 			0, func(e *recordedImport) string {
 				return fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID)
@@ -450,7 +450,7 @@ func TestPaymentImportPaidForOthersIntegration(t *testing.T) {
 			if len(recorded) != 1 {
 				t.Fatalf("one transfer, %d payments: %+v", len(recorded), recorded)
 			}
-			form.Set(assignField+hash, linkChoice+itoa64(recorded[0].ID))
+			form.Set(assignField+hash, linkTo(recorded[0]))
 			e.post("/payments/import", form)
 			if got := e.paymentsWith(payer); len(got) != 1 || got[0].ImportBatchID == nil {
 				t.Errorf("payments after linking: %+v", got)
@@ -678,7 +678,7 @@ func TestPaymentImportUnlinkIntegration(t *testing.T) {
 	recorded := e.payments()[0]
 	raw, hashes := e.statement("02.06.2026;" + deDecimal(e.gross) + ";" + e.invoice.PaymentReference + " " + e.uname)
 	form := importForm(t, e.preview(raw))
-	form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", recorded.ID))
+	form.Set("assign_"+hashes[0], linkTo(recorded))
 	result := e.post("/payments/import", form)
 
 	var rowID, batchID int64
@@ -889,7 +889,7 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 				e.record(decimal.NewFromInt(tc.also), "2026-06-04", "überweisung")
 			}
 			e.record(decimal.NewFromInt(10), "2026-06-03", "überweisung")
-			payment := e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1 AND amount=10`, e.neighborID)
+			payment := e.payments()[0] // the older one
 			raw := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;" + tc.first(e, iban) +
 				"\n02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname + ";\n")
 			txns, err := bankimport.Parse(raw)
@@ -904,7 +904,7 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 			if form.Get(assignField+txns[0].Hash) == leftChoice {
 				t.Fatal("the preview does not assign the first credit")
 			}
-			form.Set(assignField+linked, linkChoice+itoa64(payment))
+			form.Set(assignField+linked, linkTo(payment))
 
 			tx, err := e.pool.BeginTx(e.ctx, nil)
 			if err != nil {
@@ -937,18 +937,39 @@ func TestPaymentImportFailedLinkIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportLinksWhatItShowedIntegration: somebody corrects the day of the
+// chosen payment while the preview is open. It may be another transfer now, so the
+// credit is not linked to it.
+func TestPaymentImportLinksWhatItShowedIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	e.record(decimal.NewFromInt(10), "2026-06-03", "überweisung")
+	raw, hashes := e.statement("02.06.2026;10,00;" + e.invoice.PaymentReference)
+	form := importForm(t, e.preview(raw))
+	payment := e.payments()[0]
+	form.Set(assignField+hashes[0], linkTo(payment))
+	if ok, err := e.st.UpdatePayment(e.ctx, payment.ID, payment.Amount, time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil || !ok {
+		t.Fatalf("change the payment: %v, %v", ok, err)
+	}
+	if result := html.UnescapeString(e.post("/payments/import", form)); !strings.Contains(result, msgAssignmentChanged) {
+		t.Errorf("the result does not say %q", msgAssignmentChanged)
+	}
+	if got := e.payments(); len(got) != 1 || got[0].Linked {
+		t.Errorf("payments: %+v, want the recorded one, not linked", got)
+	}
+}
+
 // TestPaymentImportLinkedTwiceIntegration: the operator chose the same payment for
 // two credits. The first one is linked and the second one reported. The payment is
 // accounted for, so the rest of the statement is booked.
 func TestPaymentImportLinkedTwiceIntegration(t *testing.T) {
 	e := newRecordedImport(t)
 	e.record(decimal.NewFromInt(10), "2026-06-10", "überweisung")
-	payment := e.payments()[0].ID
+	payment := linkTo(e.payments()[0])
 	text := ";" + e.invoice.PaymentReference
 	raw, hashes := e.statement("01.06.2026;10,00"+text, "05.06.2026;10,00"+text, "06.06.2026;3,00"+text)
 	form := importForm(t, e.preview(raw))
-	form.Set(assignField+hashes[0], linkChoice+itoa64(payment))
-	form.Set(assignField+hashes[1], linkChoice+itoa64(payment))
+	form.Set(assignField+hashes[0], payment)
+	form.Set(assignField+hashes[1], payment)
 	result := html.UnescapeString(e.post("/payments/import", form))
 	if want := "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft. 1 übersprungen: 10,00 € (Erfasste Zahlung inzwischen geändert oder schon verknüpft)."; !strings.Contains(result, want) {
 		t.Errorf("the result does not say %q", want)
@@ -1112,7 +1133,7 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 		{"unlinked", "überweisung", func(e *recordedImport, id int64) {
 			raw, hashes := e.statement("01.06.2026;10,00;ohne Angabe A " + e.uname)
 			form := importForm(e.t, e.preview(raw))
-			form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", id))
+			form.Set("assign_"+hashes[0], linkTo(e.payments()[0]))
 			e.post("/payments/import", form)
 		}, func(e *recordedImport, id int64) {
 			if _, err := e.st.UnlinkImportedPayment(e.ctx, e.rowID(`SELECT id FROM payment_import_rows WHERE payment_id=$1`, id)); err != nil {

@@ -361,7 +361,7 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 			if err != nil || len(recorded) != 1 {
 				t.Fatalf("recorded payments: %+v, %v", recorded, err)
 			}
-			if ok, err := run.LinkImportedPayment(ctx, ids[i], row.name, recorded[0].ID); err != nil || !ok {
+			if ok, err := run.LinkImportedPayment(ctx, ids[i], row.name, recorded[0]); err != nil || !ok {
 				t.Fatalf("link: %v, %v", ok, err)
 			}
 			if _, err := st.UnlinkImportedPayment(ctx, ids[i]); err != nil {

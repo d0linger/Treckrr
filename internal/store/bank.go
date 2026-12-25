@@ -198,7 +198,7 @@ type RecordedPayment struct {
 	PaidOn                 time.Time
 }
 
-// Mark names the payment as it is now. An edit changes its mark.
+// Mark names the payment as it is now. Another amount or day changes its mark.
 func (p RecordedPayment) Mark() string {
 	return fmt.Sprintf("%d:%s:%s", p.ID, p.Amount, p.PaidOn.Format("20060102"))
 }
@@ -294,7 +294,7 @@ var (
 	// unlinked meanwhile. Also one next to a link that the preview took for made.
 	ErrPaymentRecordedSince = errors.New("a payment was recorded since the preview")
 	// ErrRecordedPaymentChanged refuses to link a credit to a payment that was
-	// changed, deleted or linked meanwhile.
+	// changed, deleted or linked since the preview.
 	ErrRecordedPaymentChanged = errors.New("the recorded payment changed")
 	// ErrImportNotLinked makes taking a link back twice a harmless refusal.
 	ErrImportNotLinked = errors.New("import row is not linked to a recorded payment")
@@ -390,25 +390,21 @@ func claimImportRow(ctx context.Context, tx *sql.Tx, rowID int64, hash string) (
 }
 
 // LinkImportedPayment accounts for a bank credit with a payment that the
-// operator had recorded before. It books nothing: the payment joins the import
-// journal, so neither the credit nor the payment is offered again until
-// UnlinkImportedPayment. Returns false when another import already has the credit,
-// like ImportPayment.
-func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, paymentID int64) (bool, error) {
-	if slices.Contains(p.links.payments, paymentID) {
+// operator had recorded before, if that still is as it was chosen. It books
+// nothing: the payment joins the import journal, so neither the credit nor the
+// payment is offered again until UnlinkImportedPayment. Returns false when another
+// import already has the credit, like ImportPayment.
+func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, hash string, payment RecordedPayment) (bool, error) {
+	if slices.Contains(p.links.payments, payment.ID) {
 		return false, ErrRecordedPaymentChanged // chosen for two credits, the first one has it
 	}
-	p.links.hashes, p.links.payments = append(p.links.hashes, hash), append(p.links.payments, paymentID)
+	p.links.hashes, p.links.payments = append(p.links.hashes, hash), append(p.links.payments, payment.ID)
 	tx, err := p.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	yearID, neighborID, err := paymentAccount(ctx, tx, paymentID)
-	if err != nil {
-		return false, err
-	}
-	ok, err := lockAccountBoundary(ctx, tx, yearID, neighborID, false, false)
+	ok, err := lockAccountBoundary(ctx, tx, payment.YearID, payment.NeighborID, false, false)
 	if err != nil {
 		return false, err
 	}
@@ -422,28 +418,28 @@ func (p *PaymentImport) LinkImportedPayment(ctx context.Context, rowID int64, ha
 	if taken {
 		return false, tx.Commit()
 	}
-	var paidOn time.Time
 	var method string
-	err = tx.QueryRowContext(ctx, `SELECT p.paid_on, p.method FROM payments p
-		WHERE p.id=$1 AND p.amount=$2 AND `+recordedOnly+` FOR UPDATE OF p`, paymentID, amount).Scan(&paidOn, &method)
+	err = tx.QueryRowContext(ctx, `SELECT p.method FROM payments p
+		WHERE p.id=$1 AND p.amount=$2 AND p.paid_on=$3 AND `+recordedOnly+` FOR UPDATE OF p`,
+		payment.ID, amount, payment.PaidOn).Scan(&method)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrRecordedPaymentChanged
 	}
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE payment_imports SET payment_id=$2 WHERE hash=$1`, hash, paymentID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE payment_imports SET payment_id=$2 WHERE hash=$1`, hash, payment.ID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE payment_import_rows
 		   SET status='booked', payment_id=$2, billing_year_id=$3, neighbor_id=$4, invoice_id=NULL,
 		       match_method=$6, reason='Mit erfasster Zahlung vom ' || to_char($5::date,'DD.MM.YYYY') || ' verknüpft, nicht erneut verbucht'
-		 WHERE id=$1`, rowID, paymentID, yearID, neighborID, paidOn, matchMethodLink); err != nil {
+		 WHERE id=$1`, rowID, payment.ID, payment.YearID, payment.NeighborID, payment.PaidOn, matchMethodLink); err != nil {
 		return false, err
 	}
-	if err := addAuditTx(ctx, tx, "payment_import_link", "payment", strconv.FormatInt(paymentID, 10),
-		paymentAuditState(amount, paidOn, method)); err != nil {
+	if err := addAuditTx(ctx, tx, "payment_import_link", "payment", strconv.FormatInt(payment.ID, 10),
+		paymentAuditState(amount, payment.PaidOn, method)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

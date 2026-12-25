@@ -106,7 +106,7 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := startImport(t, st)
-	if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); err != nil || !ok {
+	if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0]); err != nil || !ok {
 		t.Fatalf("link: %v, %v", ok, err)
 	}
 	for i, hash := range []string{"booked", "later"} {
@@ -226,6 +226,10 @@ func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
 			_, err := st.UpdatePayment(ctx, payment, dec("10"), day(2026, 9, 1), "", "bar")
 			return err
 		}, refused: store.ErrRecordedPaymentChanged},
+		{name: "payment of another day", before: func(ctx context.Context, st *store.Store, payment, _, _ int64) error {
+			_, err := st.UpdatePayment(ctx, payment, dec("10"), day(2026, 9, 20), "", "überweisung")
+			return err
+		}, refused: store.ErrRecordedPaymentChanged},
 		{name: "neighbor erased", before: func(ctx context.Context, st *store.Store, _, neighbor, _ int64) error {
 			return st.AnonymizeNeighbor(ctx, neighbor)
 		}, refused: store.ErrNeighborAnonymized},
@@ -259,7 +263,7 @@ func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); ok != (tc.refused == nil) || !errors.Is(err, tc.refused) {
+			if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0]); ok != (tc.refused == nil) || !errors.Is(err, tc.refused) {
 				t.Fatalf("link: %v, %v, want %v", ok, err, tc.refused)
 			}
 			if tc.after != nil {
