@@ -50,6 +50,11 @@ func TestHoldRecorded(t *testing.T) {
 		row.Payer = neighborID
 		return row
 	}
+	leftOpen := func(on, amount string) paymentImportRow { // neighbor 1 paid and has invoices of two years
+		row := paidBy(credit(on, amount, 0), 1)
+		row.Concerns = 1
+		return row
+	}
 	imported := credit("2026-06-02", "100", 1)
 	imported.AlreadyImported = true
 	payment := func(id, neighborID int64, on, amount string) store.RecordedPayment {
@@ -65,6 +70,12 @@ func TestHoldRecorded(t *testing.T) {
 		}
 		return six
 	}
+	others := func(on, amount string, more ...store.RecordedPayment) []store.RecordedPayment {
+		for id := int64(2); id <= 6; id++ { // each for another neighbor
+			more = append(more, payment(id, id, on, amount))
+		}
+		return more
+	}
 	june2025 := otherYear(payment(3, 1, "2026-06-04", "200"))
 	type open map[int64]string // what each invoice still lacks; a missing one is paid
 	for _, tc := range []struct {
@@ -72,7 +83,7 @@ func TestHoldRecorded(t *testing.T) {
 		rows     []paymentImportRow
 		recorded []store.RecordedPayment
 		open     open
-		want     []string // per row: booked, held by payments, or open; then the links
+		want     []string // per row: booked, held or open, the payments that it names, then the links
 	}{
 		{"nothing recorded", []paymentImportRow{credit("2026-06-02", "100", 1), credit("2026-06-02", "100", 0)}, nil, nil,
 			[]string{"booked []", "open []"}},
@@ -102,10 +113,10 @@ func TestHoldRecorded(t *testing.T) {
 			[]string{"held by 1 2 []", "held by 1 2 [1 2]"}},
 		{"another neighbor's payment may be the credit of its amount", []paymentImportRow{byIBAN("2026-06-02", "100"), byIBAN("2026-06-04", "103")},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "100"), payment(2, 2, "2026-06-03", "100")}, open{71: "500"},
-			[]string{"held by 2 1 [2 1]", "held by 1 []"}},
+			[]string{"held by 1 2 [1 2]", "held by 1 []"}},
 		{"a payment for two transfers may be the credit of its amount", []paymentImportRow{credit("2026-06-01", "50", 1), credit("2026-06-02", "100", 1), credit("2026-06-18", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-03", "150"), payment(2, 1, "2026-06-20", "100")}, open{71: "500"},
-			[]string{"held by 1 2 []", "held by 1 2 [2]", "held by 2 []"}},
+			[]string{"held by 1 2 []", "held by 2 1 [2]", "held by 2 []"}},
 		{"the other one of two payments was recorded long before", []paymentImportRow{credit("2026-06-06", "100", 1), credit("2026-06-17", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-05-28", "100"), payment(2, 1, "2026-06-08", "100")}, nil,
 			[]string{"held by 2 1 [2 1]", "held by 2 1 []"}},
@@ -113,7 +124,7 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-05-10", "52")}, nil,
 			[]string{"held by 1 2 [1]", "held by 1 2 [1]"}},
 		{"recorded long before, next to another neighbor's payment", []paymentImportRow{byIBAN("2026-06-02", "103")},
-			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 2, "2026-06-03", "103")}, nil, []string{"held by 2 1 [2]"}},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 2, "2026-06-03", "103")}, nil, []string{"held by 1 2 [2]"}},
 		{"recorded long before, next to a small one", []paymentImportRow{credit("2026-06-02", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 1, "2026-06-04", "5")}, nil, []string{"held by 2 1 []"}},
 		{"recorded long before, next to one of its amount", []paymentImportRow{credit("2026-06-04", "50", 1)},
@@ -141,7 +152,7 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-06-20", "98"), {ID: 2, YearID: 8, NeighborID: 1, PaidOn: day("2026-07-02"), Amount: decimal.NewFromInt(98)}}, open{71: "152", 81: "402"},
 			[]string{"held by 1 2 []", "held by 2 [2 1]"}},
 		{"another neighbor's payment", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-01", "100", 0)},
-			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open [1]"}},
+			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open next to 1 [1]"}},
 		{"paid for another neighbor", []paymentImportRow{byIBAN("2026-06-02", "50"), byIBAN("2026-05-20", "50"), byIBAN("2026-06-02", "60")},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"held by 1 [1]", "held by 1 [1]", "booked []"}},
 		{"paid for another neighbor, too long ago or too late", []paymentImportRow{byIBAN("2026-05-02", "50"), byIBAN("2026-06-18", "50")},
@@ -155,9 +166,9 @@ func TestHoldRecorded(t *testing.T) {
 		{"paid for another neighbor, no date", []paymentImportRow{byIBAN("", "50")},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"booked [1]"}},
 		{"a payment of its amount for another neighbor, another amount on its own account", []paymentImportRow{byIBAN("2026-06-02", "52")},
-			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 2, "2026-06-03", "52")}, nil, []string{"held by 2 1 [2]"}},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 2, "2026-06-03", "52")}, nil, []string{"held by 1 2 [2]"}},
 		{"its amount on every account", []paymentImportRow{byIBAN("2026-06-02", "200")},
-			[]store.RecordedPayment{payment(2, 2, "2026-06-03", "200"), june2025, payment(4, 1, "2026-06-05", "200")}, nil, []string{"held by 2 3 4 [2 3 4]"}},
+			[]store.RecordedPayment{payment(2, 2, "2026-06-03", "200"), june2025, payment(4, 1, "2026-06-05", "200")}, nil, []string{"held by 3 2 4 [3 2 4]"}},
 		{"already imported", []paymentImportRow{imported}, []store.RecordedPayment{payment(1, 1, "2026-06-02", "100")}, nil,
 			[]string{"booked []"}},
 		{"other amount", []paymentImportRow{credit("2026-01-31", "280", 1), credit("2026-07-16", "50", 1), credit("2026-07-17", "50", 1)},
@@ -192,17 +203,44 @@ func TestHoldRecorded(t *testing.T) {
 		{"at most five links", []paymentImportRow{credit("2026-06-01", "100", 0)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-07", "100"), payment(2, 1, "2026-06-02", "100"), payment(3, 2, "2026-06-03", "100"),
 				payment(4, 1, "2026-06-04", "100"), payment(5, 1, "2026-06-05", "100"), payment(6, 1, "2026-06-06", "100")}, nil,
-			[]string{"open [2 3 4 5 6]"}},
+			[]string{"open next to 2 3 4 5 6 and 1 [2 3 4 5 6]"}},
 		{"the payment that holds a credit is among the links", []paymentImportRow{byIBAN("2026-06-02", "50")},
 			[]store.RecordedPayment{payment(1, 1, "2026-01-03", "50"), payment(2, 1, "2026-02-03", "50"), payment(3, 1, "2026-03-03", "50"),
 				payment(4, 1, "2026-04-03", "50"), payment(5, 1, "2026-05-03", "50"), payment(6, 2, "2026-06-03", "50")}, open{71: "500"},
 			[]string{"held by 6 [6 5 4 3 2]"}},
 		{"another neighbor's payments do not hide its own", []paymentImportRow{byIBAN("2026-06-02", "52")},
 			append(several(2, 2, "2026-06-03", "52"), payment(1, 1, "2026-06-05", "51")), open{71: "500"},
-			[]string{"held by 2 1 3 4 5 and 6 7 [2 3 4 5 6]"}},
+			[]string{"held by 1 2 3 4 5 and 6 7 [2 3 4 5 6]"}},
 		{"its own payments do not hide another neighbor's", []paymentImportRow{byIBAN("2026-06-02", "52")},
 			append(several(2, 1, "2026-06-03", "10"), payment(1, 2, "2026-06-05", "52")), open{71: "500"},
 			[]string{"held by 2 1 3 4 5 and 6 7 [1]"}},
+		{"its own payment of its amount goes before those of many others", []paymentImportRow{byIBAN("2026-06-02", "52")},
+			others("2026-06-03", "52", payment(9, 1, "2026-06-03", "20"), payment(1, 1, "2026-06-10", "52")), open{71: "500"},
+			[]string{"held by 1 2 3 4 5 and 6 9 [1 2 3 4 5]"}},
+		{"recorded long before, the links start with its own payments", []paymentImportRow{byIBAN("2026-06-30", "52")},
+			others("2026-06-10", "52", otherYear(payment(9, 1, "2026-05-01", "52")), payment(1, 1, "2026-04-01", "52")), open{71: "500"},
+			[]string{"booked [1 9 2 3 4]"}},
+		{"another year's payment, recorded long before", []paymentImportRow{credit("2026-06-20", "100", 1)},
+			[]store.RecordedPayment{otherYear(payment(1, 1, "2026-06-01", "100"))}, open{71: "500"}, []string{"booked [1]"}},
+		{"a credit that waits leaves its room to others", []paymentImportRow{credit("2026-06-20", "100", 1), credit("2026-06-02", "80", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-21", "100")}, open{71: "100"}, []string{"held by 1 [1]", "booked []"}},
+		{"a payment for each credit, but not only each other", []paymentImportRow{credit("2026-06-10", "100", 1), credit("2026-06-16", "100", 1), nextYear("2026-06-17", "100")},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-01", "100"), payment(2, 1, "2026-06-16", "100"), {ID: 3, YearID: 8, NeighborID: 1, PaidOn: day("2026-06-17"), Amount: decimal.NewFromInt(100)}},
+			open{71: "500", 81: "500"}, []string{"held by 2 1 3 [2 1 3]", "held by 2 3 [2 3 1]", "held by 3 and 2 [3 2 1]"}},
+		{"left open, another amount recorded for the payer", []paymentImportRow{leftOpen("2026-06-02", "52"), leftOpen("2026-06-20", "52")},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98")}, nil, []string{"open next to 1 []", "open []"}},
+		{"left open, the payer's payment goes before those of many others", []paymentImportRow{leftOpen("2026-06-02", "52")},
+			others("2026-06-03", "52", payment(1, 1, "2026-06-10", "52")), nil, []string{"open next to 1 2 3 4 5 and 6 [1 2 3 4 5]"}},
+		{"left open, recorded long before or for others", []paymentImportRow{leftOpen("2026-06-20", "52")},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-01", "52"), payment(2, 2, "2026-06-21", "51"), payment(3, 2, "2026-08-01", "52")}, nil, []string{"open [1 3]"}},
+		{"left open, so it accounts for no payment", []paymentImportRow{leftOpen("2026-06-02", "52"), credit("2026-06-01", "60", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "52")}, open{71: "500"}, []string{"open next to 1 [1]", "held by 1 []"}},
+		{"left open, the payment has a credit for itself", []paymentImportRow{leftOpen("2026-06-02", "52"), credit("2026-06-04", "52", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "52")}, open{71: "500"}, []string{"open [1]", "held by 1 [1]"}},
+		{"left open, names all payments of the payer", []paymentImportRow{leftOpen("2026-06-02", "52"), credit("2026-07-20", "30", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 1, "2026-07-21", "30")}, open{71: "500"}, []string{"open next to 1 2 []", "held by 2 [2]"}},
+		{"unknown payer, no date", []paymentImportRow{credit("", "52", 0)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "52")}, nil, []string{"open [1]"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := slices.Clone(tc.rows)
@@ -225,12 +263,14 @@ func TestHoldRecorded(t *testing.T) {
 					got = "booked"
 				case row.Held:
 					got = "held by"
-					for i, p := range row.Recorded {
-						if i == len(row.RecordedShown()) {
-							got += " and"
-						}
-						got = fmt.Sprint(got, " ", p.ID)
+				case row.Recorded != nil:
+					got = "open next to"
+				}
+				for i, p := range row.Recorded {
+					if i == len(row.RecordedShown()) {
+						got += " and"
 					}
+					got = fmt.Sprint(got, " ", p.ID)
 				}
 				links := []int64{}
 				for _, p := range row.Links {

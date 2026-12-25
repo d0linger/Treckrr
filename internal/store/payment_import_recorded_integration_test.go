@@ -12,19 +12,19 @@ import (
 	"github.com/d0linger/treckrr/internal/store"
 )
 
-// shownPayments is what the preview of an import would show of the payments
-// recorded by now.
-func shownPayments(t *testing.T, st *store.Store) map[string]bool {
+// knownPayments has the marks of the payments that the preview of an import would
+// be based on now.
+func knownPayments(t *testing.T, st *store.Store) map[string]bool {
 	t.Helper()
 	recorded, err := st.ListRecordedPayments(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown := make(map[string]bool)
+	known := make(map[string]bool)
 	for _, p := range recorded {
-		shown[p.Mark()] = true
+		known[p.Mark()] = true
 	}
-	return shown
+	return known
 }
 
 // TestRecordedPaymentsLeaveOutOldImportsIntegration: imports from before the
@@ -96,7 +96,7 @@ func TestListImportedCreditsIntegration(t *testing.T) {
 		t.Fatalf("link: %v, %v", ok, err)
 	}
 	for i, hash := range []string{"booked", "later"} {
-		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", shownPayments(t, st)); err != nil || !ok {
+		if ok, err := st.ImportPayment(ctx, ids[i+1], hash, year, neighbor, 0, dec([]string{"30", "40"}[i]), day(2026, 9, 3+2*i), "", knownPayments(t, st)); err != nil || !ok {
 			t.Fatalf("import %s: %v, %v", hash, ok, err)
 		}
 	}

@@ -19,7 +19,8 @@ const (
 )
 
 // accountOf tells whose account a recorded payment is on, seen from a credit. The
-// likeliest one comes first.
+// likeliest one comes first. An open credit has no account yet, so any one of the
+// neighbor that it names counts as its own.
 type accountOf int
 
 const (
@@ -52,16 +53,15 @@ type recordedPair struct {
 // searchStep returns the step that finds the credit. overpays means that its
 // invoices are paid without it, so that it may be any payment of its account,
 // however long before that was recorded. Of other neighbors' payments there are
-// only those of its amount, see pairRecorded.
+// only those of its amount, see pairRecorded. An open credit is found last, so
+// that no search ends with it: nobody knows yet whose money it is.
 func (p recordedPair) searchStep(overpays bool) searchStep {
 	longBefore := p.days < -recordedDaysBefore
 	around := !longBefore && p.days <= recordedDaysAfter
 	switch {
-	case p.row.NeighborID == 0: // left to the operator anyway
-		return neverFound
 	case p.account == ownAccount && longBefore && !overpays:
 		return neverFound
-	case p.account == ownAccount && p.sameAmount:
+	case p.account == ownAccount && p.sameAmount && p.row.NeighborID != 0:
 		return exactAmount
 	case p.account == otherYear && p.sameAmount && !longBefore:
 		return exactOtherYear
@@ -72,19 +72,27 @@ func (p recordedPair) searchStep(overpays bool) searchStep {
 	return neverFound
 }
 
-// likelierPair orders pairs by step, by account, then by closeness of the days.
+// likelierPair orders pairs by step, by account, then like closerPair.
 func likelierPair(a, b recordedPair) int {
 	return cmp.Or(cmp.Compare(a.foundIn, b.foundIn), cmp.Compare(a.account, b.account), closerPair(a, b))
 }
 
+// closerPair puts those of the same amount first and orders by closeness of the
+// days.
 func closerPair(a, b recordedPair) int {
+	if a.sameAmount != b.sameAmount {
+		if a.sameAmount {
+			return -1
+		}
+		return 1
+	}
 	return cmp.Compare(max(a.days, -a.days), max(b.days, -b.days))
 }
 
 // pairRecorded returns the pairs of one neighbor or one amount, the likeliest
 // first. A credit that names an invoice was paid for the neighbor of that invoice,
 // but the payment may be recorded for the one who paid. Without one, its bank
-// account says who paid, not for whom.
+// account says who paid, not for whom. An open credit may be anybody's.
 func pairRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, overpays map[*paymentImportRow]bool) []recordedPair {
 	var pairs, offers []recordedPair
 	for i := range rows {
@@ -96,12 +104,11 @@ func pairRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ove
 		for j, p := range recorded {
 			pair := recordedPair{row: row, payment: j, account: otherNeighbor, sameAmount: p.Amount.Equal(row.Txn.Amount)}
 			switch {
-			case row.NeighborID == 0:
-			case p.NeighborID == row.NeighborID && p.YearID == row.YearID:
+			case p.NeighborID == row.neighbor() && (row.NeighborID == 0 || p.YearID == row.YearID):
 				pair.account = ownAccount
-			case p.NeighborID == row.NeighborID:
+			case p.NeighborID == row.neighbor():
 				pair.account = otherYear
-			case row.MatchedBy != store.MatchIBAN && p.NeighborID != row.Payer:
+			case row.NeighborID != 0 && row.MatchedBy != store.MatchIBAN && p.NeighborID != row.Payer:
 				continue
 			}
 			if pair.account == otherNeighbor && !pair.sameAmount {
@@ -189,9 +196,10 @@ func settledPayments(pairs []recordedPair, reached []searchStep) []bool {
 // newest: the older a transfer is, the sooner somebody has recorded it.
 //
 // A credit that waits names the payments that hold it, then all others of its
-// neighbor that it may be, both by closeness of the days: seeing only those that
-// it is not, the operator would book it on top of the right one. It also gets the
-// payments of its amount that it can be linked to.
+// neighbor that it may be: seeing only those that it is not, the operator would
+// book it on top of the right one. It also gets the payments of its amount that it
+// can be linked to. An open credit waits for the operator anyway. It accounts for
+// no payment and is not Held, but it names and offers them in the same way.
 //
 // The answers of the operator come first: a credit that is confirmed or linked is
 // out of the question, and so is the payment that it is linked to.
@@ -223,7 +231,9 @@ func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ope
 	found, foundBy := make([]int, len(recorded)), make(map[*paymentImportRow]int)
 	for _, p := range pairs {
 		if p.foundIn <= reached[p.payment] {
-			p.row.hold()
+			if p.row.NeighborID != 0 {
+				p.row.hold()
+			}
 			found[p.payment]++
 			foundBy[p.row]++
 		}
@@ -239,18 +249,18 @@ func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ope
 			room.take(row)
 		}
 	}
-	slices.SortStableFunc(pairs, closerPair)
-	for _, p := range pairs {
+	closest := slices.SortedStableFunc(slices.Values(pairs), closerPair)
+	for _, p := range closest {
 		if p.foundIn <= reached[p.payment] {
 			p.row.Recorded = append(p.row.Recorded, recorded[p.payment])
 			p.row.Obvious = reached[p.payment] < anyCredit && found[p.payment] == 1 && foundBy[p.row] == 1
 		}
 	}
 	for i := range rows {
-		takeTurns(rows[i].Recorded)
+		takeTurns(rows[i].Recorded, rows[i].neighbor())
 	}
-	for _, p := range pairs {
-		if p.row.Held && p.foundIn > reached[p.payment] &&
+	for _, p := range closest {
+		if (p.row.Held || p.row.Recorded != nil) && p.foundIn > reached[p.payment] &&
 			(p.account != otherNeighbor && p.foundIn != neverFound || p.account == ownAccount && overpays[p.row]) {
 			p.row.Recorded = append(p.row.Recorded, recorded[p.payment])
 		}
@@ -268,15 +278,18 @@ func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, ope
 }
 
 // takeTurns puts the first payment of each neighbor before the second one of any,
-// and so on. The preview has room for few, and several of one neighbor would hide
-// the right one of another.
-func takeTurns(payments []store.RecordedPayment) {
-	count, turn := make(map[int64]int), make(map[int64]int)
+// and so on. In each turn, the credit's own neighbor comes first. The preview has
+// room for few payments, and many of one kind would hide the right one of another.
+func takeTurns(payments []store.RecordedPayment, own int64) {
+	count, place := make(map[int64]int), make(map[int64]int)
 	for _, p := range payments {
 		count[p.NeighborID]++
-		turn[p.ID] = count[p.NeighborID]
+		place[p.ID] = 2 * count[p.NeighborID]
+		if p.NeighborID == own {
+			place[p.ID]--
+		}
 	}
-	slices.SortStableFunc(payments, func(a, b store.RecordedPayment) int { return cmp.Compare(turn[a.ID], turn[b.ID]) })
+	slices.SortStableFunc(payments, func(a, b store.RecordedPayment) int { return cmp.Compare(place[a.ID], place[b.ID]) })
 }
 
 // invoicesOpen returns what each invoice of an account still lacks. A missing one

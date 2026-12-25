@@ -64,13 +64,14 @@ type paymentImportRow struct {
 	// Changed marks a credit whose assignment in the preview no longer holds. It
 	// is not booked, whatever the statement would match now.
 	Changed bool
-	// Held marks a credit that may already be recorded by hand, as one of the
-	// payments in Recorded, the likeliest first. It keeps the assignment that was
-	// found, but is not Matched. Obvious means that the first of them and this
-	// credit can only be each other.
-	Held     bool
+	// Recorded are the payments recorded by hand that the credit may be, in the
+	// order of takeTurns. Obvious means that the search found nothing but each
+	// other for this credit and the first of them. Held marks a credit that would be
+	// booked without them. It keeps the assignment that was found, but is not
+	// Matched.
 	Recorded []store.RecordedPayment
 	Obvious  bool
+	Held     bool
 	// Links are recorded payments of its amount. The operator can link the credit
 	// to one of them instead of booking it.
 	Links []store.RecordedPayment
@@ -83,6 +84,9 @@ type paymentImportRow struct {
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
+
+// neighbor is whom the credit is assigned to, else whom it names, 0 if unknown.
+func (r paymentImportRow) neighbor() int64 { return cmp.Or(r.NeighborID, r.Concerns) }
 
 func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
 	r.Matched, r.MatchedBy = true, by
@@ -537,7 +541,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		}
 		unmatched = unmatched || !row.Matched && !row.AlreadyImported && !row.Held
 		maybeImported = maybeImported || row.MaybeImported
-		maybeRecorded = maybeRecorded || row.Held
+		maybeRecorded = maybeRecorded || row.Held || row.Recorded != nil
 	}
 	data := s.newPage(w, r, "Zahlungs-Import Vorschau", "payimport")
 	if unmatched {
@@ -691,7 +695,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			RowNo: i + 1, TransactionHash: row.Txn.Hash, TransactionDate: row.Txn.Date,
 			Amount: row.Txn.Amount, Reference: row.Txn.Reference, PayerName: row.Txn.Name,
 			PayerIBAN: row.Txn.IBAN, MatchMethod: row.MatchedBy, Status: status, Reason: reason,
-			YearID: row.YearID, NeighborID: cmp.Or(row.NeighborID, row.Concerns), InvoiceID: row.InvoiceID,
+			YearID: row.YearID, NeighborID: row.neighbor(), InvoiceID: row.InvoiceID,
 		})
 	}
 	sourceHash := sha256.Sum256(raw)
@@ -702,16 +706,16 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, shownPayments(r.PostForm, rows, recorded))
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, knownPayments(r.PostForm, rows, recorded))
 }
 
-// shownPayments returns the marks of the recorded payments that the preview
-// showed, except those that a credit is to be linked to: if that fails, the
+// knownPayments returns the marks of the recorded payments that the preview was
+// based on, except those that a credit is to be linked to: if that fails, the
 // payment may be another credit of the statement after all.
-func shownPayments(form url.Values, rows []paymentImportRow, recorded []store.RecordedPayment) map[string]bool {
-	shown := make(map[string]bool)
+func knownPayments(form url.Values, rows []paymentImportRow, recorded []store.RecordedPayment) map[string]bool {
+	known := make(map[string]bool)
 	for _, mark := range strings.Fields(form.Get(recordedField)) {
-		shown[mark] = true
+		known[mark] = true
 	}
 	linked := make(map[int64]bool)
 	for _, row := range rows {
@@ -719,15 +723,15 @@ func shownPayments(form url.Values, rows []paymentImportRow, recorded []store.Re
 	}
 	for _, p := range recorded {
 		if linked[p.ID] {
-			delete(shown, p.Mark())
+			delete(known, p.Mark())
 		}
 	}
-	return shown
+	return known
 }
 
 // commitPaymentImportBatch links the credits that are recorded already, then books
-// those that rows assign. shown is what shownPayments returns for them.
-func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, shown map[string]bool) {
+// those that rows assign. known is what knownPayments returns for them.
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, known map[string]bool) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
@@ -762,7 +766,7 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), shown)
+		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), known)
 	}
 	var result paymentImportResult
 	var links, bookings []int

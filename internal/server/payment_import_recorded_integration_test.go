@@ -293,19 +293,24 @@ func TestPaymentImportAppliesAnswersFirstIntegration(t *testing.T) {
 		name       string
 		recorded   []string // days, 10 € each unless the amount follows
 		credits    []string
-		choice     func(e *recordedImport) string // for the first credit
+		answered   int
+		choice     func(e *recordedImport) string // for the answered credit
 		automatic  string
 		result     string
 		payments   int
 		unassigned int
 	}{
 		{"link", []string{"2026-05-10", "2026-06-05"}, []string{"01.06.2026;10,00", "03.06.2026;10,50"},
-			func(e *recordedImport) string {
+			0, func(e *recordedImport) string {
 				return "link-" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1 ORDER BY paid_on LIMIT 1`, e.neighborID))
 			}, "1 von 2 Eingängen",
 			"1 mit einer erfassten Zahlung verknüpft. 1 nicht verbucht, weil evtl. bereits erfasst.", 2, 1},
+		{"link below another credit", []string{"2026-06-03"}, []string{"01.06.2026;7,00", "02.06.2026;10,00"},
+			1, func(e *recordedImport) string {
+				return "link-" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1`, e.neighborID))
+			}, "1 von 2 Eingängen", "1 Zahlung(en) importiert und zugeordnet. 1 mit einer erfassten Zahlung verknüpft.", 2, 0},
 		{"left open", []string{"2026-06-03;15", "2026-06-10"}, []string{"01.06.2026;10,00", "20.06.2026;10,00", "18.06.2026;4,00"},
-			func(e *recordedImport) string {
+			0, func(e *recordedImport) string {
 				return fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID)
 			}, "0 von 3 Eingängen", "1 Zahlung(en) importiert und zugeordnet. 2 nicht verbucht, weil evtl. bereits erfasst.", 3, 2},
 	} {
@@ -328,7 +333,7 @@ func TestPaymentImportAppliesAnswersFirstIntegration(t *testing.T) {
 				t.Errorf("the preview does not say %q", tc.automatic)
 			}
 			form := importForm(t, page)
-			form.Set("assign_"+hashes[0], tc.choice(e))
+			form.Set("assign_"+hashes[tc.answered], tc.choice(e))
 			if result := html.UnescapeString(e.post("/payments/import", form)); !strings.Contains(result, tc.result) {
 				t.Errorf("the result does not say %q", tc.result)
 			}
@@ -484,6 +489,63 @@ func TestPaymentImportNamesEveryCandidateIntegration(t *testing.T) {
 	}
 	if got := strings.Count(page, `<option value="link-`); got != 5 {
 		t.Errorf("%d payments offered as links, want 5", got)
+	}
+}
+
+// TestPaymentImportHintsAtOpenCreditIntegration: a transfer without an invoice
+// number is left open as soon as the payer has invoices of two years. The preview
+// did not say that a payment is recorded for them, and the operator who chose the
+// invoice booked the money again.
+func TestPaymentImportHintsAtOpenCreditIntegration(t *testing.T) {
+	e := newRecordedImport(t)
+	payer, iban := e.payer()
+	copied, err := e.st.CloneBase(e.ctx, e.baseID64, e.year+1, "Kopie "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextYear := e.copiedYear(copied)
+	t.Cleanup(func() {
+		for _, query := range []string{`DELETE FROM payments WHERE billing_year_id=$1`,
+			`DELETE FROM invoice_entries WHERE invoice_id IN (SELECT id FROM invoices WHERE billing_year_id=$1)`,
+			`DELETE FROM invoices WHERE billing_year_id=$1`} {
+			_, _ = e.pool.ExecContext(e.ctx, query, nextYear)
+		}
+	})
+	if err := e.st.AddNeighborToYear(e.ctx, nextYear, payer); err != nil {
+		t.Fatal(err)
+	}
+	rig := e.rowID(`SELECT id FROM gespanne WHERE base_id=$1`, copied)
+	e.post("/entries", url.Values{"year_id": {itoa64(nextYear)}, "neighbor_id": {itoa64(payer)}, "gespann_id": {itoa64(rig)},
+		"entry_date": {"2026-05-12"}, "hours": {"1"}, "unit": {"h"}})
+	e.postIssue(payer, url.Values{"year_id": {itoa64(nextYear)}})
+	invoice, err := e.st.GetInvoice(e.ctx, nextYear, payer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddPayment(e.ctx, nextYear, payer, decimal.RequireFromString("51.98"), time.Date(2026, 6, 5, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil {
+		t.Fatal(err)
+	}
+	camt, hash := e.camt("2026-06-02", "52.00", "Danke", iban)
+	page := e.preview(camt)
+	for _, want := range []string{
+		`>evtl. bereits erfasst</span> <span class="muted small">Zahlung von Payer ` + e.uname + " vom 05.06.2026 über 51,98",
+		`<option value="` + itoa64(invoice.ID) + `">`,
+		"oder einer Rechnung zuweisen",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the preview lacks %q", want)
+		}
+	}
+	// It decides nothing: left alone, the credit stays open, and an invoice that
+	// the operator chooses counts.
+	form := importForm(t, page)
+	count := func() int64 { return e.rowID(`SELECT count(*) FROM payments WHERE neighbor_id=$1`, payer) }
+	if result := html.UnescapeString(e.post("/payments/import", form)); count() != 1 || strings.Contains(result, "nicht verbucht, weil") {
+		t.Errorf("%d payments after an import without an answer", count())
+	}
+	form.Set(assignField+hash, itoa64(invoice.ID))
+	if e.post("/payments/import", form); count() != 2 {
+		t.Errorf("%d payments, want the recorded one and the one that the operator booked", count())
 	}
 }
 
@@ -887,9 +949,9 @@ func (e *itEnv) waitForBlocked(pid int) {
 // showed does not, nor does one that is gone.
 func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 	ten := decimal.NewFromInt(10)
-	change := func(amount decimal.Decimal) func(*recordedImport, int64) {
+	change := func(amount decimal.Decimal, day int) func(*recordedImport, int64) {
 		return func(e *recordedImport, id int64) {
-			if ok, err := e.st.UpdatePayment(e.ctx, id, amount, time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil || !ok {
+			if ok, err := e.st.UpdatePayment(e.ctx, id, amount, time.Date(2026, 6, day, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil || !ok {
 				e.t.Fatalf("change: %v, %v", ok, err)
 			}
 		}
@@ -930,8 +992,9 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 				e.t.Fatalf("restore: %v, %v", ok, err)
 			}
 		}, false},
-		{"other amount", "überweisung", nil, change(ten.Add(ten)), false},
-		{"no longer cash", "bar", nil, change(ten), false},
+		{"other amount", "überweisung", nil, change(ten.Add(ten), 3), false},
+		{"other day", "überweisung", nil, change(ten, 2), false},
+		{"no longer cash", "bar", nil, change(ten, 3), false},
 		{"recorded for another neighbor", "überweisung", nil, forOther(30, false), false},
 		{"another amount for another neighbor", "überweisung", nil, forOther(40, false), true},
 		{"recorded for a neighbor who is erased", "überweisung", forOther(30, true), nil, true},
