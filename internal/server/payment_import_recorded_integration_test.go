@@ -1132,8 +1132,12 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 		{"recorded for a neighbor who is erased", "überweisung", forOther(30, true), nil, true},
 		{"unlinked", "überweisung", func(e *recordedImport, id int64) {
 			raw, hashes := e.statement("01.06.2026;10,00;ohne Angabe A " + e.uname)
-			form := importForm(e.t, e.preview(raw))
-			form.Set("assign_"+hashes[0], linkTo(e.payments()[0]))
+			page, choice := e.preview(raw), linkTo(e.payments()[0])
+			if !strings.Contains(page, `<option value="`+choice+`">`) {
+				e.t.Error("the open credit cannot be linked to the payment")
+			}
+			form := importForm(e.t, page)
+			form.Set("assign_"+hashes[0], choice)
 			e.post("/payments/import", form)
 		}, func(e *recordedImport, id int64) {
 			if _, err := e.st.UnlinkImportedPayment(e.ctx, e.rowID(`SELECT id FROM payment_import_rows WHERE payment_id=$1`, id)); err != nil {
