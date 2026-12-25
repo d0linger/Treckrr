@@ -146,7 +146,7 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 	_, staleReason := staleMail(m.Kind)
 	var storedInvoiceID int64
 	var previousError string
-	var amountChanged bool
+	var storedOpen decimal.NullDecimal
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OutboxMail{}, false, err
@@ -178,19 +178,24 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 	}
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), last_error,
-		       (meta->>'open_amount')::numeric IS DISTINCT FROM $2::numeric
-		  FROM mail_outbox WHERE delivery_key=$1 FOR UPDATE`, m.DeliveryKey, m.Meta.OpenAmount).
-		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &previousError, &amountChanged)
+		       (meta->>'open_amount')::numeric
+		  FROM mail_outbox WHERE delivery_key=$1 FOR UPDATE`, m.DeliveryKey).
+		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &previousError, &storedOpen)
 	if err == nil {
 		if storedInvoiceID != 0 && storedInvoiceID != m.InvoiceID {
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
-		// Sending an invoice or reminder again replaces its unsent mail if that asks
-		// for an outdated amount, or for one that nobody can check because an older
-		// version did not record it. Restore quarantine and ambiguous deliveries
-		// keep their separate controls.
-		outdated := m.Meta.OpenAmount != nil && (m.Status == MailStatusPending && amountChanged ||
-			m.Status == MailStatusHeld && previousError == staleReason)
+		// Sending an invoice or reminder again replaces its unsent mail if that is
+		// outdated. A request that comes late, with an older amount, thus leaves a
+		// newer mail alone. Restore quarantine and ambiguous deliveries keep their
+		// separate controls.
+		outdated := m.Status == MailStatusHeld && previousError == staleReason
+		if m.Status == MailStatusPending && m.Meta.OpenAmount != nil {
+			outdated, err = waitingMailOutdatedTx(ctx, tx, storedInvoiceID, storedOpen)
+			if err != nil {
+				return OutboxMail{}, false, err
+			}
+		}
 		if m.RetryFailed && (outdated || m.Status == MailStatusFailed) ||
 			m.ForceResend && m.Status == MailStatusAmbiguous {
 			var queueRows, payloadBytes int64

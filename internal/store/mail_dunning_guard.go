@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 var errStaleMail = errors.New("delivery intent is no longer current")
@@ -62,19 +65,23 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 	default:
 		return true, nil
 	}
-	account, err := s.AccountInvoiceAllocations(ctx, m.BillingYearID, m.NeighborID)
+	open, err := s.InvoiceDocumentRemaining(ctx, m.InvoiceID)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
+	return err == nil && open.Equal(*m.Meta.OpenAmount), err
+}
+
+// waitingMailOutdatedTx reports whether a waiting mail no longer asks for what is
+// open on its invoice. That is also assumed if an older version did not record the
+// invoice or the amount. The caller holds the lock on the neighbor, so no payment
+// comes in between.
+func waitingMailOutdatedTx(ctx context.Context, tx *sql.Tx, invoiceID int64, asked decimal.NullDecimal) (bool, error) {
+	if invoiceID == 0 || !asked.Valid {
+		return true, nil
 	}
-	for _, invoice := range account.Invoices {
-		if invoice.InvoiceID == m.InvoiceID {
-			return invoice.Remaining.Equal(*m.Meta.OpenAmount), nil
-		}
-	}
-	return false, nil
+	open, err := invoiceRemainingTx(ctx, tx, invoiceID)
+	return err == nil && !open.Equal(asked.Decimal), err
 }
 
 // holdStaleMail keeps the original payload and identity for inspection.

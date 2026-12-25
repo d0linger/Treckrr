@@ -137,6 +137,10 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 			assertPaymentDeliveryPDF(t, current.Attachment, step.paid, step.open)
 		})
 	}
+	// The next attempt delivers it.
+	if _, err := e.pool.ExecContext(e.ctx, `UPDATE mail_outbox SET next_attempt_at=now() WHERE id=$1`, mailID); err != nil {
+		t.Fatal(err)
+	}
 	var sent []mailSnapshot
 	status, err := e.st.AttemptMail(e.ctx, mailID, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
 		sent = append(sent, mailSnapshot{Body: body, MessageID: messageID, Attachment: attachment})

@@ -59,7 +59,8 @@ func scanOutboxMail(row rowScanner) (OutboxMail, error) {
 
 // AttemptMail immediately attempts a newly created durable intent. Callers must
 // use CreateMailIntent's created result as the gate so duplicate requests cannot
-// bypass retry backoff.
+// bypass retry backoff. Another request may have replaced and attempted the mail
+// since, so only its first attempt comes before its time.
 func (s *Store) AttemptMail(ctx context.Context, id int64,
 	send MailSender,
 ) (string, error) {
@@ -260,7 +261,7 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 		       next_attempt_at=now() + make_interval(secs => $2),
 		       delivery_phase='claimed',
 		       message_id=COALESCE(NULLIF(message_id,''),$4)
-		 WHERE id=$1 AND status='pending' AND ($3 = false OR next_attempt_at <= now())
+		 WHERE id=$1 AND status='pending' AND (next_attempt_at <= now() OR NOT $3 AND attempts=0)
 		   AND (message_id IS NULL OR message_id='' OR message_id=$4)
 		 RETURNING attempts, attempt_seq, body`, m.ID, outboxBackoff(m.Attempts+1).Seconds(), dueOnly, m.MessageID).
 		Scan(&attempts, &attemptSeq, &m.Body)

@@ -131,8 +131,9 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 // TestResendReplacesOutdatedWaitingMailIntegration pays part of an invoice while
 // its mail or reminder waits for the next attempt. Sending it again replaces the
 // waiting mail at once. A request for the same amount leaves it alone, and so do
-// a batch and a request that meets a sender at work. The new mail is checked like
-// any other, also if the old one was queued without a link to its invoice.
+// a batch, a request that meets a sender at work and one with an older amount that
+// comes late. The new mail is checked like any other, also if the old one was
+// queued without a link to its invoice.
 func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy"} {
 		t.Run(name, func(t *testing.T) {
@@ -160,13 +161,16 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 			if waiting.err != nil {
 				t.Fatal(waiting.err)
 			}
-			if _, err := st.AttemptMail(ctx, waiting.mail.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
-				return errors.New("synthetic SMTP unavailable")
-			}); err != nil {
-				t.Fatal(err)
+			// Two requests can share a mail. Only its first attempt comes right away.
+			for range 2 {
+				if _, err := st.AttemptMail(ctx, waiting.mail.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+					return errors.New("synthetic SMTP unavailable")
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := request("100", true); got.err != nil || got.replaced || got.mail.Attempts != 1 {
-				t.Fatalf("the same amount restarted the waiting mail: %+v", got)
+				t.Fatalf("the waiting mail was replaced or attempted before its time: %+v", got)
 			}
 			if legacy != "" {
 				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET invoice_id=NULL,meta=meta-'open_amount' WHERE id=$1`, waiting.mail.ID); err != nil {
@@ -208,6 +212,9 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				fresh.mail.Status != store.MailStatusPending || fresh.mail.Attempts != 0 {
 				t.Fatalf("the waiting mail was not replaced: %+v", fresh)
 			}
+			if late := request("100", true); late.err != nil || late.replaced || late.mail.MessageID != fresh.mail.MessageID {
+				t.Fatalf("a late request replaced the newer mail: %+v", late)
+			}
 			var body string
 			send := func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
 				body = text
@@ -218,6 +225,9 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 			}
 			if status, err := st.AttemptMail(ctx, fresh.mail.ID, send); err != nil || status != store.MailStatusHeld || body != "" {
 				t.Fatalf("the new mail was not checked: status=%s body=%q err=%v", status, body, err)
+			}
+			if got := request("40", false); got.err != nil || got.replaced {
+				t.Fatalf("a batch replaced the held mail: %+v", got)
 			}
 			if got := request("40", true); got.err != nil || !got.replaced || got.mail.ID != waiting.mail.ID {
 				t.Fatalf("the held mail was not replaced: %+v", got)
