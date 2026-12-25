@@ -804,6 +804,83 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 	}
 }
 
+// TestPaymentImportFailedLinkIntegration: the operator links a credit to the
+// recorded payment, which makes the other credit of the statement new money. If
+// another import takes the first credit at that moment, the payment is not linked
+// and may be the other credit after all.
+func TestPaymentImportFailedLinkIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other func(e *recordedImport, iban string) string // the other credit
+	}{
+		{"on the same account", func(e *recordedImport, _ string) string { return "12,00;" + e.invoice.PaymentReference + ";" }},
+		{"on another neighbor's account", func(_ *recordedImport, iban string) string { return "10,00;Danke;" + iban }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecordedImport(t)
+			payer, iban := e.payer()
+			e.record(decimal.NewFromInt(10), "2026-06-03", "überweisung")
+			payment := e.payments()[0].ID
+			raw := []byte("Datum;Betrag;Verwendungszweck;IBAN\n02.06.2026;" + tc.other(e, iban) +
+				"\n02.06.2026;10,00;" + e.invoice.PaymentReference + " " + e.uname + ";\n")
+			txns, err := bankimport.Parse(raw)
+			if err != nil || len(txns) != 2 {
+				t.Fatalf("statement: %d credits, %v", len(txns), err)
+			}
+			t.Cleanup(func() {
+				_, _ = e.pool.ExecContext(e.ctx, `DELETE FROM payment_imports WHERE hash=ANY($1)`, bankimport.Hashes(txns))
+			})
+			page := e.preview(raw)
+			if !strings.Contains(page, "1 von 2 Eingängen") {
+				t.Fatal("the preview does not assign the other credit alone")
+			}
+			form := importForm(t, page)
+			form.Set(assignField+txns[1].Hash, linkChoice+itoa64(payment))
+
+			tx, err := e.pool.BeginTx(e.ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			var pid int
+			if err := tx.QueryRowContext(e.ctx, `SELECT pg_backend_pid() FROM pg_advisory_xact_lock($1)`, e.yearID64).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan string, 1)
+			go func() {
+				_, body := e.status(http.MethodPost, "/payments/import", form)
+				result <- html.UnescapeString(body)
+			}()
+			e.waitForBlocked(pid)
+			if _, err := tx.ExecContext(e.ctx, `INSERT INTO payment_imports (hash) VALUES ($1)`, txns[1].Hash); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if body := <-result; !strings.Contains(body, "Zahlung inzwischen von Hand erfasst oder geändert") {
+				t.Error("the result does not say why the other credit is left open")
+			}
+			if got := e.paymentsWith(payer); len(got) != 1 || got[0].ID != payment || got[0].ImportBatchID != nil {
+				t.Errorf("payments after the failed link: %+v", got)
+			}
+		})
+	}
+}
+
+// waitForBlocked returns when a statement waits for the transaction of that
+// database session.
+func (e *itEnv) waitForBlocked(pid int) {
+	e.t.Helper()
+	for range 1000 {
+		if e.rowID(`SELECT count(*) FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))`, pid) > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.t.Fatal("nothing waits for the transaction")
+}
+
 // TestPaymentImportSeesLaterChangeIntegration: a credit is assigned by hand next to
 // the payments that the preview was based on. One that only counts since then,
 // because it was restored, changed or unlinked, stops it. One that the preview
@@ -820,6 +897,19 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 	remove := func(e *recordedImport, id int64) {
 		if ok, err := e.st.DeletePayment(e.ctx, id); err != nil || !ok {
 			e.t.Fatalf("delete: %v, %v", ok, err)
+		}
+	}
+	forOther := func(amount int64, erased bool) func(*recordedImport, int64) {
+		return func(e *recordedImport, _ int64) {
+			other := e.secondNeighbor("Other")
+			if err := e.st.AddPayment(e.ctx, e.yearID64, other, decimal.NewFromInt(amount), time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil {
+				e.t.Fatal(err)
+			}
+			if erased {
+				if err := e.st.AnonymizeNeighbor(e.ctx, other); err != nil {
+					e.t.Fatal(err)
+				}
+			}
 		}
 	}
 	for _, tc := range []struct {
@@ -842,6 +932,9 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 		}, false},
 		{"other amount", "überweisung", nil, change(ten.Add(ten)), false},
 		{"no longer cash", "bar", nil, change(ten), false},
+		{"recorded for another neighbor", "überweisung", nil, forOther(30, false), false},
+		{"another amount for another neighbor", "überweisung", nil, forOther(40, false), true},
+		{"recorded for a neighbor who is erased", "überweisung", forOther(30, true), nil, true},
 		{"unlinked", "überweisung", func(e *recordedImport, id int64) {
 			raw, hashes := e.statement("01.06.2026;10,00;ohne Angabe A " + e.uname)
 			form := importForm(e.t, e.preview(raw))

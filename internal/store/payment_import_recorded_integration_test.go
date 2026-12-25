@@ -14,13 +14,17 @@ import (
 
 // shownPayments is what the preview of an import would show of the payments
 // recorded by now.
-func shownPayments(t *testing.T, st *store.Store) []string {
+func shownPayments(t *testing.T, st *store.Store) map[string]bool {
 	t.Helper()
 	recorded, err := st.ListRecordedPayments(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Fields(store.RecordedMarks(recorded))
+	shown := make(map[string]bool)
+	for _, p := range recorded {
+		shown[p.Mark()] = true
+	}
+	return shown
 }
 
 // TestRecordedPaymentsLeaveOutOldImportsIntegration: imports from before the

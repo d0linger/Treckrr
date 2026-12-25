@@ -328,14 +328,15 @@ func isBackupUploadPath(p string) bool {
 // maxImportUpload is the body allowance of the two import previews: the file
 // itself (maxImportPayloadLen, which the handlers enforce on the content) plus
 // headroom for the multipart framing and the few other form fields. The commits
-// that follow send only a token, so they stay under maxRequestBody.
+// that follow send a token instead of the file.
 const maxImportUpload = maxImportPayloadLen + 64<<10
 
 // isImportUploadPath reports the routes that receive an import file: the
 // bank-statement and booking-CSV previews (the latter also takes the corrected
-// CSV text from its own editor).
+// CSV text from its own editor). The commit of a statement counts as well: it
+// names every credit and every recorded payment.
 func isImportUploadPath(p string) bool {
-	return p == "/payments/import/preview" || p == "/entries/import/preview"
+	return p == "/payments/import/preview" || p == "/payments/import" || p == "/entries/import/preview"
 }
 
 // isPhotoUploadPath reports the booking-photo upload route (POST

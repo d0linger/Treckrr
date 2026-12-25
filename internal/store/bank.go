@@ -196,17 +196,17 @@ type RecordedPayment struct {
 	PaidOn                 time.Time
 }
 
-// mark names the payment as it is now. An edit changes its mark.
-func (p RecordedPayment) mark() string {
+// Mark names the payment as it is now. An edit changes its mark.
+func (p RecordedPayment) Mark() string {
 	return fmt.Sprintf("%d:%s:%s", p.ID, p.Amount, p.PaidOn.Format("20060102"))
 }
 
-// RecordedMarks lists the payments that a preview shows, so that ImportPayment
-// can tell whether the operator knew them.
+// RecordedMarks lists the payments that a preview shows, so that the commit can
+// tell whether the operator knew them.
 func RecordedMarks(payments []RecordedPayment) string {
 	marks := make([]string, len(payments))
 	for i, p := range payments {
-		marks[i] = p.mark()
+		marks[i] = p.Mark()
 	}
 	return strings.Join(marks, " ")
 }
@@ -287,9 +287,9 @@ func (s *Store) SettledInvoices(ctx context.Context) (map[int64]bool, error) {
 }
 
 var (
-	// ErrPaymentRecordedSince refuses a credit when that neighbor has a recorded
-	// payment that the preview did not show: a new one, or one that was changed,
-	// restored or unlinked meanwhile.
+	// ErrPaymentRecordedSince refuses a credit that may be a recorded payment that
+	// the preview did not show: a new one, or one that was changed, restored or
+	// unlinked meanwhile.
 	ErrPaymentRecordedSince = errors.New("a payment was recorded since the preview")
 	// ErrRecordedPaymentChanged refuses to link a credit to a payment that was
 	// changed, deleted or linked meanwhile.
@@ -473,8 +473,11 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // ImportPayment books a bank credit and records its de-dup hash, payment and
 // batch-row outcome atomically. Returns false when a concurrent import already
 // booked the hash; that row is retained as a duplicate in its own batch.
-// shown are the RecordedMarks that the operator saw next to the credit.
-func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, shown []string) (bool, error) {
+// shown has the marks of the recorded payments that the operator saw next to the
+// credit. Any other one refuses it, if it is that neighbor's or has the amount of
+// the credit: somebody else may have paid. Only the neighbor's account is locked,
+// so one that is recorded elsewhere at this very moment goes unnoticed.
+func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, shown map[string]bool) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -503,11 +506,11 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if taken {
 		return false, tx.Commit()
 	}
-	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND p.neighbor_id=$1`, neighborID)
+	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND (p.neighbor_id=$1 OR p.amount=$2)`, neighborID, amount)
 	if err != nil {
 		return false, err
 	}
-	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !slices.Contains(shown, p.mark()) }) {
+	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !shown[p.Mark()] }) {
 		return false, ErrPaymentRecordedSince
 	}
 	if invoiceID != 0 {

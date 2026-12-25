@@ -666,7 +666,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	rows, _, err := s.matchTxns(r, txns, r.PostForm)
+	rows, recorded, err := s.matchTxns(r, txns, r.PostForm)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
@@ -702,12 +702,32 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows)
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, shownPayments(r.PostForm, rows, recorded))
 }
 
-// commitPaymentImportBatch books or links the credits that rows assign.
-func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow) {
-	shown := strings.Fields(r.PostForm.Get(recordedField))
+// shownPayments returns the marks of the recorded payments that the preview
+// showed, except those that a credit is to be linked to: if that fails, the
+// payment may be another credit of the statement after all.
+func shownPayments(form url.Values, rows []paymentImportRow, recorded []store.RecordedPayment) map[string]bool {
+	shown := make(map[string]bool)
+	for _, mark := range strings.Fields(form.Get(recordedField)) {
+		shown[mark] = true
+	}
+	linked := make(map[int64]bool)
+	for _, row := range rows {
+		linked[row.LinkTo] = true
+	}
+	for _, p := range recorded {
+		if linked[p.ID] {
+			delete(shown, p.Mark())
+		}
+	}
+	return shown
+}
+
+// commitPaymentImportBatch links the credits that are recorded already, then books
+// those that rows assign. shown is what shownPayments returns for them.
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, shown map[string]bool) {
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
@@ -745,16 +765,21 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), shown)
 	}
 	var result paymentImportResult
+	var links, bookings []int
 	for i, row := range rows {
-		if row.Changed {
+		switch {
+		case row.Changed:
 			result.Skipped = append(result.Skipped, paymentImportSkip{Label: deDecimal(row.Txn.Amount) + " €", Reason: msgAssignmentChanged})
-		}
-		if row.Held {
+		case row.Held:
 			result.Waiting++
+		case row.LinkTo != 0:
+			links = append(links, i)
+		case row.Importable():
+			bookings = append(bookings, i)
 		}
-		if !row.Importable() && row.LinkTo == 0 {
-			continue
-		}
+	}
+	for _, i := range append(links, bookings...) {
+		row := rows[i]
 		fresh, err := commit(batchRowIDs[i], row)
 		if err != nil {
 			reason, business := paymentImportSkipReason(err)
