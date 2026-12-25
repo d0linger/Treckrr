@@ -121,7 +121,7 @@ func TestItemizedSettlementDeliveryIntegration(t *testing.T) {
 	if strings.Contains(mail.Body, "PRIVATE PAYMENT SECRET") || strings.Contains(mail.Body, "SECOND DOCUMENT ONLY") {
 		t.Fatal("mail leaked private or unrelated data")
 	}
-	attachment, err := pdftext.Text(mail.AttData)
+	attachment, err := pdftext.Text(mail.Attachment.Data)
 	if err != nil || !strings.Contains(attachment, "-50,00 €") {
 		t.Fatalf("mail attachment lacks itemized payment: %v", err)
 	}

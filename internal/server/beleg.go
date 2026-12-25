@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,6 +19,7 @@ import (
 	"github.com/d0linger/treckrr/internal/auth"
 	"github.com/d0linger/treckrr/internal/calc"
 	"github.com/d0linger/treckrr/internal/einvoice"
+	"github.com/d0linger/treckrr/internal/mail"
 	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/store"
@@ -899,12 +901,12 @@ func (s *Server) handleBelegEmail(w http.ResponseWriter, r *http.Request) {
 		s.invoiceRequestError(w, r, err)
 		return
 	}
-	message, err := s.documents().invoiceMail(company, *neighbor, year.ID, view)
+	document, err := s.documents().invoiceMail(company, *neighbor, year.ID, view)
 	if err != nil {
 		s.serverError(w, "beleg email: document", err)
 		return
 	}
-	intent, created, err := s.store.CreateMailIntent(r.Context(), message)
+	intent, created, err := s.store.CreateMailIntent(r.Context(), document.Outbox)
 	if err != nil {
 		slog.Error("beleg email intent failed", "neighbor", neighbor.ID, "err", sanitizeLog(err.Error()))
 		s.setFlash(w, r, "error", "Versand fehlgeschlagen.")
@@ -912,9 +914,13 @@ func (s *Server) handleBelegEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := intent.Status
-	var sent *sentMail
 	if created {
-		status, sent, err = s.attemptMail(r.Context(), intent.ID)
+		status, created, err = s.store.AttemptMail(r.Context(), intent,
+			func(ctx context.Context, messageID, to, subject, body, attName, attType string, attData []byte) error {
+				return mail.SendWithMessageID(ctx, s.cfg, to, subject, body, []mail.Attachment{{
+					Filename: attName, ContentType: attType, Data: attData,
+				}}, messageID)
+			})
 		if err != nil {
 			slog.Error("beleg email attempt failed", "neighbor", neighbor.ID, "err", sanitizeLog(err.Error()))
 			s.setFlash(w, r, "error", "Versandstatus konnte nicht gespeichert werden. Bitte im Audit-Log prüfen.")
@@ -925,7 +931,7 @@ func (s *Server) handleBelegEmail(w http.ResponseWriter, r *http.Request) {
 	switch status {
 	case store.MailStatusSent:
 		if created {
-			s.sendMailCopyAsync(r.Context(), company, sent)
+			s.sendMailCopyAsync(r.Context(), company, document.Subject, document.Body, []mail.Attachment{document.Attachment})
 			s.setFlash(w, r, "success", "Rechnung an "+neighbor.Email+" gesendet.")
 		} else {
 			s.setFlash(w, r, "success", "Rechnung wurde bereits per E-Mail versendet.")

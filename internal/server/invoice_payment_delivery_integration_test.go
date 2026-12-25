@@ -60,21 +60,21 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 		Body, MessageID string
 		Attachment      []byte
 	}
-	var mailID int64
-	var mailStatus string
+	var waiting store.OutboxMail
 	readMail := func(t *testing.T) mailSnapshot {
 		t.Helper()
 		var snapshot mailSnapshot
 		if err := e.pool.QueryRowContext(e.ctx, `SELECT id,status,body,message_id,att_data FROM mail_outbox
 			WHERE delivery_key=$1`, fmt.Sprintf("beleg:%d:synthetic@example.invalid", invoice.ID)).
-			Scan(&mailID, &mailStatus, &snapshot.Body, &snapshot.MessageID, &snapshot.Attachment); err != nil {
+			Scan(&waiting.ID, &waiting.Status, &snapshot.Body, &waiting.MessageID, &snapshot.Attachment); err != nil {
 			t.Fatal(err)
 		}
+		snapshot.MessageID = waiting.MessageID
 		return snapshot
 	}
 	queued := readMail(t)
-	if mailStatus != store.MailStatusPending {
-		t.Fatalf("mail of a partly paid invoice: status %s; want it to wait for the mail server", mailStatus)
+	if waiting.Status != store.MailStatusPending {
+		t.Fatalf("mail of a partly paid invoice: status %s; want it to wait for the mail server", waiting.Status)
 	}
 	for _, want := range []string{
 		"Bereits bezahlt / verrechnet: 100,00 €", "Noch offen: 177,20 €", "Zahlungsstand dieser Rechnung (Stand ",
@@ -121,7 +121,7 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 			// The mail with the old amount is not sent. Sending the invoice again
 			// replaces it, whether it still waits or is already held.
 			if step.retried {
-				status, err := e.st.AttemptMail(e.ctx, mailID, func(context.Context, string, string, string, string, string, string, []byte) error {
+				status, _, err := e.st.AttemptMail(e.ctx, waiting, func(context.Context, string, string, string, string, string, string, []byte) error {
 					t.Error("the mail with the paid amount was sent")
 					return nil
 				})
@@ -131,18 +131,14 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 			}
 			e.post(emailPath, url.Values{})
 			current := readMail(t)
-			if mailStatus != store.MailStatusPending || !strings.Contains(current.Body, "Noch offen: "+step.open) {
-				t.Fatalf("status %s; want a waiting mail that says %s is open", mailStatus, step.open)
+			if waiting.Status != store.MailStatusPending || !strings.Contains(current.Body, "Noch offen: "+step.open) {
+				t.Fatalf("status %s; want a waiting mail that says %s is open", waiting.Status, step.open)
 			}
 			assertPaymentDeliveryPDF(t, current.Attachment, step.paid, step.open)
 		})
 	}
-	// The next attempt delivers it.
-	if _, err := e.pool.ExecContext(e.ctx, `UPDATE mail_outbox SET next_attempt_at=now() WHERE id=$1`, mailID); err != nil {
-		t.Fatal(err)
-	}
 	var sent []mailSnapshot
-	status, err := e.st.AttemptMail(e.ctx, mailID, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
+	status, _, err := e.st.AttemptMail(e.ctx, waiting, func(_ context.Context, messageID, _, _, body, _, _ string, attachment []byte) error {
 		sent = append(sent, mailSnapshot{Body: body, MessageID: messageID, Attachment: attachment})
 		return nil
 	})
@@ -212,7 +208,7 @@ func TestInvoicePaymentDeliveryIncludesOffsetsAndCreditsIntegration(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertPaymentDeliveryPDF(t, message.AttData, "130,00 €", "147,20 €")
+	assertPaymentDeliveryPDF(t, message.Attachment.Data, "130,00 €", "147,20 €")
 	for _, want := range []string{"Bereits bezahlt / verrechnet: 130,00 €", "Noch offen: 147,20 €"} {
 		if !strings.Contains(message.Body, want) {
 			t.Errorf("credited mail body lacks %q", want)

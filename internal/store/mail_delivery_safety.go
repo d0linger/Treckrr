@@ -59,23 +59,38 @@ func scanOutboxMail(row rowScanner) (OutboxMail, error) {
 
 // AttemptMail immediately attempts a newly created durable intent. Callers must
 // use CreateMailIntent's created result as the gate so duplicate requests cannot
-// bypass retry backoff. Another request may have replaced and attempted the mail
-// since, so only its first attempt comes before its time.
-func (s *Store) AttemptMail(ctx context.Context, id int64,
+// bypass retry backoff. The Message-ID tells whether the mail still has the content
+// of this request. If a later one has replaced it, the attempt is left to that
+// request: own is false, and status is that of the newer mail.
+func (s *Store) AttemptMail(ctx context.Context, intent OutboxMail,
 	send MailSender,
-) (string, error) {
+) (status string, own bool, err error) {
+	m, err := s.outboxMail(ctx, intent.ID)
+	if err != nil {
+		return "", false, err
+	}
+	if m.MessageID == intent.MessageID {
+		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), perMailBudget)
+		defer cancel()
+		status, attempted, err := s.processOneOutboxMail(mctx, m, false, send)
+		if err != nil || attempted {
+			return status, attempted, err
+		}
+		// It is held, or another sender or request was faster.
+		if m, err = s.outboxMail(mctx, intent.ID); err != nil {
+			return "", false, err
+		}
+	}
+	return m.Status, m.MessageID == intent.MessageID, nil
+}
+
+func (s *Store) outboxMail(ctx context.Context, id int64) (OutboxMail, error) {
 	m, err := scanOutboxMail(s.db.QueryRowContext(ctx,
 		`SELECT `+outboxSelectColumns+` FROM mail_outbox WHERE id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return OutboxMail{}, ErrNotFound
 	}
-	if err != nil {
-		return "", err
-	}
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), perMailBudget)
-	defer cancel()
-	status, _, err := s.processOneOutboxMail(mctx, m, false, send)
-	return status, err
+	return m, err
 }
 
 // ProcessMailOutbox delivers due pending intents. Ambiguous deliveries are
@@ -261,7 +276,7 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 		       next_attempt_at=now() + make_interval(secs => $2),
 		       delivery_phase='claimed',
 		       message_id=COALESCE(NULLIF(message_id,''),$4)
-		 WHERE id=$1 AND status='pending' AND (next_attempt_at <= now() OR NOT $3 AND attempts=0)
+		 WHERE id=$1 AND status='pending' AND ($3 = false OR next_attempt_at <= now())
 		   AND (message_id IS NULL OR message_id='' OR message_id=$4)
 		 RETURNING attempts, attempt_seq, body`, m.ID, outboxBackoff(m.Attempts+1).Seconds(), dueOnly, m.MessageID).
 		Scan(&attempts, &attemptSeq, &m.Body)

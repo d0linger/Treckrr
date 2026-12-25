@@ -33,35 +33,17 @@ func mailBody(company models.Company, recipientName, intro string) string {
 	return "Guten Tag " + recipientName + ",\n\n" + intro + "\n\n" + sig
 }
 
-// sentMail is what one attempt handed to the mail server.
-type sentMail struct {
-	subject, body string
-	attachments   []mail.Attachment
-}
-
-// attemptMail sends one mail of the outbox right away. It also returns what went
-// out, or nil if this attempt sent nothing: a later request may have replaced the
-// mail that the caller asked for, or already sent it.
-func (s *Server) attemptMail(ctx context.Context, id int64) (status string, sent *sentMail, err error) {
-	status, err = s.store.AttemptMail(ctx, id,
-		func(ctx context.Context, messageID, to, subject, body, attName, attType string, attData []byte) error {
-			sent = &sentMail{subject, body, []mail.Attachment{{Filename: attName, ContentType: attType, Data: attData}}}
-			return mail.SendWithMessageID(ctx, s.cfg, to, subject, body, sent.attachments, messageID)
-		})
-	return status, sent, err
-}
-
-// sendMailCopy delivers a copy of a delivered mail to the configured CC
+// sendMailCopy delivers a copy of an outgoing mail to the configured CC
 // address. It is best-effort ON PURPOSE: the neighbor already has their
 // document, and parking a failed copy for retry could deliver it twice to
 // someone who did receive it. A failure is logged, not surfaced as an error on
 // a send that succeeded.
-func (s *Server) sendMailCopy(ctx context.Context, company models.Company, sent *sentMail) {
+func (s *Server) sendMailCopy(ctx context.Context, company models.Company, subject, body string, atts []mail.Attachment) {
 	cc := strings.TrimSpace(company.MailCC)
-	if cc == "" || sent == nil {
+	if cc == "" {
 		return
 	}
-	if err := mail.Send(ctx, s.cfg, cc, "[Kopie] "+sent.subject, sent.body, sent.attachments); err != nil {
+	if err := mail.Send(ctx, s.cfg, cc, "[Kopie] "+subject, body, atts); err != nil {
 		slog.Warn("mail copy to the configured CC failed", "err", sanitizeLog(err.Error()))
 	}
 }
@@ -71,11 +53,11 @@ func (s *Server) sendMailCopy(ctx context.Context, company models.Company, sent 
 // synchronous dialog could push the redirect past the write deadline, so the
 // operator would see an error for a mail that went out. The copy runs as a
 // registered background task, so shutdown and restore drain it.
-func (s *Server) sendMailCopyAsync(ctx context.Context, company models.Company, sent *sentMail) {
-	if strings.TrimSpace(company.MailCC) == "" || sent == nil {
+func (s *Server) sendMailCopyAsync(ctx context.Context, company models.Company, subject, body string, atts []mail.Attachment) {
+	if strings.TrimSpace(company.MailCC) == "" {
 		return
 	}
 	s.goBackground(ctx, store.MailDeliveryBudget, func(copyCtx context.Context) {
-		s.sendMailCopy(copyCtx, company, sent)
+		s.sendMailCopy(copyCtx, company, subject, body, atts)
 	})
 }

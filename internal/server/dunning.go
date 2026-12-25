@@ -511,9 +511,13 @@ func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitRes
 		return "", err
 	}
 	status := intent.Status
-	var sent *sentMail
 	if created {
-		status, sent, err = s.attemptMail(ctx, intent.ID)
+		status, created, err = s.store.AttemptMail(ctx, intent,
+			func(sendCtx context.Context, messageID, to, subject, body, attName, attType string, attData []byte) error {
+				return mail.SendWithMessageID(sendCtx, s.cfg, to, subject, body, []mail.Attachment{{
+					Filename: attName, ContentType: attType, Data: attData,
+				}}, messageID)
+			})
 		if err != nil {
 			return "", err
 		}
@@ -522,9 +526,9 @@ func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitRes
 	case store.MailStatusSent:
 		if created {
 			if explicitResend {
-				s.sendMailCopyAsync(ctx, v.Company, sent)
+				s.sendMailCopyAsync(ctx, v.Company, subject, body, []mail.Attachment{att})
 			} else {
-				s.sendMailCopy(ctx, v.Company, sent)
+				s.sendMailCopy(ctx, v.Company, subject, body, []mail.Attachment{att})
 			}
 			return "sent", nil
 		}

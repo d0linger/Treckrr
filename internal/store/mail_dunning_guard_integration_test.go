@@ -42,7 +42,7 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := st.AttemptMail(t.Context(), intent.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+			if _, _, err := st.AttemptMail(t.Context(), intent, func(context.Context, string, string, string, string, string, string, []byte) error {
 				return errors.New("synthetic SMTP unavailable")
 			}); err != nil {
 				t.Fatal(err)
@@ -111,7 +111,7 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 				if err != nil || !created || fresh.ID != intent.ID {
 					t.Fatalf("the held mail was not replaced: %v", err)
 				}
-				status, err = st.AttemptMail(t.Context(), fresh.ID, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
+				status, _, err = st.AttemptMail(t.Context(), fresh, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
 					if body != "Fresh demand 60" {
 						t.Fatal("obsolete body sent")
 					}
@@ -130,10 +130,10 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 
 // TestResendReplacesOutdatedWaitingMailIntegration pays part of an invoice while
 // its mail or reminder waits for the next attempt. Sending it again replaces the
-// waiting mail at once. A request for the same amount leaves it alone, and so do
-// a batch, a request that meets a sender at work and one with an older amount that
-// comes late. The new mail is checked like any other, also if the old one was
-// queued without a link to its invoice.
+// waiting mail at once, also if that was queued without a link to its invoice. The
+// new mail is checked like any other, and the older request leaves it alone. A mail
+// stays as it is if it is up to date or being sent, and if the request is part of a
+// batch or comes late, with an older amount.
 func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy"} {
 		t.Run(name, func(t *testing.T) {
@@ -157,32 +157,44 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				})
 				return result{intent, created, err}
 			}
-			waiting := request("100", true)
-			if waiting.err != nil {
-				t.Fatal(waiting.err)
+			refused := func(why, amount string, explicit bool) {
+				t.Helper()
+				if got := request(amount, explicit); got.err != nil || got.replaced {
+					t.Fatalf("%s replaced the mail: %+v", why, got)
+				}
 			}
-			// Two requests can share a mail. Only its first attempt comes right away.
-			for range 2 {
-				if _, err := st.AttemptMail(ctx, waiting.mail.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
-					return errors.New("synthetic SMTP unavailable")
-				}); err != nil {
+			attempt := func(mail store.OutboxMail, smtp error, wantStatus string, wantOwn bool, wantSent string) {
+				t.Helper()
+				var sent string
+				status, own, err := st.AttemptMail(ctx, mail, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
+					sent = body
+					return smtp
+				})
+				if err != nil || status != wantStatus || own != wantOwn || sent != wantSent {
+					t.Fatalf("attempt: status=%s own=%t sent=%q err=%v; want %s, %t, %q", status, own, sent, err, wantStatus, wantOwn, wantSent)
+				}
+			}
+			pay := func(amount string) {
+				t.Helper()
+				if err := st.AddPayment(ctx, yearID, neighborID, dec(amount), day(2026, 9, 11), "synthetic", "bank"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := request("100", true); got.err != nil || got.replaced || got.mail.Attempts != 1 {
-				t.Fatalf("the waiting mail was replaced or attempted before its time: %+v", got)
+
+			older := request("100", true)
+			if older.err != nil {
+				t.Fatal(older.err)
 			}
+			attempt(older.mail, errors.New("synthetic SMTP unavailable"), store.MailStatusPending, true, "Demand 100")
+			refused("a request for the same amount", "100", true)
 			if legacy != "" {
-				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET invoice_id=NULL,meta=meta-'open_amount' WHERE id=$1`, waiting.mail.ID); err != nil {
+				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET invoice_id=NULL,meta=meta-'open_amount' WHERE id=$1`, older.mail.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := st.AddPayment(ctx, yearID, neighborID, dec("40"), day(2026, 9, 11), "synthetic", "bank"); err != nil {
-				t.Fatal(err)
-			}
-			if got := request("60", false); got.err != nil || got.replaced {
-				t.Fatalf("a batch replaced the waiting mail: %+v", got)
-			}
+			pay("40")
+			refused("a batch", "60", false)
+			refused("a late request", "100", true)
 
 			claim, err := pool.BeginTx(ctx, nil)
 			if err != nil {
@@ -191,7 +203,7 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 			defer func() { _ = claim.Rollback() }()
 			var claimPID int
 			if err := claim.QueryRowContext(ctx, `UPDATE mail_outbox SET status='sending' WHERE id=$1
-				RETURNING pg_backend_pid()`, waiting.mail.ID).Scan(&claimPID); err != nil {
+				RETURNING pg_backend_pid()`, older.mail.ID).Scan(&claimPID); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan result, 1)
@@ -204,43 +216,124 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				t.Fatalf("a mail was replaced while it was being sent: %+v", got)
 			}
 
-			if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='pending' WHERE id=$1`, waiting.mail.ID); err != nil {
+			if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='pending' WHERE id=$1`, older.mail.ID); err != nil {
 				t.Fatal(err)
 			}
-			fresh := request("60", true)
-			if fresh.err != nil || !fresh.replaced || fresh.mail.ID != waiting.mail.ID ||
-				fresh.mail.Status != store.MailStatusPending || fresh.mail.Attempts != 0 {
-				t.Fatalf("the waiting mail was not replaced: %+v", fresh)
+			newer := request("60", true)
+			if newer.err != nil || !newer.replaced || newer.mail.ID != older.mail.ID ||
+				newer.mail.Status != store.MailStatusPending || newer.mail.Attempts != 0 {
+				t.Fatalf("the waiting mail was not replaced: %+v", newer)
 			}
-			if late := request("100", true); late.err != nil || late.replaced || late.mail.MessageID != fresh.mail.MessageID {
-				t.Fatalf("a late request replaced the newer mail: %+v", late)
+			attempt(older.mail, nil, store.MailStatusPending, false, "")
+			refused("a late request", "100", true)
+
+			pay("20")
+			attempt(newer.mail, nil, store.MailStatusHeld, true, "")
+			refused("a batch", "40", false)
+			refused("a late request", "60", true)
+			latest := request("40", true)
+			if latest.err != nil || !latest.replaced || latest.mail.ID != older.mail.ID {
+				t.Fatalf("the held mail was not replaced: %+v", latest)
 			}
-			var body string
-			send := func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
-				body = text
-				return nil
-			}
-			if err := st.AddPayment(ctx, yearID, neighborID, dec("20"), day(2026, 9, 12), "synthetic", "bank"); err != nil {
-				t.Fatal(err)
-			}
-			if status, err := st.AttemptMail(ctx, fresh.mail.ID, send); err != nil || status != store.MailStatusHeld || body != "" {
-				t.Fatalf("the new mail was not checked: status=%s body=%q err=%v", status, body, err)
-			}
-			if got := request("40", false); got.err != nil || got.replaced {
-				t.Fatalf("a batch replaced the held mail: %+v", got)
-			}
-			if got := request("40", true); got.err != nil || !got.replaced || got.mail.ID != waiting.mail.ID {
-				t.Fatalf("the held mail was not replaced: %+v", got)
-			}
-			if status, err := st.AttemptMail(ctx, waiting.mail.ID, send); err != nil || status != store.MailStatusSent || body != "Demand 40" {
-				t.Fatalf("replaced mail: status=%s body=%q err=%v", status, body, err)
-			}
+			attempt(latest.mail, nil, store.MailStatusSent, true, "Demand 40")
+			attempt(newer.mail, nil, store.MailStatusSent, false, "")
 			if kind == "beleg" {
 				if sent, err := st.LastInvoiceBelegSend(ctx, yearID, neighborID, invoice.ID); err != nil || sent == nil {
 					t.Fatalf("the invoice does not count as sent: %v, %v", sent, err)
 				}
 			}
 		})
+	}
+}
+
+// TestMailReplacedDuringAttemptIntegration lets a newer request replace and deliver
+// a mail right before the request for it claims it. The older request leaves the
+// newer mail alone and reports that it is already sent.
+func TestMailReplacedDuringAttemptIntegration(t *testing.T) {
+	st, pool := scratchStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	older, _, err := st.CreateMailIntent(ctx, store.OutboxMail{
+		Kind: "beleg", Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = newer.Rollback() }()
+	var newerPID int
+	if err := newer.QueryRowContext(ctx, `UPDATE mail_outbox SET status='sent',message_id='<newer@example.invalid>' WHERE id=$1
+		RETURNING pg_backend_pid()`, older.ID).Scan(&newerPID); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		status string
+		own    bool
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		status, own, err := st.AttemptMail(ctx, older, func(context.Context, string, string, string, string, string, string, []byte) error {
+			t.Error("the older request sent a mail")
+			return nil
+		})
+		done <- outcome{status, own, err}
+	}()
+	waitForDatabaseBlock(t, ctx, pool, newerPID)
+	if err := newer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got != (outcome{status: store.MailStatusSent}) {
+		t.Fatalf("the older request reports %+v; want that the newer mail is sent", got)
+	}
+}
+
+// TestSlowBalanceKeepsOutboxOpenIntegration sends an invoice again while its
+// account cannot be read yet. That request waits. A batch does not need the
+// balance, and other mails can be queued in the meantime.
+func TestSlowBalanceKeepsOutboxOpenIntegration(t *testing.T) {
+	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	open := invoice.Content.Gross
+	message := store.OutboxMail{
+		Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+		Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "b", Meta: store.OutboxMeta{OpenAmount: &open},
+	}
+	if err := st.EnqueueMail(ctx, message); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	var blockerPID int
+	if _, err := blocker.ExecContext(ctx, `LOCK TABLE neighbor_ledger IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocker.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnqueueMail(ctx, message); err != nil {
+		t.Fatalf("a batch cannot repeat its request: %v", err)
+	}
+	message.RetryFailed = true
+	done := make(chan error, 1)
+	go func() { done <- st.EnqueueMail(ctx, message) }()
+	waitForDatabaseBlock(t, ctx, pool, blockerPID)
+	if err := st.EnqueueMail(ctx, store.OutboxMail{Kind: "beleg", Recipient: "other@example.invalid", Subject: "Synthetic", Body: "b"}); err != nil {
+		t.Fatalf("another mail cannot be queued: %v", err)
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -330,7 +423,7 @@ func TestMailPaymentBeforeSMTPDataIntegration(t *testing.T) {
 			send := smtpRevokeAtRecipient(t, func() error {
 				return st.AddPayment(t.Context(), yearID, neighborID, open, day(2026, 9, 11), "synthetic", "bank")
 			})
-			status, err := st.AttemptMail(t.Context(), intent.ID, send)
+			status, _, err := st.AttemptMail(t.Context(), intent, send)
 			if err != nil || status != store.MailStatusHeld {
 				t.Fatalf("stale demand: status=%s err=%v", status, err)
 			}
@@ -366,7 +459,7 @@ func TestDigestOptOutBeforeSMTPDataIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	send := smtpRevokeAtRecipient(t, func() error { return st.UpdateNotificationPreferences(ctx, user, false) })
-	status, err := st.AttemptMail(ctx, intent.ID, send)
+	status, _, err := st.AttemptMail(ctx, intent, send)
 	if err != nil || status != store.MailStatusHeld {
 		t.Fatalf("digest after opt-out: status=%s err=%v", status, err)
 	}

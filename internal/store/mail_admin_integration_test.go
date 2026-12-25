@@ -26,7 +26,7 @@ func TestMailAdminLifecycleIntegration(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET attempts=5, next_attempt_at=now() WHERE id=$1`, failed.ID); err != nil {
 		t.Fatal(err)
 	}
-	status, err := st.AttemptMail(ctx, failed.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+	status, _, err := st.AttemptMail(ctx, failed, func(context.Context, string, string, string, string, string, string, []byte) error {
 		return errors.New("permanent SMTP refusal")
 	})
 	if err != nil || status != store.MailStatusFailed {
@@ -42,7 +42,7 @@ func TestMailAdminLifecycleIntegration(t *testing.T) {
 	if _, err := st.RequeueMail(ctx, failed.ID, false); err != nil {
 		t.Fatalf("requeue failed mail: %v", err)
 	}
-	status, err = st.AttemptMail(ctx, failed.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+	status, _, err = st.AttemptMail(ctx, failed, func(context.Context, string, string, string, string, string, string, []byte) error {
 		return nil
 	})
 	if err != nil || status != store.MailStatusSent {
@@ -60,7 +60,7 @@ func TestMailAdminLifecycleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err = st.AttemptMail(ctx, ambiguous.ID, func(context.Context, string, string, string, string, string, string, []byte) error {
+	status, _, err = st.AttemptMail(ctx, ambiguous, func(context.Context, string, string, string, string, string, string, []byte) error {
 		return mail.Ambiguous(errors.New("connection lost after DATA"))
 	})
 	if err != nil || status != store.MailStatusAmbiguous {

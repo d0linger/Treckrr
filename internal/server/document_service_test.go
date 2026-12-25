@@ -37,7 +37,7 @@ func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.SettlementAsOf = time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
-	message, err := (documentService{smtpFrom: "rechnung@example.at"}).invoiceMail(
+	document, err := (documentService{smtpFrom: "rechnung@example.at"}).invoiceMail(
 		models.Company{Name: "Betrieb"},
 		neighbor,
 		42,
@@ -46,22 +46,28 @@ func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message.Subject != "Rechnung 2026-017" {
-		t.Fatalf("subject = %q", message.Subject)
+	if document.Subject != "Rechnung 2026-017" || document.Outbox.Subject != document.Subject {
+		t.Fatalf("subject = %q/%q, want shared invoice subject", document.Subject, document.Outbox.Subject)
 	}
-	if message.DeliveryKey != "beleg:17:nachbar@example.at" || message.BillingYearID != 42 || message.InvoiceID != invoice.ID {
-		t.Fatalf("outbox identity = %+v", message)
+	if document.Outbox.DeliveryKey != "beleg:17:nachbar@example.at" || document.Outbox.BillingYearID != 42 || document.Outbox.InvoiceID != invoice.ID {
+		t.Fatalf("outbox identity = %+v", document.Outbox)
 	}
-	if open := message.Meta.OpenAmount; open == nil || !open.Equal(view.Remaining) {
+	if open := document.Outbox.Meta.OpenAmount; open == nil || !open.Equal(view.Remaining) {
 		t.Fatalf("the queued mail records %v as its open amount, want %s", open, view.Remaining)
 	}
-	if message.AttName != "Rechnung_2026-017.pdf" || !bytes.HasPrefix(message.AttData, []byte("%PDF-")) {
-		t.Fatalf("attachment = %q (%d bytes), want the rendered invoice PDF", message.AttName, len(message.AttData))
+	if document.Attachment.Filename != "Rechnung_2026-017.pdf" ||
+		document.Outbox.AttName != document.Attachment.Filename ||
+		!bytes.HasPrefix(document.Attachment.Data, []byte("%PDF-")) {
+		t.Fatalf("attachment = %q (%d bytes), want shared rendered invoice PDF",
+			document.Attachment.Filename, len(document.Attachment.Data))
 	}
 	for _, want := range []string{"Rechnungsbetrag: 107,87 €", "Bereits bezahlt / verrechnet: 100,00 €", "Noch offen: 7,87 €", "13.10.2026 12:00 UTC"} {
-		if !strings.Contains(message.Body, want) {
-			t.Errorf("mail missing %q: %s", want, message.Body)
+		if !strings.Contains(document.Body, want) {
+			t.Errorf("mail missing %q: %s", want, document.Body)
 		}
+	}
+	if document.Body != document.Outbox.Body || !bytes.Equal(document.Attachment.Data, document.Outbox.AttData) {
+		t.Fatal("durable mail intent differs from delivery document")
 	}
 }
 
@@ -99,7 +105,7 @@ func TestInvoiceDeliverySettlementDoesNotChangeArchive(t *testing.T) {
 			if tc.remaining == "0" && strings.Contains(message.Body, "überweisen") {
 				t.Fatal("fully settled invoice must not request payment")
 			}
-			code, err := pdftext.FindCode(message.AttData)
+			code, err := pdftext.FindCode(message.Attachment.Data)
 			if err != nil || (code != nil) != (tc.code != "") {
 				t.Fatalf("attached PDF: %v, error %v; want a code: %v", code, err, tc.code != "")
 			}

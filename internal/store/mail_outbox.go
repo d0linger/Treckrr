@@ -169,6 +169,16 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, ErrNotFound
 		}
 	}
+	// Only a request that asks for what is open now may replace an unsent mail. The
+	// lock on the neighbor keeps the balance still from here on.
+	current := false
+	if m.RetryFailed && m.InvoiceID != 0 && m.Meta.OpenAmount != nil {
+		open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
+		if err != nil {
+			return OutboxMail{}, false, err
+		}
+		current = open.Equal(*m.Meta.OpenAmount)
+	}
 	// Serialize admission across replicas so two concurrent inserts cannot both
 	// observe the last free slot/byte budget. Return an existing idempotent intent
 	// before applying capacity limits: repeated requests add no storage. Its row
@@ -185,19 +195,20 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 		if storedInvoiceID != 0 && storedInvoiceID != m.InvoiceID {
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
-		// Sending an invoice or reminder again replaces its unsent mail if that is
-		// outdated. A request that comes late, with an older amount, thus leaves a
-		// newer mail alone. Restore quarantine and ambiguous deliveries keep their
-		// separate controls.
-		outdated := m.Status == MailStatusHeld && previousError == staleReason
-		if m.Status == MailStatusPending && m.Meta.OpenAmount != nil {
-			outdated, err = waitingMailOutdatedTx(ctx, tx, storedInvoiceID, storedOpen)
-			if err != nil {
-				return OutboxMail{}, false, err
-			}
+		replace := false
+		switch m.Status {
+		case MailStatusPending:
+			// An older version did not record the amount.
+			replace = current && (!storedOpen.Valid || !storedOpen.Decimal.Equal(*m.Meta.OpenAmount))
+		case MailStatusHeld:
+			// After a restore only an operator decides.
+			replace = current && previousError == staleReason
+		case MailStatusFailed:
+			replace = m.RetryFailed
+		case MailStatusAmbiguous:
+			replace = m.ForceResend
 		}
-		if m.RetryFailed && (outdated || m.Status == MailStatusFailed) ||
-			m.ForceResend && m.Status == MailStatusAmbiguous {
+		if replace {
 			var queueRows, payloadBytes int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT count(*), COALESCE(sum(octet_length(att_data)),0)

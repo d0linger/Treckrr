@@ -28,7 +28,8 @@ func seedOutbox(t *testing.T, st *store.Store, recipient, status string) int64 {
 // an audit line.
 func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	ctx := context.Background()
-	st, pool := scratchStore(t)
+	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 	pending := seedOutbox(t, st, "pending@example.invalid", "pending")
 	sending := seedOutbox(t, st, "sending@example.invalid", "sending")
 	sent := seedOutbox(t, st, "sent@example.invalid", "sent")
@@ -41,11 +42,12 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent); err != nil {
 		t.Fatal(err)
 	}
-	// Already held in the backup: a reminder that is not current. Without a restore,
-	// sending it again would replace it.
+	// Already held in the backup: a reminder with an outdated amount. Without a
+	// restore, sending it again would replace it.
 	amount := dec("60")
 	reminder := store.OutboxMail{
-		Kind: "mahnung", Recipient: "outdated@example.invalid", Subject: "x", Body: "b",
+		Kind: "mahnung", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+		Recipient: "outdated@example.invalid", Subject: "x", Body: "b",
 		DeliveryKey: "it:hold:outdated@example.invalid", RetryFailed: true, ForceResend: true,
 		Meta: store.OutboxMeta{OpenAmount: &amount},
 	}
@@ -53,7 +55,7 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, err := st.AttemptMail(ctx, outdated.ID, nil); err != nil || status != store.MailStatusHeld {
+	if status, _, err := st.AttemptMail(ctx, outdated, nil); err != nil || status != store.MailStatusHeld {
 		t.Fatalf("outdated reminder: status=%q err=%v", status, err)
 	}
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET held_at=now() - interval '91 days' WHERE id=$1`, outdated.ID); err != nil {
@@ -96,6 +98,7 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new request for the same document reports the held state.
+	reminder.Meta.OpenAmount = &invoice.Content.Gross
 	for _, request := range []store.OutboxMail{{
 		Kind: "beleg", Recipient: "pending@example.invalid", Subject: "x", Body: "b",
 		DeliveryKey: "it:hold:pending@example.invalid", RetryFailed: true, ForceResend: true,
@@ -232,10 +235,15 @@ func TestStaleClaimBeforeDataIsRetriedIntegration(t *testing.T) {
 func TestOutboxClaimUsesDatabaseClockIntegration(t *testing.T) {
 	ctx := context.Background()
 	st, pool := scratchStore(t)
-	id := seedOutbox(t, st, "clock@example.invalid", "clock")
+	intent, _, err := st.CreateMailIntent(ctx, store.OutboxMail{
+		Kind: "beleg", Recipient: "clock@example.invalid", Subject: "x", Body: "b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var phase string
-	status, err := st.AttemptMail(ctx, id, func(context.Context, string, string, string, string, string, string, []byte) error {
-		if err := pool.QueryRowContext(ctx, `SELECT COALESCE(delivery_phase,'') FROM mail_outbox WHERE id=$1`, id).Scan(&phase); err != nil {
+	status, _, err := st.AttemptMail(ctx, intent, func(context.Context, string, string, string, string, string, string, []byte) error {
+		if err := pool.QueryRowContext(ctx, `SELECT COALESCE(delivery_phase,'') FROM mail_outbox WHERE id=$1`, intent.ID).Scan(&phase); err != nil {
 			t.Error(err)
 		}
 		return errors.New("smtp down")
@@ -246,7 +254,7 @@ func TestOutboxClaimUsesDatabaseClockIntegration(t *testing.T) {
 	var backoffOK bool
 	if err := pool.QueryRowContext(ctx, `
 		SELECT next_attempt_at - now() BETWEEN interval '14 minutes' AND interval '16 minutes'
-		  FROM mail_outbox WHERE id=$1`, id).Scan(&backoffOK); err != nil || !backoffOK {
+		  FROM mail_outbox WHERE id=$1`, intent.ID).Scan(&backoffOK); err != nil || !backoffOK {
 		t.Fatalf("backoff not on the database clock (ok=%v err=%v)", backoffOK, err)
 	}
 }
