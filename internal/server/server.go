@@ -296,6 +296,12 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 					return
 				}
 				limit = maxPhotoUpload
+			} else if r.URL.Path == "/payments/import" {
+				// The commit of a statement names every credit and every recorded
+				// payment. Without a session, auth leads to the login page.
+				if s.currentUser(r) != nil {
+					limit = maxImportUpload
+				}
 			} else if isImportUploadPath(r.URL.Path) {
 				// The import previews take the statement or CSV itself (up to
 				// maxImportPayloadLen); same authenticated-only rule as photos.
@@ -333,10 +339,9 @@ const maxImportUpload = maxImportPayloadLen + 64<<10
 
 // isImportUploadPath reports the routes that receive an import file: the
 // bank-statement and booking-CSV previews (the latter also takes the corrected
-// CSV text from its own editor). The commit of a statement counts as well: it
-// names every credit and every recorded payment.
+// CSV text from its own editor).
 func isImportUploadPath(p string) bool {
-	return p == "/payments/import/preview" || p == "/payments/import" || p == "/entries/import/preview"
+	return p == "/payments/import/preview" || p == "/entries/import/preview"
 }
 
 // isPhotoUploadPath reports the booking-photo upload route (POST

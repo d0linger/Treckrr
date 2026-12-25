@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -137,6 +138,14 @@ func TestLimitBodyImportUploadRequiresSession(t *testing.T) {
 		if rr.Code != http.StatusForbidden {
 			t.Errorf("%s anonymous status = %d, want 403", path, rr.Code)
 		}
+	}
+	// The commit is a form like any other: without a session it keeps the usual
+	// limit and gets as far as the redirect to the login page.
+	var read int64
+	h = s.limitBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { read, _ = io.Copy(io.Discard, r.Body) }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/payments/import", strings.NewReader(strings.Repeat("x", maxRequestBody+1))))
+	if read != maxRequestBody {
+		t.Errorf("an anonymous commit is read up to %d bytes, want %d", read, maxRequestBody)
 	}
 	if maxImportUpload <= maxImportPayloadLen || maxImportUpload >= maxPhotoUpload {
 		t.Errorf("maxImportUpload = %d, want just above the %d payload cap", maxImportUpload, maxImportPayloadLen)
