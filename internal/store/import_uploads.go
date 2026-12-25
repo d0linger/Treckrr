@@ -78,25 +78,19 @@ func (s *Store) SaveImportUpload(ctx context.Context, kind string, userID, yearI
 	return token, tx.Commit()
 }
 
-// ImportUpload is an import file as its preview was made from it.
-type ImportUpload struct {
-	Content []byte
-	Created time.Time
-}
-
-// LoadImportUpload returns an unexpired upload, but only to the user who made
-// it, for the same kind and billing year (0 = none). Anything else — unknown,
-// expired, another user's or another year's token — is ErrNotFound.
-func (s *Store) LoadImportUpload(ctx context.Context, token, kind string, userID, yearID int64) (ImportUpload, error) {
-	var upload ImportUpload
+// LoadImportUpload returns the content of an unexpired upload, but only to the
+// user who made it, for the same kind and billing year (0 = none). Anything else
+// — unknown, expired, another user's or another year's token — is ErrNotFound.
+func (s *Store) LoadImportUpload(ctx context.Context, token, kind string, userID, yearID int64) ([]byte, error) {
+	var content []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT content, created_at FROM import_uploads
+		`SELECT content FROM import_uploads
 		  WHERE token=$1 AND kind=$2 AND user_id=$3
 		    AND billing_year_id IS NOT DISTINCT FROM $4
 		    AND created_at >= now() - make_interval(secs => $5)`,
-		token, kind, userID, nullable(yearID), ImportUploadTTL.Seconds()).Scan(&upload.Content, &upload.Created)
+		token, kind, userID, nullable(yearID), ImportUploadTTL.Seconds()).Scan(&content)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ImportUpload{}, ErrNotFound
+		return nil, ErrNotFound
 	}
-	return upload, err
+	return content, err
 }

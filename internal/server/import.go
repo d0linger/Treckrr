@@ -452,7 +452,7 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, dashboardURL(yearID))
 		return
 	}
-	upload, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadBooking, s.currentUserID(r), yearID)
+	raw, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadBooking, s.currentUserID(r), yearID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, back)
@@ -466,7 +466,7 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	rows, perr := parseImportCSV(string(upload.Content), members)
+	rows, perr := parseImportCSV(string(raw), members)
 	if perr != nil {
 		s.setFlash(w, r, "error", importParseMessage(perr))
 		redirect(w, r, back)
@@ -489,7 +489,7 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasSelection && len(selected) == 0 {
 		// Show the preview again: leaving it would discard corrections made there.
-		data := s.importPreviewPage(w, r, year, rows, upload.Content, token)
+		data := s.importPreviewPage(w, r, year, rows, raw, token)
 		data["NoneSelected"] = true
 		data["FlashKind"], data["FlashMessage"] = "error", "Keine Zeile ausgewählt — es wurde nichts importiert."
 		s.render(w, r, "import", data)

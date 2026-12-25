@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,65 @@ func TestPaymentImportHoldsNextCandidateIntegration(t *testing.T) {
 	}
 	if again := e.preview(raw); !strings.Contains(again, "evtl. bereits erfasst") || !strings.Contains(again, "0 von 2 Eingängen") {
 		t.Error("the other credit is not offered with the recorded payment")
+	}
+}
+
+// TestPaymentImportAppliesAnswersFirstIntegration: which credit a recorded payment
+// may still be depends on what the operator answers for the others. The commit
+// booked a credit that the answers left as the only candidate, and a credit that
+// was left open lost its reason once nothing held it any more.
+func TestPaymentImportAppliesAnswersFirstIntegration(t *testing.T) {
+	const reason = "Zahlung evtl. bereits erfasst"
+	for _, tc := range []struct {
+		name       string
+		recorded   []string // days, 10 € each unless the amount follows
+		credits    []string
+		choice     func(e *recordedImport) string // for the first credit
+		automatic  string
+		result     string
+		payments   int
+		unassigned int
+	}{
+		{"link", []string{"2026-05-10", "2026-06-05"}, []string{"01.06.2026;10,00", "03.06.2026;10,50"},
+			func(e *recordedImport) string {
+				return "link-" + itoa64(e.rowID(`SELECT id FROM payments WHERE neighbor_id=$1 ORDER BY paid_on LIMIT 1`, e.neighborID))
+			}, "1 von 2 Eingängen",
+			"1 mit einer erfassten Zahlung verknüpft. 1 nicht verbucht, weil evtl. bereits erfasst.", 2, 1},
+		{"left open", []string{"2026-06-03;15", "2026-06-10"}, []string{"01.06.2026;10,00", "20.06.2026;10,00", "18.06.2026;4,00"},
+			func(e *recordedImport) string {
+				return fmt.Sprintf("extra-%d-%d-%d", e.neighborID, e.yearID64, e.invoice.ID)
+			}, "0 von 3 Eingängen", "1 Zahlung(en) importiert und zugeordnet. 2 nicht verbucht, weil evtl. bereits erfasst.", 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecordedImport(t)
+			for _, line := range tc.recorded {
+				on, amount, found := strings.Cut(line, ";")
+				if !found {
+					amount = "10"
+				}
+				e.record(decimal.RequireFromString(amount), on, "überweisung")
+			}
+			lines := make([]string, len(tc.credits))
+			for i, credit := range tc.credits {
+				lines[i] = credit + ";" + e.invoice.PaymentReference + " " + e.uname
+			}
+			raw, hashes := e.statement(lines...)
+			page := e.preview(raw)
+			if !strings.Contains(page, tc.automatic) {
+				t.Errorf("the preview does not say %q", tc.automatic)
+			}
+			form := importForm(t, page)
+			form.Set("assign_"+hashes[0], tc.choice(e))
+			if result := html.UnescapeString(e.post("/payments/import", form)); !strings.Contains(result, tc.result) {
+				t.Errorf("the result does not say %q", tc.result)
+			}
+			if got := e.payments(); len(got) != tc.payments {
+				t.Errorf("%d payments, want %d: %+v", len(got), tc.payments, got)
+			}
+			if n := e.rowID(`SELECT count(*) FROM payment_import_rows WHERE transaction_hash=ANY($1) AND status='unmatched' AND reason=$2`, hashes, reason); n != int64(tc.unassigned) {
+				t.Errorf("the journal gives that reason for %d credits, want %d", n, tc.unassigned)
+			}
+		})
 	}
 }
 
@@ -715,7 +775,7 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 		reason     string
 	}{
 		{"reference", "", nil, "1 nicht verbucht, weil evtl. bereits erfasst"},
-		{"manual", "ohne Angabe", func(e *recordedImport) string { return itoa64(e.invoice.ID) }, "Zahlung inzwischen von Hand erfasst"},
+		{"manual", "ohne Angabe", func(e *recordedImport) string { return itoa64(e.invoice.ID) }, "Zahlung inzwischen von Hand erfasst oder geändert"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRecordedImport(t)
@@ -739,6 +799,80 @@ func TestPaymentImportSeesLaterRecordIntegration(t *testing.T) {
 			}
 			if !strings.Contains(result, tc.reason) {
 				t.Errorf("the result does not give the reason %q", tc.reason)
+			}
+		})
+	}
+}
+
+// TestPaymentImportSeesLaterChangeIntegration: a credit is assigned by hand next to
+// the payments that the preview was based on. One that only counts since then,
+// because it was restored, changed or unlinked, stops it. One that the preview
+// showed does not, nor does one that is gone.
+func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
+	ten := decimal.NewFromInt(10)
+	change := func(amount decimal.Decimal) func(*recordedImport, int64) {
+		return func(e *recordedImport, id int64) {
+			if ok, err := e.st.UpdatePayment(e.ctx, id, amount, time.Date(2026, 6, 3, 0, 0, 0, 0, time.UTC), "", "überweisung"); err != nil || !ok {
+				e.t.Fatalf("change: %v, %v", ok, err)
+			}
+		}
+	}
+	remove := func(e *recordedImport, id int64) {
+		if ok, err := e.st.DeletePayment(e.ctx, id); err != nil || !ok {
+			e.t.Fatalf("delete: %v, %v", ok, err)
+		}
+	}
+	for _, tc := range []struct {
+		name              string
+		method            string
+		before, meanwhile func(e *recordedImport, id int64)
+		booked            bool
+	}{
+		{"nothing", "überweisung", nil, nil, true},
+		{"recorded during the upload", "überweisung", nil, func(e *recordedImport, _ int64) {
+			if _, err := e.pool.ExecContext(e.ctx, `UPDATE import_uploads SET created_at=created_at - interval '1 minute' WHERE kind='payment'`); err != nil {
+				e.t.Fatal(err)
+			}
+		}, true},
+		{"deleted", "überweisung", nil, remove, true},
+		{"restored", "überweisung", remove, func(e *recordedImport, id int64) {
+			if ok, err := e.st.RestorePayment(e.ctx, id); err != nil || !ok {
+				e.t.Fatalf("restore: %v, %v", ok, err)
+			}
+		}, false},
+		{"other amount", "überweisung", nil, change(ten.Add(ten)), false},
+		{"no longer cash", "bar", nil, change(ten), false},
+		{"unlinked", "überweisung", func(e *recordedImport, id int64) {
+			raw, hashes := e.statement("01.06.2026;10,00;ohne Angabe A " + e.uname)
+			form := importForm(e.t, e.preview(raw))
+			form.Set("assign_"+hashes[0], fmt.Sprintf("link-%d", id))
+			e.post("/payments/import", form)
+		}, func(e *recordedImport, id int64) {
+			if _, err := e.st.UnlinkImportedPayment(e.ctx, e.rowID(`SELECT id FROM payment_import_rows WHERE payment_id=$1`, id)); err != nil {
+				e.t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRecordedImport(t)
+			e.record(ten, "2026-06-03", tc.method)
+			id := e.payments()[0].ID
+			if tc.before != nil {
+				tc.before(e, id)
+			}
+			raw, hashes := e.statement("02.06.2026;30,00;ohne Angabe B " + e.uname)
+			form := importForm(t, e.preview(raw))
+			form.Set("assign_"+hashes[0], itoa64(e.invoice.ID))
+			if tc.meanwhile != nil {
+				tc.meanwhile(e, id)
+			}
+			result := html.UnescapeString(e.post("/payments/import", form))
+			booked := slices.ContainsFunc(e.payments(), func(p models.Payment) bool { return p.Amount.Equal(decimal.NewFromInt(30)) })
+			if booked != tc.booked {
+				t.Errorf("booked: %v, want %v", booked, tc.booked)
+			}
+			if refused := strings.Contains(result, "Zahlung inzwischen von Hand erfasst oder geändert"); refused == tc.booked {
+				t.Errorf("the result gives the reason: %v", refused)
 			}
 		})
 	}

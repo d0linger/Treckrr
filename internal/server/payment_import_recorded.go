@@ -49,119 +49,130 @@ type recordedPair struct {
 	foundIn    searchStep
 }
 
-// searchStep returns the step that finds the credit. Of other neighbors' payments
-// there are only those of its amount, see pairRecorded.
-func (p recordedPair) searchStep() searchStep {
+// searchStep returns the step that finds the credit. overpays means that its
+// invoices are paid without it, so that it may be any payment of its account,
+// however long before that was recorded. Of other neighbors' payments there are
+// only those of its amount, see pairRecorded.
+func (p recordedPair) searchStep(overpays bool) searchStep {
 	longBefore := p.days < -recordedDaysBefore
 	around := !longBefore && p.days <= recordedDaysAfter
 	switch {
 	case p.row.NeighborID == 0: // left to the operator anyway
 		return neverFound
-	case p.account == ownAccount && p.sameAmount && !longBefore:
+	case p.account == ownAccount && longBefore && !overpays:
+		return neverFound
+	case p.account == ownAccount && p.sameAmount:
 		return exactAmount
 	case p.account == otherYear && p.sameAmount && !longBefore:
 		return exactOtherYear
-	case p.account == ownAccount && !longBefore, p.account == otherYear && around,
+	case p.account == ownAccount, p.account == otherYear && around,
 		p.account == otherNeighbor && around && !p.row.Txn.Date.IsZero():
 		return anyCredit
 	}
 	return neverFound
 }
 
+// likelierPair orders pairs by step, by account, then by closeness of the days.
+func likelierPair(a, b recordedPair) int {
+	return cmp.Or(cmp.Compare(a.foundIn, b.foundIn), cmp.Compare(a.account, b.account), closerPair(a, b))
+}
+
+func closerPair(a, b recordedPair) int {
+	return cmp.Compare(max(a.days, -a.days), max(b.days, -b.days))
+}
+
 // pairRecorded returns the pairs of one neighbor or one amount, the likeliest
-// first: by step, by account, then by closeness of the days. A credit that names an
-// invoice was paid for the neighbor of that invoice, but the payment may be
-// recorded for the one who paid. Without one, its bank account says who paid, not
-// for whom.
-func pairRecorded(rows []paymentImportRow, recorded []store.RecordedPayment) []recordedPair {
-	var pairs []recordedPair
+// first. A credit that names an invoice was paid for the neighbor of that invoice,
+// but the payment may be recorded for the one who paid. Without one, its bank
+// account says who paid, not for whom.
+func pairRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, overpays map[*paymentImportRow]bool) []recordedPair {
+	var pairs, offers []recordedPair
 	for i := range rows {
 		row := &rows[i]
-		if row.AlreadyImported || row.Additional {
+		if row.AlreadyImported || row.Confirmed || row.LinkTo != 0 {
 			continue
 		}
+		offers = offers[:0]
 		for j, p := range recorded {
 			pair := recordedPair{row: row, payment: j, account: otherNeighbor, sameAmount: p.Amount.Equal(row.Txn.Amount)}
 			switch {
-			case row.Matched && p.NeighborID == row.NeighborID && p.YearID == row.YearID:
+			case row.NeighborID == 0:
+			case p.NeighborID == row.NeighborID && p.YearID == row.YearID:
 				pair.account = ownAccount
-			case row.Matched && p.NeighborID == row.NeighborID:
+			case p.NeighborID == row.NeighborID:
 				pair.account = otherYear
-			case row.Matched && row.MatchedBy != store.MatchIBAN && p.NeighborID != row.Payer:
+			case row.MatchedBy != store.MatchIBAN && p.NeighborID != row.Payer:
+				continue
+			}
+			if pair.account == otherNeighbor && !pair.sameAmount {
 				continue
 			}
 			if !row.Txn.Date.IsZero() {
 				pair.days = int(p.PaidOn.Sub(row.Txn.Date) / (24 * time.Hour))
 			}
-			if pair.sameAmount || pair.account != otherNeighbor {
-				pair.foundIn = pair.searchStep()
+			switch pair.foundIn = pair.searchStep(overpays[row]); {
+			case pair.foundIn != neverFound || pair.account == ownAccount:
 				pairs = append(pairs, pair)
+			case pair.sameAmount:
+				offers = append(offers, pair)
 			}
 		}
+		// Those that cannot hold it only offer a link, and the preview has room for few.
+		slices.SortStableFunc(offers, likelierPair)
+		pairs = append(pairs, offers[:min(len(offers), maxRecordedShown)]...)
 	}
-	slices.SortStableFunc(pairs, func(a, b recordedPair) int {
-		return cmp.Or(cmp.Compare(a.foundIn, b.foundIn), cmp.Compare(a.account, b.account), cmp.Compare(max(a.days, -a.days), max(b.days, -b.days)))
-	})
+	slices.SortStableFunc(pairs, likelierPair)
 	return pairs
 }
 
-// findCredits searches the credits that each recorded payment may be, step by step.
-// A payment is settled, and its search ends, when it has a credit of its amount
-// for itself that no other payment may be. One that has to look at all of them is
-// never settled, because it may even stand for several.
-func findCredits(pairs []recordedPair, payments int) (found []recordedPair, settled []bool) {
-	step := make([]searchStep, payments)
+// searchCredits searches the credits that each recorded payment may be, step by
+// step, and returns how far each search went. It ends when the payment has a credit
+// of its amount for itself that no other payment may be. One that has to look at
+// all of them never has, because it may even stand for several.
+func searchCredits(pairs []recordedPair, payments int) (reached []searchStep) {
+	reached = make([]searchStep, payments)
 	for searching := true; searching; {
-		found = nil
-		for _, p := range pairs {
-			if p.foundIn <= step[p.payment] {
-				found = append(found, p)
-			}
-		}
-		settled = make([]bool, payments)
-		holder := make(map[*paymentImportRow]int)
-		for _, p := range found {
-			if _, taken := holder[p.row]; !taken && !settled[p.payment] && step[p.payment] < anyCredit {
-				holder[p.row], settled[p.payment] = p.payment, true
-			}
-		}
-		// Of two payments that may be one credit, either can be the one left over.
-		for again := true; again; {
-			again = false
-			for _, p := range found {
-				if other, taken := holder[p.row]; taken && settled[other] && !settled[p.payment] {
-					settled[other], again = false, true
-				}
-			}
-		}
 		searching = false
-		for payment := range step {
-			if !settled[payment] && step[payment] < anyCredit {
-				step[payment]++
+		for payment, settled := range settledPayments(pairs, reached) {
+			if !settled && reached[payment] < anyCredit {
+				reached[payment]++
 				searching = true
 			}
 		}
 	}
-	return found, settled
+	return reached
 }
 
-// addRecorded appends a recorded payment unless the list has it.
-func addRecorded(list []store.RecordedPayment, p store.RecordedPayment) []store.RecordedPayment {
-	if slices.ContainsFunc(list, func(q store.RecordedPayment) bool { return q.ID == p.ID }) {
-		return list
+// settledPayments tells which payments have such a credit among those found.
+func settledPayments(pairs []recordedPair, reached []searchStep) []bool {
+	settled := make([]bool, len(reached))
+	holder := make(map[*paymentImportRow]int)
+	for _, p := range pairs {
+		if p.foundIn > reached[p.payment] {
+			continue
+		}
+		if _, taken := holder[p.row]; !taken && !settled[p.payment] && reached[p.payment] < anyCredit {
+			holder[p.row], settled[p.payment] = p.payment, true
+		}
 	}
-	return append(list, p)
+	// Of two payments that may be one credit, either can be the one left over.
+	for again := true; again; {
+		again = false
+		for _, p := range pairs {
+			other, taken := holder[p.row]
+			if taken && settled[other] && !settled[p.payment] && p.foundIn <= reached[p.payment] {
+				settled[other], again = false, true
+			}
+		}
+	}
+	return settled
 }
-
-// invoicesOpen returns what each invoice of an account still lacks. A missing one
-// counts as paid.
-type invoicesOpen func(yearID, neighborID int64) (map[int64]decimal.Decimal, error)
 
 // holdRecorded leaves an assigned credit to the operator when its money may
 // already be on the account. A transfer that was recorded by hand appears on a
 // statement as well, so each recorded payment that no import accounts for yet
 // holds back every credit that it may be, because only the operator can tell
-// which one it is. It is searched in steps (see findCredits):
+// which one it is. It is searched in steps (see searchCredits):
 //
 //  1. the credits of its amount, unless it was recorded long before them, on its
 //     own account;
@@ -172,97 +183,153 @@ type invoicesOpen func(yearID, neighborID int64) (map[int64]decimal.Decimal, err
 //     was open, not what was transferred, and one entry may sum up several
 //     transfers.
 //
-// The credits that the invoices have no room for wait as well, see holdOverpaying.
+// The credits that the invoices have no room for wait as well. They may be any
+// recorded payment of the account, however long before it was recorded. What the
+// invoices still lack goes to the credits that the operator confirmed, then to the
+// newest: the older a transfer is, the sooner somebody has recorded it.
 //
-// A credit names all the payments that it may be: seeing only one that it is not,
-// the operator would book it on top of the right one. It also gets the payments
-// of its amount that it can be linked to, those that it names first.
+// A credit that waits names the payments that hold it, then all others of its
+// neighbor that it may be, both by closeness of the days: seeing only those that
+// it is not, the operator would book it on top of the right one. It also gets the
+// payments of its amount that it can be linked to.
+//
+// The answers of the operator come first: a credit that is confirmed or linked is
+// out of the question, and so is the payment that it is linked to.
 func holdRecorded(rows []paymentImportRow, recorded []store.RecordedPayment, open invoicesOpen) error {
-	pairs := pairRecorded(rows, recorded)
-	found, settled := findCredits(pairs, len(recorded))
-	credits := make([]int, len(recorded))
-	for _, p := range found {
-		p.row.hold(recorded[p.payment])
-		credits[p.payment]++
+	linked := make(map[int64]bool)
+	for _, row := range rows {
+		linked[row.LinkTo] = true
 	}
-	certain := make(map[*paymentImportRow]bool) // it and one payment can only be each other
-	for _, p := range found {
-		certain[p.row] = settled[p.payment] && credits[p.payment] == 1 && len(p.row.Recorded) == 1
-	}
-	if err := holdOverpaying(rows, recorded, pairs, certain, open); err != nil {
+	recorded = slices.DeleteFunc(slices.Clone(recorded), func(p store.RecordedPayment) bool { return linked[p.ID] })
+	rooms, err := invoiceRooms(rows, recorded, open)
+	if err != nil {
 		return err
+	}
+	var credits []*paymentImportRow // on accounts with recorded payments
+	overpays := make(map[*paymentImportRow]bool)
+	for i := range rows {
+		if row := &rows[i]; row.mayBeRecorded() && rooms[row.account()] != nil {
+			credits = append(credits, row)
+			overpays[row] = !rooms[row.account()].fits(row)
+		}
+	}
+	pairs := pairRecorded(rows, recorded, overpays)
+	reached := searchCredits(pairs, len(recorded))
+	for i := range rows {
+		if rows[i].Left {
+			rows[i].hold()
+		}
+	}
+	found, foundBy := make([]int, len(recorded)), make(map[*paymentImportRow]int)
+	for _, p := range pairs {
+		if p.foundIn <= reached[p.payment] {
+			p.row.hold()
+			found[p.payment]++
+			foundBy[p.row]++
+		}
+	}
+	slices.SortStableFunc(credits, func(a, b *paymentImportRow) int { return b.Txn.Date.Compare(a.Txn.Date) })
+	for _, row := range credits {
+		room := rooms[row.account()]
+		if !room.fits(row) {
+			overpays[row] = true
+			row.hold()
+		}
+		if !row.Held { // it takes nothing as long as it waits
+			room.take(row)
+		}
+	}
+	slices.SortStableFunc(pairs, closerPair)
+	for _, p := range pairs {
+		if p.foundIn <= reached[p.payment] {
+			p.row.Recorded = append(p.row.Recorded, recorded[p.payment])
+			p.row.Obvious = reached[p.payment] < anyCredit && found[p.payment] == 1 && foundBy[p.row] == 1
+		}
+	}
+	for i := range rows {
+		takeTurns(rows[i].Recorded)
+	}
+	for _, p := range pairs {
+		if p.row.Held && p.foundIn > reached[p.payment] &&
+			(p.account != otherNeighbor && p.foundIn != neverFound || p.account == ownAccount && overpays[p.row]) {
+			p.row.Recorded = append(p.row.Recorded, recorded[p.payment])
+		}
 	}
 	for i := range rows {
 		row := &rows[i]
 		for _, p := range row.Recorded {
-			if p.Amount.Equal(row.Txn.Amount) {
-				row.Links = append(row.Links, p)
-			}
+			row.offerLink(p)
 		}
 	}
 	for _, p := range pairs {
-		if p.sameAmount {
-			p.row.Links = addRecorded(p.row.Links, recorded[p.payment])
-		}
+		p.row.offerLink(recorded[p.payment])
 	}
 	return nil
 }
 
-// holdOverpaying holds back the credits that would pay the invoices of an account
-// with recorded payments again. They may be any of these payments, however long
-// before they were recorded, even if they already wait because of another one.
-// What the invoices still lack goes to the credits that the operator confirmed as
-// new money, then to the newest: the older a transfer is, the sooner somebody has
-// recorded it.
-func holdOverpaying(rows []paymentImportRow, recorded []store.RecordedPayment, pairs []recordedPair, certain map[*paymentImportRow]bool, open invoicesOpen) error {
-	onAccount := make(map[*paymentImportRow][]store.RecordedPayment)
-	var credits []*paymentImportRow
-	for _, p := range pairs {
-		if p.account != ownAccount || certain[p.row] {
+// takeTurns puts the first payment of each neighbor before the second one of any,
+// and so on. The preview has room for few, and several of one neighbor would hide
+// the right one of another.
+func takeTurns(payments []store.RecordedPayment) {
+	count, turn := make(map[int64]int), make(map[int64]int)
+	for _, p := range payments {
+		count[p.NeighborID]++
+		turn[p.ID] = count[p.NeighborID]
+	}
+	slices.SortStableFunc(payments, func(a, b store.RecordedPayment) int { return cmp.Compare(turn[a.ID], turn[b.ID]) })
+}
+
+// invoicesOpen returns what each invoice of an account still lacks. A missing one
+// counts as paid.
+type invoicesOpen func(yearID, neighborID int64) (map[int64]decimal.Decimal, error)
+
+// yearAccount is the account of a neighbor in a year.
+type yearAccount struct{ yearID, neighborID int64 }
+
+func (r paymentImportRow) account() yearAccount { return yearAccount{r.YearID, r.NeighborID} }
+
+// invoiceRoom is what the invoices of an account still lack, by invoice. 0 is all
+// of them together, as for a credit that names no invoice.
+type invoiceRoom map[int64]decimal.Decimal
+
+func (m invoiceRoom) fits(row *paymentImportRow) bool {
+	return !m[0].LessThan(row.Txn.Amount) && !m[row.InvoiceID].LessThan(row.Txn.Amount)
+}
+
+func (m invoiceRoom) take(row *paymentImportRow) {
+	m[0] = m[0].Sub(row.Txn.Amount)
+	if row.InvoiceID != 0 {
+		m[row.InvoiceID] = m[row.InvoiceID].Sub(row.Txn.Amount)
+	}
+}
+
+// invoiceRooms returns the room next to the confirmed credits, for the accounts of
+// the credits that have recorded payments.
+func invoiceRooms(rows []paymentImportRow, recorded []store.RecordedPayment, open invoicesOpen) (map[yearAccount]invoiceRoom, error) {
+	rooms := make(map[yearAccount]invoiceRoom)
+	hasRecorded := make(map[yearAccount]bool)
+	for _, p := range recorded {
+		hasRecorded[yearAccount{p.YearID, p.NeighborID}] = true
+	}
+	for i := range rows {
+		row := &rows[i]
+		key := row.account()
+		if !hasRecorded[key] || !row.mayBeRecorded() && !row.Confirmed {
 			continue
 		}
-		if onAccount[p.row] == nil {
-			credits = append(credits, p.row)
-		}
-		onAccount[p.row] = append(onAccount[p.row], recorded[p.payment])
-	}
-	slices.SortStableFunc(credits, func(a, b *paymentImportRow) int { return b.Txn.Date.Compare(a.Txn.Date) })
-	var confirmed []*paymentImportRow
-	for i := range rows {
-		if rows[i].Additional {
-			confirmed = append(confirmed, &rows[i])
-		}
-	}
-
-	type account struct{ yearID, neighborID int64 }
-	accounts := make(map[account]map[int64]decimal.Decimal)
-	for _, row := range append(confirmed, credits...) {
-		key := account{row.YearID, row.NeighborID}
-		lacks := accounts[key]
-		if lacks == nil {
-			invoices, err := open(row.YearID, row.NeighborID)
+		if rooms[key] == nil {
+			invoices, err := open(key.yearID, key.neighborID)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			// 0 is all of them together, as for a credit that names no invoice.
-			lacks = map[int64]decimal.Decimal{0: decimal.Zero}
+			rooms[key] = invoiceRoom{0: decimal.Zero}
 			for id, amount := range invoices {
-				lacks[id], lacks[0] = amount, lacks[0].Add(amount)
-			}
-			accounts[key] = lacks
-		}
-		if !row.Additional && (lacks[0].LessThan(row.Txn.Amount) || lacks[row.InvoiceID].LessThan(row.Txn.Amount)) {
-			for _, p := range onAccount[row] {
-				row.hold(p)
+				rooms[key][id], rooms[key][0] = amount, rooms[key][0].Add(amount)
 			}
 		}
-		if row.Recorded != nil {
-			continue // it takes nothing as long as it waits
-		}
-		lacks[0] = lacks[0].Sub(row.Txn.Amount)
-		if row.InvoiceID != 0 {
-			lacks[row.InvoiceID] = lacks[row.InvoiceID].Sub(row.Txn.Amount)
+		if row.Confirmed {
+			rooms[key].take(row)
 		}
 	}
-	return nil
+	return rooms, nil
 }

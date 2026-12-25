@@ -342,7 +342,7 @@ func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/payments/import", nil)
-			s.commitPaymentImportBatch(w, r, batch, ids, tc.rows, time.Now())
+			s.commitPaymentImportBatch(w, r, batch, ids, tc.rows)
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != target {
 				t.Fatalf("recovered batch response = %d, location %q", w.Code, w.Header().Get("Location"))
 			}
@@ -351,7 +351,7 @@ func TestRecoveredPaymentImportResponseIntegration(t *testing.T) {
 	invalid := credit
 	invalid.Txn.Amount = decimal.Zero
 	w := httptest.NewRecorder()
-	s.commitPaymentImportBatch(w, httptest.NewRequest(http.MethodPost, "/payments/import", nil), batch, ids, []paymentImportRow{invalid}, time.Now())
+	s.commitPaymentImportBatch(w, httptest.NewRequest(http.MethodPost, "/payments/import", nil), batch, ids, []paymentImportRow{invalid})
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected store failure returned %d", w.Code)
 	}

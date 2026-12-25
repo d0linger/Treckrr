@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,12 @@ func TestHoldRecorded(t *testing.T) {
 		p.YearID = 6
 		return p
 	}
+	several := func(firstID, neighborID int64, on, amount string) (six []store.RecordedPayment) {
+		for id := firstID; id < firstID+6; id++ {
+			six = append(six, payment(id, neighborID, on, amount))
+		}
+		return six
+	}
 	june2025 := otherYear(payment(3, 1, "2026-06-04", "200"))
 	type open map[int64]string // what each invoice still lacks; a missing one is paid
 	for _, tc := range []struct {
@@ -95,10 +102,10 @@ func TestHoldRecorded(t *testing.T) {
 			[]string{"held by 1 2 []", "held by 1 2 [1 2]"}},
 		{"another neighbor's payment may be the credit of its amount", []paymentImportRow{byIBAN("2026-06-02", "100"), byIBAN("2026-06-04", "103")},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "100"), payment(2, 2, "2026-06-03", "100")}, open{71: "500"},
-			[]string{"held by 1 2 [1 2]", "held by 1 []"}},
+			[]string{"held by 2 1 [2 1]", "held by 1 []"}},
 		{"a payment for two transfers may be the credit of its amount", []paymentImportRow{credit("2026-06-01", "50", 1), credit("2026-06-02", "100", 1), credit("2026-06-18", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-06-03", "150"), payment(2, 1, "2026-06-20", "100")}, open{71: "500"},
-			[]string{"held by 1 2 []", "held by 2 1 [2]", "held by 2 []"}},
+			[]string{"held by 1 2 []", "held by 1 2 [2]", "held by 2 []"}},
 		{"the other one of two payments was recorded long before", []paymentImportRow{credit("2026-06-06", "100", 1), credit("2026-06-17", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-05-28", "100"), payment(2, 1, "2026-06-08", "100")}, nil,
 			[]string{"held by 2 1 [2 1]", "held by 2 1 []"}},
@@ -109,8 +116,30 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 2, "2026-06-03", "103")}, nil, []string{"held by 2 1 [2]"}},
 		{"recorded long before, next to a small one", []paymentImportRow{credit("2026-06-02", "103", 1)},
 			[]store.RecordedPayment{payment(1, 1, "2026-05-14", "102"), payment(2, 1, "2026-06-04", "5")}, nil, []string{"held by 2 1 []"}},
-		{"only each other", []paymentImportRow{credit("2026-06-04", "50", 1)},
-			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-03-10", "80")}, nil, []string{"held by 1 [1]"}},
+		{"recorded long before, next to one of its amount", []paymentImportRow{credit("2026-06-04", "50", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-03-10", "80")}, nil, []string{"held by 1 2 [1]"}},
+		{"only each other", []paymentImportRow{credit("2026-03-08", "80", 1), credit("2026-06-04", "50", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-03-10", "80")}, nil, []string{"held by 2 and 1 [2]", "held by 1 and 2 [1]"}},
+		{"only each other, more to come", []paymentImportRow{credit("2026-03-08", "80", 1), credit("2026-06-04", "50", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "50"), payment(2, 1, "2026-03-10", "80")}, open{71: "500"}, []string{"held by 2 and 1 [2]", "held by 1 [1]"}},
+		{"the credit of its amount may be one recorded long before", []paymentImportRow{credit("2026-06-06", "100", 1), byIBAN("2026-06-10", "103")},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-10", "98"), payment(2, 1, "2026-06-12", "100")}, open{171: "500"},
+			[]string{"held by 2 1 [2]", "held by 2 []"}},
+		{"in two parts, next to one recorded long before", []paymentImportRow{byIBAN("2026-06-12", "103"), byIBAN("2026-06-28", "63"), byIBAN("2026-06-29", "40")},
+			[]store.RecordedPayment{payment(1, 1, "2026-05-23", "98"), payment(2, 1, "2026-06-19", "103")}, open{71: "52"},
+			[]string{"held by 2 1 [2]", "held by 2 1 []", "held by 2 []"}},
+		{"recorded crosswise on two years", []paymentImportRow{credit("2026-06-29", "103", 1), nextYear("2026-07-05", "103")},
+			[]store.RecordedPayment{payment(1, 1, "2026-07-06", "103"), {ID: 2, YearID: 8, NeighborID: 1, PaidOn: day("2026-07-01"), Amount: decimal.NewFromInt(103)}}, open{71: "300", 81: "300"},
+			[]string{"held by 1 and 2 [1 2]", "held by 2 and 1 [2 1]"}},
+		{"another year's payment is closer", []paymentImportRow{credit("2026-06-20", "103", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-08-20", "103"), {ID: 2, YearID: 8, NeighborID: 1, PaidOn: day("2026-06-21"), Amount: decimal.NewFromInt(103)}},
+			open{71: "300"}, []string{"held by 2 1 [2 1]"}},
+		{"another year's payment, a closer one has its own credit", []paymentImportRow{credit("2026-06-10", "103", 1), nextYear("2026-06-25", "103")},
+			[]store.RecordedPayment{{ID: 1, YearID: 8, NeighborID: 1, PaidOn: day("2026-06-12"), Amount: decimal.NewFromInt(103)}, {ID: 2, YearID: 8, NeighborID: 1, PaidOn: day("2026-06-02"), Amount: decimal.NewFromInt(103)}},
+			open{71: "300", 81: "300"}, []string{"held by 2 and 1 [2 1]", "held by 1 [1 2]"}},
+		{"held by another year's payment, on its own account another amount", []paymentImportRow{nextYear("2026-06-30", "103"), credit("2026-07-10", "98", 1)},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-20", "98"), {ID: 2, YearID: 8, NeighborID: 1, PaidOn: day("2026-07-02"), Amount: decimal.NewFromInt(98)}}, open{71: "152", 81: "402"},
+			[]string{"held by 1 2 []", "held by 2 [2 1]"}},
 		{"another neighbor's payment", []paymentImportRow{credit("2026-06-01", "100", 1), credit("2026-06-01", "100", 0)},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-01", "100")}, nil, []string{"booked []", "open [1]"}},
 		{"paid for another neighbor", []paymentImportRow{byIBAN("2026-06-02", "50"), byIBAN("2026-05-20", "50"), byIBAN("2026-06-02", "60")},
@@ -126,9 +155,9 @@ func TestHoldRecorded(t *testing.T) {
 		{"paid for another neighbor, no date", []paymentImportRow{byIBAN("", "50")},
 			[]store.RecordedPayment{payment(1, 2, "2026-06-03", "50")}, nil, []string{"booked [1]"}},
 		{"a payment of its amount for another neighbor, another amount on its own account", []paymentImportRow{byIBAN("2026-06-02", "52")},
-			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 2, "2026-06-03", "52")}, nil, []string{"held by 1 2 [2]"}},
+			[]store.RecordedPayment{payment(1, 1, "2026-06-05", "51.98"), payment(2, 2, "2026-06-03", "52")}, nil, []string{"held by 2 1 [2]"}},
 		{"its amount on every account", []paymentImportRow{byIBAN("2026-06-02", "200")},
-			[]store.RecordedPayment{payment(2, 2, "2026-06-03", "200"), june2025, payment(4, 1, "2026-06-05", "200")}, nil, []string{"held by 4 3 2 [4 3 2]"}},
+			[]store.RecordedPayment{payment(2, 2, "2026-06-03", "200"), june2025, payment(4, 1, "2026-06-05", "200")}, nil, []string{"held by 2 3 4 [2 3 4]"}},
 		{"already imported", []paymentImportRow{imported}, []store.RecordedPayment{payment(1, 1, "2026-06-02", "100")}, nil,
 			[]string{"booked []"}},
 		{"other amount", []paymentImportRow{credit("2026-01-31", "280", 1), credit("2026-07-16", "50", 1), credit("2026-07-17", "50", 1)},
@@ -168,6 +197,12 @@ func TestHoldRecorded(t *testing.T) {
 			[]store.RecordedPayment{payment(1, 1, "2026-01-03", "50"), payment(2, 1, "2026-02-03", "50"), payment(3, 1, "2026-03-03", "50"),
 				payment(4, 1, "2026-04-03", "50"), payment(5, 1, "2026-05-03", "50"), payment(6, 2, "2026-06-03", "50")}, open{71: "500"},
 			[]string{"held by 6 [6 5 4 3 2]"}},
+		{"another neighbor's payments do not hide its own", []paymentImportRow{byIBAN("2026-06-02", "52")},
+			append(several(2, 2, "2026-06-03", "52"), payment(1, 1, "2026-06-05", "51")), open{71: "500"},
+			[]string{"held by 2 1 3 4 5 and 6 7 [2 3 4 5 6]"}},
+		{"its own payments do not hide another neighbor's", []paymentImportRow{byIBAN("2026-06-02", "52")},
+			append(several(2, 1, "2026-06-03", "10"), payment(1, 2, "2026-06-05", "52")), open{71: "500"},
+			[]string{"held by 2 1 3 4 5 and 6 7 [1]"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := slices.Clone(tc.rows)
@@ -188,14 +223,17 @@ func TestHoldRecorded(t *testing.T) {
 				switch {
 				case row.Matched:
 					got = "booked"
-				case row.Recorded != nil:
+				case row.Held:
 					got = "held by"
-					for _, p := range row.Recorded {
+					for i, p := range row.Recorded {
+						if i == len(row.RecordedShown()) {
+							got += " and"
+						}
 						got = fmt.Sprint(got, " ", p.ID)
 					}
 				}
 				links := []int64{}
-				for _, p := range row.LinksShown() {
+				for _, p := range row.Links {
 					links = append(links, p.ID)
 				}
 				if got = fmt.Sprint(got, " ", links); got != tc.want[i] {
@@ -208,6 +246,96 @@ func TestHoldRecorded(t *testing.T) {
 	if err := holdRecorded([]paymentImportRow{credit("2026-06-01", "300", 1)}, []store.RecordedPayment{payment(1, 1, "2026-01-01", "200")},
 		func(int64, int64) (map[int64]decimal.Decimal, error) { return nil, failed }); !errors.Is(err, failed) {
 		t.Errorf("a failed balance query is not reported: %v", err)
+	}
+}
+
+// TestAnswersDecideForOthers: what the operator answers for one credit tells which
+// one the recorded payments may still be. The commit booked a credit once that was
+// the payment left over.
+func TestAnswersDecideForOthers(t *testing.T) {
+	at := func(month time.Month, day int) time.Time { return time.Date(2026, month, day, 0, 0, 0, 0, time.UTC) }
+	invoice := store.InvoiceRefTarget{ID: 71, YearID: 7, NeighborID: 1}
+	credit := func(on time.Time, amount int64) paymentImportRow {
+		row := paymentImportRow{Txn: bankimport.Txn{Date: on, Amount: decimal.NewFromInt(amount)}}
+		row.assign(invoice, store.MatchReference)
+		return row
+	}
+	payment := func(id int64, on time.Time, amount int64) store.RecordedPayment {
+		return store.RecordedPayment{ID: id, YearID: 7, NeighborID: 1, PaidOn: on, Amount: decimal.NewFromInt(amount)}
+	}
+	unknown := paymentImportRow{Txn: bankimport.Txn{Date: at(6, 5), Amount: decimal.NewFromInt(100)}}
+	automatic := "auto-1-7-71"
+	for _, tc := range []struct {
+		name     string
+		rows     []paymentImportRow
+		recorded []store.RecordedPayment
+		open     int64
+		preview  string
+		answers  []string
+		want     string
+	}{
+		{"the credit is the older payment", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
+			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
+			[]string{"link-1", automatic}, "links waits"},
+		{"the credit is new money", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
+			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
+			[]string{"extra-1-7-71", automatic}, "books waits"},
+		{"the credit is that payment", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
+			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
+			[]string{"link-2", automatic}, "links books"},
+		{"nothing decided", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 3), 103)},
+			[]store.RecordedPayment{payment(1, at(5, 10), 100), payment(2, at(6, 5), 100)}, 500, "waits books",
+			[]string{leftChoice, automatic}, "waits books"},
+		{"another one stays undecided", []paymentImportRow{credit(at(6, 1), 100), credit(at(6, 20), 100), credit(at(6, 18), 40)},
+			[]store.RecordedPayment{payment(1, at(6, 3), 150), payment(2, at(6, 10), 100)}, 500, "waits waits waits",
+			[]string{"extra-1-7-71", leftChoice, leftChoice}, "books waits waits"},
+		{"assigned by hand, no room left", []paymentImportRow{unknown, credit(at(6, 6), 98)},
+			[]store.RecordedPayment{payment(1, at(5, 10), 100)}, 100, "open books",
+			[]string{"71", automatic}, "books waits"},
+		{"linked, no room for more", []paymentImportRow{credit(at(6, 6), 100), credit(at(6, 25), 100), unknown},
+			[]store.RecordedPayment{payment(1, at(6, 7), 100)}, 100, "waits books open",
+			[]string{"link-1", automatic, "71"}, "links books books"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payments := make(map[int64]store.RecordedPayment)
+			for _, p := range tc.recorded {
+				payments[p.ID] = p
+			}
+			run := func(answers []string) string {
+				rows := slices.Clone(tc.rows)
+				for i := range rows {
+					rows[i].Txn.Hash = fmt.Sprint(i)
+					if answers != nil {
+						rows[i].answer(url.Values{assignField + rows[i].Txn.Hash: {answers[i]}}, map[int64]store.InvoiceRefTarget{71: invoice}, payments)
+					}
+				}
+				if err := holdRecorded(rows, tc.recorded, func(int64, int64) (map[int64]decimal.Decimal, error) {
+					return map[int64]decimal.Decimal{71: decimal.NewFromInt(tc.open)}, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				states := make([]string, len(rows))
+				for i, row := range rows {
+					switch {
+					case row.LinkTo != 0:
+						states[i] = "links"
+					case row.Matched && !row.Held:
+						states[i] = "books"
+					case row.Held && !row.Matched:
+						states[i] = "waits"
+					default:
+						states[i] = "open"
+					}
+				}
+				return strings.Join(states, " ")
+			}
+			if got := run(nil); got != tc.preview {
+				t.Errorf("the preview %s, want %s", got, tc.preview)
+			}
+			if got := run(tc.answers); got != tc.want {
+				t.Errorf("the commit %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -237,6 +365,10 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 				paid += p.amount
 			}
 		}
+		byID := make(map[int64]store.RecordedPayment)
+		for _, p := range recorded {
+			byID[p.ID] = p
+		}
 		run := func(choices url.Values) []paymentImportRow {
 			rows := make([]paymentImportRow, len(transfers))
 			for i, tr := range transfers {
@@ -249,7 +381,9 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 					}
 				}
 				rows[i].assign(target, by)
-				rows[i].Additional = choices.Get(assignField+rows[i].Txn.Hash) == rows[i].Extra()
+				if choices != nil {
+					rows[i].answer(choices, nil, byID)
+				}
 			}
 			err := holdRecorded(rows, recorded, func(int64, int64) (map[int64]decimal.Decimal, error) {
 				lacks, rest := make(map[int64]decimal.Decimal), paid
@@ -270,20 +404,20 @@ func TestRecordedMoneyIsBookedOnce(t *testing.T) {
 			choice := row.Choice()
 			if !row.Matched {
 				held++
+				choice = leftChoice
 				// Money that is none of the named payments looks new.
-				if !slices.ContainsFunc(row.RecordedShown(), func(p store.RecordedPayment) bool { return p.ID == int64(transfers[i].recorded) }) {
+				if !slices.ContainsFunc(row.Recorded, func(p store.RecordedPayment) bool { return p.ID == int64(transfers[i].recorded) }) {
 					choice = row.Extra()
 				}
 			}
 			form.Set(assignField+row.Txn.Hash, choice)
 		}
 		for i, row := range run(form) {
-			row.confirm(form, nil)
 			problem := ""
 			switch isNew := transfers[i].recorded == 0; {
 			case !isNew && row.Matched:
 				problem = "booked again"
-			case isNew && !row.Matched && row.Recorded == nil:
+			case isNew && !row.Matched && !row.Held:
 				problem = "neither booked nor waiting"
 			}
 			if problem != "" {
@@ -402,52 +536,51 @@ func TestImportedElsewhere(t *testing.T) {
 	}
 }
 
-// TestConfirmRecorded: the commit accepts only what the preview could offer for
-// a credit that may already be recorded.
-func TestConfirmRecorded(t *testing.T) {
-	recorded := store.RecordedPayment{ID: 9, YearID: 8, NeighborID: 1, NeighborName: "Testnachbar"}
-	invoice := store.InvoiceRefTarget{ID: 5, YearID: 7, NeighborID: 1, Number: "2026-005"}
-	issued := map[int64]store.InvoiceRefTarget{5: invoice}
-	base := paymentImportRow{Txn: bankimport.Txn{Hash: "h"}, Links: []store.RecordedPayment{recorded}}
-	base.assign(invoice, "Referenz")
-	held := base
-	held.hold(recorded)
-	doubtful := paymentImportRow{Txn: base.Txn, Concerns: 1, MaybeImported: true, Links: base.Links}
+// TestAnswer: the commit accepts only what the preview could offer.
+func TestAnswer(t *testing.T) {
+	hundred := decimal.NewFromInt(100)
+	recorded := map[int64]store.RecordedPayment{9: {ID: 9, YearID: 8, NeighborID: 1, Amount: hundred}, 10: {ID: 10, YearID: 8, NeighborID: 1, Amount: decimal.NewFromInt(98)}}
+	issued := map[int64]store.InvoiceRefTarget{5: {ID: 5, YearID: 7, NeighborID: 1, Number: "2026-005"}}
+	open := paymentImportRow{Txn: bankimport.Txn{Hash: "h", Amount: hundred}, Concerns: 1}
+	assigned := open
+	assigned.assign(issued[5], store.MatchReference)
+	doubtful := open
+	doubtful.MaybeImported = true
 	warned := doubtful
 	warned.Txn.Hash = "warned"
-	many := held
-	for id := int64(11); id <= 20; id++ { // another choice may have moved the shown one down
-		many.Links = append(many.Links, store.RecordedPayment{ID: id, YearID: 8, NeighborID: 1})
-	}
 	for _, tc := range []struct {
 		name   string
 		row    paymentImportRow
 		choice string
 		want   string
 	}{
-		{"left open", held, "", "waiting"},
-		{"linked", held, "link-9", "linked to 9 on 1/8"},
-		{"linked to another payment", held, "link-8", "changed"},
-		{"linked, no longer shown", many, "link-20", "linked to 20 on 1/8"},
-		{"additional money", held, "extra-1-7-5", "booked on 1/7 for 5 manuell"},
-		{"additional money, no longer held", base, "extra-1-7-5", "booked on 1/7 for 5 manuell"},
-		{"additional money, other assignment", held, "extra-1-7-6", "changed"},
-		{"invoice chosen by hand, held since", held, "5", "booked on 1/7 for 5 manuell"},
-		{"automatic, held since", held, "auto-1-7-5", "waiting"},
-		{"automatic, held since on another account", held, "auto-1-8-5", "changed"},
-		{"automatic", base, "auto-1-7-5", "booked on 1/7 for 5 Referenz"},
-		{"left open, no longer held", base, "", "open"},
-		{"nothing found", paymentImportRow{Txn: bankimport.Txn{Hash: "h"}}, "extra-0-0-0", "changed"},
-		{"chosen by hand, maybe imported", warned, "5", "booked on 1/7 for 5 manuell"},
-		{"linked, maybe imported", warned, "link-9", "linked to 9 on 1/8"},
-		{"chosen by hand, imported since", doubtful, "5", "changed"},
-		{"linked, imported since", doubtful, "link-9", "changed"},
+		{"automatic", assigned, "auto-1-7-5", "booked on 1/7 for 5 Referenz"},
+		{"automatic on another account", assigned, "auto-1-8-5", "changed"},
+		{"automatic, nothing assigned any more", open, "auto-1-7-5", "changed"},
 		{"automatic, imported since", doubtful, "auto-1-7-5", "changed"},
+		{"held back and left open", assigned, leftChoice, "left"},
+		{"held back and left open, nothing assigned any more", open, leftChoice, "open"},
+		{"left open", open, "", "open"},
+		{"left open, assigned since", assigned, "", "open"},
 		{"left open, imported since", doubtful, "", "open"},
+		{"linked", assigned, "link-9", "linked to 9 on 1/8"},
+		{"linked, nothing assigned", open, "link-9", "linked to 9 on 1/8"},
+		{"linked, maybe imported", warned, "link-9", "linked to 9 on 1/8"},
+		{"linked, imported since", doubtful, "link-9", "changed"},
+		{"linked to another amount", assigned, "link-10", "changed"},
+		{"linked to nothing recorded", assigned, "link-8", "changed"},
+		{"no link", assigned, "9", "changed"},
+		{"additional money", assigned, "extra-1-7-5", "confirmed on 1/7 for 5"},
+		{"additional money, other assignment", assigned, "extra-1-7-6", "changed"},
+		{"additional money, nothing assigned any more", open, "extra-0-0-0", "changed"},
+		{"chosen by hand", open, "5", "confirmed on 1/7 for 5"},
+		{"chosen by hand, assigned since", assigned, "5", "confirmed on 1/7 for 5"},
+		{"chosen by hand, maybe imported", warned, "5", "confirmed on 1/7 for 5"},
+		{"chosen by hand, imported since", doubtful, "5", "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := tc.row
-			row.confirm(url.Values{assignField + row.Txn.Hash: {tc.choice}, warnedField + "warned": {"1"}}, issued)
+			row.answer(url.Values{assignField + row.Txn.Hash: {tc.choice}, warnedField + "warned": {"1"}}, issued, recorded)
 			if row.Concerns != tc.row.Concerns && row.NeighborID == 0 {
 				t.Error("the row forgets whom the credit concerns")
 			}
@@ -457,16 +590,20 @@ func TestConfirmRecorded(t *testing.T) {
 				got = "changed"
 			case row.LinkTo != 0:
 				got = fmt.Sprintf("linked to %d on %d/%d", row.LinkTo, row.NeighborID, row.YearID)
-			case row.Matched && row.Recorded != nil:
-				got = "booked and waiting"
+			case row.Left:
+				got = "left"
+			case row.Confirmed:
+				got = fmt.Sprintf("confirmed on %d/%d for %d", row.NeighborID, row.YearID, row.InvoiceID)
 			case row.Matched:
 				got = fmt.Sprintf("booked on %d/%d for %d %s", row.NeighborID, row.YearID, row.InvoiceID, row.MatchedBy)
-			case row.Recorded != nil:
-				got = "waiting"
 			}
-			if got != tc.want {
-				t.Errorf("%s, want %s", got, tc.want)
+			if got != tc.want || row.Confirmed && (!row.Matched || row.MatchedBy != "manuell") {
+				t.Errorf("%s, want %s: %+v", got, tc.want, row)
 			}
 		})
+	}
+	missing := assigned
+	if missing.answer(url.Values{}, issued, recorded); !missing.Changed {
+		t.Error("a credit that the form lacks is not refused")
 	}
 }

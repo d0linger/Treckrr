@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -366,7 +365,7 @@ func eraseWithCredits(t *testing.T, st *store.Store, pool *sql.DB, year, neighbo
 				t.Fatal(err)
 			}
 		default:
-			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", time.Now().Add(time.Hour)); err != nil || !ok {
+			if ok, err := st.ImportPayment(ctx, ids[i], row.name, year, row.neighborID, 0, dec("10"), day(2026, 6, 1), "Bank-Import: text", shownPayments(t, st)); err != nil || !ok {
 				t.Fatalf("%s: %v, %v", row.name, ok, err)
 			}
 			if row.after == reversed {

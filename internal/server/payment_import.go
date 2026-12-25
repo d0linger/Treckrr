@@ -64,47 +64,63 @@ type paymentImportRow struct {
 	// Changed marks a credit whose assignment in the preview no longer holds. It
 	// is not booked, whatever the statement would match now.
 	Changed bool
-	// Recorded are the payments recorded by hand that this credit may be, the
-	// likeliest first. The row keeps the assignment that was found, but is not
-	// Matched (see hold).
+	// Held marks a credit that may already be recorded by hand, as one of the
+	// payments in Recorded, the likeliest first. It keeps the assignment that was
+	// found, but is not Matched. Obvious means that the first of them and this
+	// credit can only be each other.
+	Held     bool
 	Recorded []store.RecordedPayment
-	// Links are the recorded payments of its amount. The operator can link the
-	// credit to one of them instead of booking it. LinkTo is the chosen one.
-	Links  []store.RecordedPayment
-	LinkTo int64
-	// Additional marks a credit that the operator confirmed as new money. A
-	// recorded payment then stands for another credit (see holdRecorded).
-	Additional bool
+	Obvious  bool
+	// Links are recorded payments of its amount. The operator can link the credit
+	// to one of them instead of booking it.
+	Links []store.RecordedPayment
+	// The answer of the operator: the credit is LinkTo, a recorded payment. It is
+	// Confirmed, as money for an invoice or in addition to all recorded payments.
+	// Or it was Left open although the preview held it back.
+	LinkTo    int64
+	Confirmed bool
+	Left      bool
 }
 
 func (r paymentImportRow) Importable() bool { return r.Matched && !r.AlreadyImported }
 
 func (r *paymentImportRow) assign(t store.InvoiceRefTarget, by string) {
-	r.Matched, r.MatchedBy, r.Recorded = true, by, nil
+	r.Matched, r.MatchedBy = true, by
 	r.NeighborID, r.NeighborName, r.YearID = t.NeighborID, t.NeighborName, t.YearID
 	r.InvoiceID, r.InvoiceNumber = t.ID, t.Number // empty for an IBAN match
 }
 
-// hold takes back an automatic assignment because of a recorded payment.
-func (r *paymentImportRow) hold(p store.RecordedPayment) {
-	r.Matched, r.MatchedBy, r.Recorded = false, "", addRecorded(r.Recorded, p)
+// mayBeRecorded reports whether the assignment is automatic, so that the operator
+// has not decided yet whether the credit is new money.
+func (r paymentImportRow) mayBeRecorded() bool {
+	return r.NeighborID != 0 && !r.AlreadyImported && !r.Confirmed && r.LinkTo == 0
 }
 
-// maxRecordedShown bounds what the preview lists of Recorded and Links. A choice
-// among all Links stays valid, because another choice may change their order.
+// hold takes back an automatic assignment because of a recorded payment.
+func (r *paymentImportRow) hold() { r.Matched, r.MatchedBy, r.Held = false, "", true }
+
+// maxRecordedShown bounds the recorded payments that the preview names, and those
+// that it offers as links.
 const maxRecordedShown = 5
 
 // RecordedShown returns the payments in Recorded that the preview names.
 func (r paymentImportRow) RecordedShown() []store.RecordedPayment {
+	if r.Obvious {
+		return r.Recorded[:1]
+	}
 	return r.Recorded[:min(len(r.Recorded), maxRecordedShown)]
 }
 
 // RecordedMore is the number of those that it leaves out.
 func (r paymentImportRow) RecordedMore() int { return len(r.Recorded) - len(r.RecordedShown()) }
 
-// LinksShown returns the payments in Links that the preview offers.
-func (r paymentImportRow) LinksShown() []store.RecordedPayment {
-	return r.Links[:min(len(r.Links), maxRecordedShown)]
+// offerLink adds a payment to Links if its amount is that of the credit, unless
+// there are enough already.
+func (r *paymentImportRow) offerLink(p store.RecordedPayment) {
+	if len(r.Links) < maxRecordedShown && p.Amount.Equal(r.Txn.Amount) &&
+		!slices.ContainsFunc(r.Links, func(q store.RecordedPayment) bool { return q.ID == p.ID }) {
+		r.Links = append(r.Links, p)
+	}
 }
 
 // link accounts for the credit with a recorded payment.
@@ -115,9 +131,11 @@ func (r *paymentImportRow) link(p store.RecordedPayment) {
 
 // assignField and the hash of a credit name its field in the preview form, and
 // warnedField the one that says that the preview showed it as MaybeImported.
+// recordedField lists the recorded payments that the preview is based on.
 const (
-	assignField = "assign_"
-	warnedField = "warned_"
+	assignField   = "assign_"
+	warnedField   = "warned_"
+	recordedField = "recorded"
 )
 
 // previewListsOnly reports whether the file still yields every credit that the
@@ -157,42 +175,44 @@ func (r paymentImportRow) target() string {
 }
 
 // linkChoice and the ID of a recorded payment are the operator's choice to link
-// the credit to it.
-const linkChoice = "link-"
+// the credit to it, leftChoice is to leave open a credit that is held back.
+const (
+	linkChoice = "link-"
+	leftChoice = "wait"
+)
 
-// confirm holds the credit to what the preview submitted: the assignment shown
+// answer applies what the preview submitted for the credit: the assignment shown
 // there, the invoice or recorded payment chosen by the operator, or none.
-func (r *paymentImportRow) confirm(choices url.Values, issued map[int64]store.InvoiceRefTarget) {
+func (r *paymentImportRow) answer(choices url.Values, issued map[int64]store.InvoiceRefTarget, recorded map[int64]store.RecordedPayment) {
 	field := assignField + r.Txn.Hash
 	choice := choices.Get(field)
-	if choice == r.Choice() {
+	switch {
+	case choice == r.Choice():
 		return
-	}
-	// Held since the preview, by another choice there or a payment recorded
-	// meanwhile: the credit waits like the others.
-	if r.Recorded != nil && choice == automaticChoice+r.target() {
+	case r.Matched && choice == r.Extra():
+		r.MatchedBy, r.Confirmed = "manuell", true
 		return
-	}
-	if r.NeighborID != 0 && choice == r.Extra() {
-		r.Matched, r.MatchedBy, r.Recorded = true, "manuell", nil
+	case r.Matched && choice == leftChoice:
+		r.Left = true
 		return
 	}
 	// Imported from another file since the preview: the operator chose without
 	// knowing it.
 	if !r.MaybeImported || choices.Has(warnedField+r.Txn.Hash) {
-		for _, p := range r.Links {
-			if choice == linkChoice+itoa64(p.ID) {
-				r.link(p)
-				return
-			}
+		link, _ := strconv.ParseInt(strings.TrimPrefix(choice, linkChoice), 10, 64)
+		if p, ok := recorded[link]; ok && choice == linkChoice+itoa64(link) && p.Amount.Equal(r.Txn.Amount) {
+			r.link(p)
+			return
 		}
 		id, _ := strconv.ParseInt(choice, 10, 64)
 		if t, ok := issued[id]; ok {
 			r.assign(t, "manuell")
+			r.Confirmed = true
 			return
 		}
 	}
-	*r = paymentImportRow{Txn: r.Txn, Concerns: r.Concerns, MaybeImported: r.MaybeImported, Changed: choice != "" || !choices.Has(field)}
+	*r = paymentImportRow{Txn: r.Txn, Concerns: r.Concerns, MaybeImported: r.MaybeImported,
+		Changed: choice != "" && choice != leftChoice || !choices.Has(field)}
 }
 
 // Suggests reports whether the invoice is one of the suggested ones.
@@ -316,31 +336,32 @@ func (s *Server) importedCredits(ctx context.Context, txns []bankimport.Txn) ([]
 // flagged and never re-booked. A possibly imported one, one naming invoices of
 // several accounts, or one that may already be recorded by hand is left to the
 // operator. choices is the form submitted from the preview (nil when rendering
-// it): the commit books only what it confirms.
-func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.Values) ([]paymentImportRow, int, error) {
+// it): the commit books only what it confirms. recorded are the payments that the
+// rows are based on.
+func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.Values) (rows []paymentImportRow, recorded []store.RecordedPayment, err error) {
 	// Five set queries for the WHOLE statement — the per-transaction path (an
 	// EXISTS, a regex scan, an unindexable IBAN scan and a name SELECT per
 	// credit) cost a 400-line statement ~1600 round trips per preview and the
 	// same again on commit. Matching itself happens here in Go.
 	seen, err := s.store.SeenPaymentHashes(r.Context(), bankimport.Hashes(txns))
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	targets, err := s.store.IssuedInvoiceTargets(r.Context())
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	ibans, err := s.store.NeighborIBANMap(r.Context())
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
-	recorded, err := s.store.ListRecordedPayments(r.Context())
+	recorded, err = s.store.ListRecordedPayments(r.Context())
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	others, err := s.importedCredits(r.Context(), txns)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	// An IBAN identifies a neighbor, not a chosen invoice. It is an automatic
 	// account match only when that neighbor has one invoiced year.
@@ -350,8 +371,12 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 	for _, t := range targets {
 		issued[t.ID] = t
 	}
+	payments := make(map[int64]store.RecordedPayment, len(recorded))
+	for _, p := range recorded {
+		payments[p.ID] = p
+	}
 
-	rows := make([]paymentImportRow, 0, len(txns))
+	rows = make([]paymentImportRow, 0, len(txns))
 	states := bankimport.ImportStates(txns, seen)
 	for n, t := range txns {
 		row := paymentImportRow{Txn: t, AlreadyImported: states[n] == bankimport.Imported}
@@ -380,25 +405,15 @@ func (s *Server) matchTxns(r *http.Request, txns []bankimport.Txn, choices url.V
 				row.assign(account, store.MatchIBAN)
 			}
 		}
-		row.Additional = row.Importable() && choices.Get(assignField+t.Hash) == row.Extra()
+		if choices != nil && !row.AlreadyImported {
+			row.answer(choices, issued, payments)
+		}
 		rows = append(rows, row)
 	}
 	err = holdRecorded(rows, recorded, func(yearID, neighborID int64) (map[int64]decimal.Decimal, error) {
 		return s.store.InvoicesOpen(r.Context(), yearID, neighborID)
 	})
-	if err != nil {
-		return nil, 0, err
-	}
-	importable := 0
-	for i := range rows {
-		if choices != nil && !rows[i].AlreadyImported {
-			rows[i].confirm(choices, issued)
-		}
-		if rows[i].Importable() {
-			importable++
-		}
-	}
-	return rows, importable, nil
+	return rows, recorded, err
 }
 
 // ibanInvoiceAccounts only resolves the account. Invoice identity is cleared so
@@ -504,24 +519,25 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		redirect(w, r, "/payments/import")
 		return
 	}
-	// Parked before the matching: its time then bounds what the preview shows, so
-	// the commit can tell which payments were recorded later.
+	rows, recorded, err := s.matchTxns(r, txns, nil)
+	if err != nil {
+		s.serverError(w, r.URL.Path, err)
+		return
+	}
 	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadPayment, s.currentUserID(r), 0, raw)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	rows, importable, err := s.matchTxns(r, txns, nil)
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
 	// Offer manual assignment for whatever stayed unmatched.
-	unmatched, maybeImported, maybeRecorded := false, false, false
+	importable, unmatched, maybeImported, maybeRecorded := 0, false, false, false
 	for _, row := range rows {
-		unmatched = unmatched || !row.Matched && !row.AlreadyImported && row.Recorded == nil
+		if row.Importable() {
+			importable++
+		}
+		unmatched = unmatched || !row.Matched && !row.AlreadyImported && !row.Held
 		maybeImported = maybeImported || row.MaybeImported
-		maybeRecorded = maybeRecorded || row.Recorded != nil
+		maybeRecorded = maybeRecorded || row.Held
 	}
 	data := s.newPage(w, r, "Zahlungs-Import Vorschau", "payimport")
 	if unmatched {
@@ -542,6 +558,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 	data["Excluded"] = excluded
 	data["MaybeImported"] = maybeImported
 	data["MaybeRecorded"] = maybeRecorded
+	data["RecordedMarks"] = store.RecordedMarks(recorded)
 	data["UploadToken"] = token
 	s.render(w, r, "payment_import", data)
 }
@@ -549,7 +566,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 const (
 	// msgAssignmentChanged is the reason for not booking a paymentImportRow.Changed.
 	msgAssignmentChanged = "Zuordnung hat sich seit der Vorschau geändert"
-	// msgMaybeRecorded is the reason for leaving a paymentImportRow.Recorded.
+	// msgMaybeRecorded is the reason for leaving a paymentImportRow.Held.
 	msgMaybeRecorded = "Zahlung evtl. bereits erfasst"
 )
 
@@ -574,7 +591,7 @@ func paymentImportSkipReason(err error) (string, bool) {
 	case errors.Is(err, store.ErrInvoiceLocked):
 		return "Rechnung gesperrt", true
 	case errors.Is(err, store.ErrPaymentRecordedSince):
-		return "Zahlung inzwischen von Hand erfasst", true
+		return "Zahlung inzwischen von Hand erfasst oder geändert", true
 	case errors.Is(err, store.ErrRecordedPaymentChanged):
 		return "Erfasste Zahlung inzwischen geändert oder schon verknüpft", true
 	}
@@ -629,7 +646,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	upload, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
+	raw, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, "/payments/import")
@@ -638,7 +655,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	txns, perr := bankimport.Parse(upload.Content)
+	txns, perr := bankimport.Parse(raw)
 	if perr != nil {
 		s.setFlash(w, r, "error", perr.Error())
 		redirect(w, r, "/payments/import")
@@ -663,7 +680,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		case row.Changed:
 			status, reason = store.PaymentImportUnmatched, msgAssignmentChanged
 		case row.LinkTo != 0:
-		case row.Recorded != nil:
+		case row.Held:
 			status, reason = store.PaymentImportUnmatched, msgMaybeRecorded
 		case !row.Matched && row.MaybeImported:
 			status, reason = store.PaymentImportUnmatched, "Möglicherweise bereits importiert"
@@ -677,7 +694,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 			YearID: row.YearID, NeighborID: cmp.Or(row.NeighborID, row.Concerns), InvoiceID: row.InvoiceID,
 		})
 	}
-	sourceHash := sha256.Sum256(upload.Content)
+	sourceHash := sha256.Sum256(raw)
 	batchID, batchRowIDs, err := s.store.CreatePaymentImportBatch(
 		r.Context(), s.currentUserID(r), fmt.Sprintf("%x", sourceHash), batchRows,
 	)
@@ -685,12 +702,12 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows, upload.Created)
+	s.commitPaymentImportBatch(w, r, batchID, batchRowIDs, rows)
 }
 
-// commitPaymentImportBatch books or links the credits that rows assign. previewed
-// is when the operator saw them.
-func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow, previewed time.Time) {
+// commitPaymentImportBatch books or links the credits that rows assign.
+func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request, batchID int64, batchRowIDs []int64, rows []paymentImportRow) {
+	shown := strings.Fields(r.PostForm.Get(recordedField))
 	finish := func(failed bool) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 		defer cancel()
@@ -725,14 +742,14 @@ func (s *Server) commitPaymentImportBatch(w http.ResponseWriter, r *http.Request
 		if paidOn.IsZero() {
 			paidOn = time.Now()
 		}
-		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), previewed)
+		return s.store.ImportPayment(r.Context(), rowID, row.Txn.Hash, row.YearID, row.NeighborID, row.InvoiceID, row.Txn.Amount, paidOn, bankImportNote(row.Txn.Reference), shown)
 	}
 	var result paymentImportResult
 	for i, row := range rows {
 		if row.Changed {
 			result.Skipped = append(result.Skipped, paymentImportSkip{Label: deDecimal(row.Txn.Amount) + " €", Reason: msgAssignmentChanged})
 		}
-		if row.Recorded != nil {
+		if row.Held {
 			result.Waiting++
 		}
 		if !row.Importable() && row.LinkTo == 0 {

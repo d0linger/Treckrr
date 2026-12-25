@@ -34,7 +34,7 @@
 	{{else if .User.CanWrite}}
 	<p class="muted small">{{.Importable}} von {{.Total}} Eingängen werden automatisch zugeordnet.{{if .Assignable}} Offene Eingänge können unten manuell einer Rechnung zugewiesen werden.{{end}}</p>
 	{{if .MaybeImported}}<p class="muted small"><strong>Eingänge mit „evtl. bereits importiert“ werden nicht automatisch verbucht.</strong> Ein früherer Import kann sie schon enthalten, auch aus einem anderen Dateiformat. Bitte im Jahreskonto prüfen, beim angezeigten Nachbarn, und nur zuweisen, wenn es eine andere Zahlung ist.</p>{{end}}
-	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Von Hand ist schon eine Zahlung erfasst, die dasselbe Geld sein kann, vielleicht bei einem anderen Nachbarn. Ist es eine der genannten Zahlungen, den Eingang mit ihr verknüpfen. Nur wenn es keine davon ist, zusätzlich verbuchen. Kommen mehrere Eingänge infrage, warten alle, auch wenn nur einer zu ihr gehört. Weicht der Betrag ab oder kam das Geld in mehreren Teilen, zuerst die erfasste Zahlung im Jahreskonto berichtigen oder löschen und die Datei erneut hochladen.</p>{{end}}
+	{{if .MaybeRecorded}}<p class="muted small"><strong>Eingänge mit „evtl. bereits erfasst“ werden nicht automatisch verbucht.</strong> Von Hand ist schon eine Zahlung erfasst, die dasselbe Geld sein kann, vielleicht bei einem anderen Nachbarn. Ist der Eingang eine der genannten oder eine andere erfasste Zahlung, mit ihr verknüpfen. Nur wenn das Geld noch nirgends erfasst ist, zusätzlich verbuchen. Kommen mehrere Eingänge infrage, warten alle, auch wenn nur einer zu ihr gehört. Weicht der Betrag ab oder kam das Geld in mehreren Teilen, zuerst die erfasste Zahlung im Jahreskonto berichtigen oder löschen und die Datei erneut hochladen.</p>{{end}}
 	{{with .Excluded}}
 	{{if .Unbooked}}<p class="muted small">{{.Unbooked}} camt-Gutschrift(en) ohne bestätigten Buchungsstatus wurden ausgelassen.</p>{{end}}
 	{{if .Unreadable}}<p class="muted small"><strong>{{.Unreadable}} Eintrag/Einträge ohne eindeutigen Eurobetrag wurden ausgelassen.</strong> Bitte in der Bankdatei prüfen und Zahlungen bei Bedarf von Hand verbuchen.</p>{{end}}
@@ -42,6 +42,7 @@
 		<p class="muted small">Die Zuordnung ist die bevorzugte Rechnung. Ein Überschuss wird auf weitere offene Rechnungen verteilt; der verbleibende Rest bleibt im Jahreskonto. Der Importbericht bleibt als ursprünglicher Nachweis unverändert.</p>
 	<form method="post" action="/payments/import" data-confirm="Ausgewählte Zahlungen wie zugeordnet verbuchen?">
 		<input type="hidden" name="upload_token" value="{{.UploadToken}}">
+		<input type="hidden" name="recorded" value="{{.RecordedMarks}}">
 		<div class="tablewrap" role="region" aria-label="Vorschau des Zahlungsimports" tabindex="0">
 			<table class="dtable">
 				<thead><tr><th>Datum</th><th class="num">Betrag</th><th>Verwendungszweck</th><th>Zuordnung</th></tr></thead>
@@ -54,10 +55,10 @@
 						<td>
 							{{if .AlreadyImported}}<span class="tag">bereits importiert</span>
 							{{else if .Matched}}<input type="hidden" name="assign_{{.Txn.Hash}}" value="{{.Choice}}"><span class="tag tag--paid">{{.NeighborName}} · {{.InvoiceNumber}}</span>{{if ne .MatchedBy "Referenz"}} <span class="tag">per {{.MatchedBy}}</span>{{end}}
-							{{else if .Recorded}}<span class="tag tag--open">evtl. bereits erfasst</span>{{range $i, $p := .RecordedShown}}{{if $i}}<br>{{end}} <span class="muted small">Zahlung von {{.NeighborName}} vom {{date .PaidOn}} über {{money .Amount}}, Abrechnungsjahr {{.Year}}</span>{{end}}{{with .RecordedMore}}<br><span class="muted small">und {{.}} weitere</span>{{end}}
+							{{else if .Held}}<span class="tag tag--open">evtl. bereits erfasst</span>{{range $i, $p := .RecordedShown}}{{if $i}}<br>{{end}} <span class="muted small">Zahlung von {{.NeighborName}} vom {{date .PaidOn}} über {{money .Amount}}, Abrechnungsjahr {{.Year}}</span>{{end}}{{with .RecordedMore}}<br><span class="muted small">und {{.}} weitere</span>{{end}}
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Eingang verknüpfen oder verbuchen">
-								<option value="">— nicht verbuchen —</option>
-								{{range .LinksShown}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
+								<option value="wait">— nicht verbuchen —</option>
+								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
 								<option value="{{.Extra}}">zusätzlich verbuchen: {{.NeighborName}}{{with .InvoiceNumber}} · {{.}}{{end}}</option>
 							</select>
 							{{else if or $.Assignable .Suggested .Links}}
@@ -65,7 +66,7 @@
 							<select class="select" name="assign_{{.Txn.Hash}}" aria-label="Rechnung zuweisen">
 								<option value="">— nicht verbuchen —</option>
 								{{$row := .}}{{range .Suggested}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} (laut Verwendungszweck){{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}
-								{{range .LinksShown}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
+								{{range .Links}}<option value="link-{{.ID}}">verknüpfen mit der Zahlung von {{.NeighborName}} vom {{date .PaidOn}} (Abrechnungsjahr {{.Year}})</option>{{end}}
 								{{range $.Assignable}}{{if not ($row.Suggests .ID)}}<option value="{{.ID}}">{{.Number}} · {{.NeighborName}} · {{money .Gross}}{{if index $.Settled .ID}} · bezahlt{{end}}</option>{{end}}{{end}}
 							</select>
 							{{else if .MaybeImported}}{{template "maybe-imported" .}}

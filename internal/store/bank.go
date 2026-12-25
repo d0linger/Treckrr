@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -193,6 +196,21 @@ type RecordedPayment struct {
 	PaidOn                 time.Time
 }
 
+// mark names the payment as it is now. An edit changes its mark.
+func (p RecordedPayment) mark() string {
+	return fmt.Sprintf("%d:%s:%s", p.ID, p.Amount, p.PaidOn.Format("20060102"))
+}
+
+// RecordedMarks lists the payments that a preview shows, so that ImportPayment
+// can tell whether the operator knew them.
+func RecordedMarks(payments []RecordedPayment) string {
+	marks := make([]string, len(payments))
+	for i, p := range payments {
+		marks[i] = p.mark()
+	}
+	return strings.Join(marks, " ")
+}
+
 // recordedOnly selects such payments (alias p): received, not deleted, not
 // known to be cash or an offset, and neither booked by an import nor linked to
 // one. Imports from before the journal (0067) left no link, but the payment and
@@ -202,14 +220,19 @@ const recordedOnly = `p.deleted_at IS NULL AND p.amount > 0 AND p.method NOT IN 
 	AND NOT EXISTS (SELECT 1 FROM payment_imports i WHERE i.payment_id=p.id)
 	AND NOT EXISTS (SELECT 1 FROM payment_imports i WHERE i.imported_at=p.created_at)`
 
+const recordedPayments = `
+	SELECT p.id, p.billing_year_id, p.neighbor_id, y.year, n.name, p.amount, p.paid_on
+	  FROM payments p JOIN neighbors n ON n.id=p.neighbor_id JOIN billing_years y ON y.id=p.billing_year_id
+	 WHERE NOT n.anonymized AND ` + recordedOnly
+
 // ListRecordedPayments returns the payments that a bank credit may repeat,
 // oldest first. Erased neighbors are left out, as they are for the matching.
 func (s *Store) ListRecordedPayments(ctx context.Context) ([]RecordedPayment, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT p.id, p.billing_year_id, p.neighbor_id, y.year, n.name, p.amount, p.paid_on
-		  FROM payments p JOIN neighbors n ON n.id=p.neighbor_id JOIN billing_years y ON y.id=p.billing_year_id
-		 WHERE NOT n.anonymized AND `+recordedOnly+`
-		 ORDER BY p.paid_on, p.id`)
+	return queryRecordedPayments(ctx, s.db, recordedPayments+` ORDER BY p.paid_on, p.id`)
+}
+
+func queryRecordedPayments(ctx context.Context, q statementQueryer, query string, args ...any) ([]RecordedPayment, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -264,8 +287,9 @@ func (s *Store) SettledInvoices(ctx context.Context) (map[int64]bool, error) {
 }
 
 var (
-	// ErrPaymentRecordedSince refuses a credit when the operator recorded a
-	// payment of that neighbor after the preview, which could not show it.
+	// ErrPaymentRecordedSince refuses a credit when that neighbor has a recorded
+	// payment that the preview did not show: a new one, or one that was changed,
+	// restored or unlinked meanwhile.
 	ErrPaymentRecordedSince = errors.New("a payment was recorded since the preview")
 	// ErrRecordedPaymentChanged refuses to link a credit to a payment that was
 	// changed, deleted or linked meanwhile.
@@ -449,8 +473,8 @@ func (s *Store) UnlinkImportedPayment(ctx context.Context, rowID int64) (batchID
 // ImportPayment books a bank credit and records its de-dup hash, payment and
 // batch-row outcome atomically. Returns false when a concurrent import already
 // booked the hash; that row is retained as a duplicate in its own batch.
-// previewed is when the operator saw the credit next to the recorded payments.
-func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, previewed time.Time) (bool, error) {
+// shown are the RecordedMarks that the operator saw next to the credit.
+func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yearID, neighborID, invoiceID int64, amount decimal.Decimal, paidOn time.Time, note string, shown []string) (bool, error) {
 	if !amount.IsPositive() || !wholeAllocationCents(amount) {
 		return false, ErrPaymentAmount
 	}
@@ -479,12 +503,11 @@ func (s *Store) ImportPayment(ctx context.Context, rowID int64, hash string, yea
 	if taken {
 		return false, tx.Commit()
 	}
-	var recordedSince bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM payments p
-		WHERE p.neighbor_id=$1 AND p.created_at >= $2 AND `+recordedOnly+`)`, neighborID, previewed).Scan(&recordedSince); err != nil {
+	recorded, err := queryRecordedPayments(ctx, tx, recordedPayments+` AND p.neighbor_id=$1`, neighborID)
+	if err != nil {
 		return false, err
 	}
-	if recordedSince {
+	if slices.ContainsFunc(recorded, func(p RecordedPayment) bool { return !slices.Contains(shown, p.mark()) }) {
 		return false, ErrPaymentRecordedSince
 	}
 	if invoiceID != 0 {

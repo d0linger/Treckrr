@@ -265,11 +265,11 @@ func TestImportUploadsScopeAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); err != nil || !bytes.Equal(got.Content, content) || got.Created.IsZero() {
-		t.Fatalf("own payment upload = %q of %v (%v)", got.Content, got.Created, err)
+	if got, err := st.LoadImportUpload(ctx, payment, store.ImportUploadPayment, alice, 0); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("own payment upload = %q (%v)", got, err)
 	}
-	if got, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil || !bytes.Equal(got.Content, content) {
-		t.Fatalf("own booking upload = %q (%v)", got.Content, err)
+	if got, err := st.LoadImportUpload(ctx, booking, store.ImportUploadBooking, alice, yearID); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("own booking upload = %q (%v)", got, err)
 	}
 	for name, load := range map[string]func() error{
 		"other user": func() error {
