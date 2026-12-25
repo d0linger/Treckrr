@@ -11,6 +11,7 @@ import (
 
 	"github.com/d0linger/treckrr/internal/models"
 	"github.com/d0linger/treckrr/internal/pdf"
+	"github.com/d0linger/treckrr/internal/testutil/pdftext"
 )
 
 func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
@@ -78,11 +79,11 @@ func TestInvoiceDeliverySettlementDoesNotChangeArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, remaining, want string
+		name, remaining, want, code string
 	}{
-		{"unpaid", "113.01", "Noch offen: 113,01 €"},
-		{"partial", "13.01", "Bereits bezahlt / verrechnet: 100,00 €"},
-		{"paid", "0", "Keine weitere Zahlung für diese Rechnung erforderlich."},
+		{"unpaid", "113.01", "Noch offen: 113,01 €", "EUR113.01"},
+		{"partial", "13.01", "Bereits bezahlt / verrechnet: 100,00 €", "EUR13.01"},
+		{"paid", "0", "Keine weitere Zahlung für diese Rechnung erforderlich.", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view, err := newInvoiceDocumentView(invoice, decimal.RequireFromString(tc.remaining))
@@ -100,6 +101,13 @@ func TestInvoiceDeliverySettlementDoesNotChangeArchive(t *testing.T) {
 			}
 			if tc.remaining == "0" && strings.Contains(message.Body, "überweisen") {
 				t.Fatal("fully settled invoice must not request payment")
+			}
+			code, err := pdftext.FindCode(message.Attachment.Data)
+			if err != nil || (code != nil) != (tc.code != "") {
+				t.Fatalf("attached PDF: %v, error %v; want a code: %v", code, err, tc.code != "")
+			}
+			if code != nil && !code.Says("BCD\n002\n1\nSCT\n\nFrozen issuer\nAT611904300234573201\n"+tc.code+"\n\n\nRF18539007547034") {
+				t.Fatal("the attached PDF's code does not ask for the open amount of this invoice")
 			}
 		})
 	}

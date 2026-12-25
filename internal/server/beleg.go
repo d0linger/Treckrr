@@ -1356,7 +1356,7 @@ func (s *Server) writeInvoiceEpcQR(w http.ResponseWriter, r *http.Request, invoi
 		s.notFound(w, r)
 		return
 	}
-	png, err := qrPNG(epcPayload(invoice.Content.Issuer.Name, invoice.Content.Issuer.IBAN, remaining, view.PaymentReference))
+	png, err := qrPNG(view.paymentCode())
 	if err != nil {
 		s.serverError(w, "invoice qr", err)
 		return

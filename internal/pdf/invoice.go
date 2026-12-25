@@ -27,6 +27,9 @@ type InvoicePaymentStatus struct {
 	AsOf      time.Time
 	Remaining decimal.Decimal
 	Lines     []models.SettlementLine
+	// PaymentCode is the text of the QR code that pays Remaining to the issuer;
+	// empty prints no code.
+	PaymentCode string
 }
 
 // money formats a decimal in German notation with a trailing € (e.g. 1.234,56 €).
@@ -100,6 +103,9 @@ func RenderInvoiceWithPaymentStatus(iv *models.Invoice, status InvoicePaymentSta
 	}
 	if iv.Status == "canceled" && !status.Remaining.IsZero() {
 		return nil, fmt.Errorf("canceled invoice must not request a payment")
+	}
+	if status.PaymentCode != "" && (!status.Remaining.IsPositive() || strings.TrimSpace(iv.Content.Issuer.IBAN) == "") {
+		return nil, fmt.Errorf("invoice payment code requires an open amount and an issuer account")
 	}
 	applied := decimal.Zero
 	if iv.Status == "issued" {
@@ -461,6 +467,10 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 	if hasSkonto {
 		height += 16
 	}
+	if status.PaymentCode != "" {
+		// The code starts 90 points into the block, beside the bank lines.
+		height = max(height, 90+payCodeSize)
+	}
 	if y+height > 790 {
 		pdf.AddPage()
 		y = 56
@@ -490,6 +500,11 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 			y += 16
 		}
 	}
+	if status.PaymentCode != "" {
+		if err := drawPayCode(pdf, status.PaymentCode, pageW-marginR-payCodeSize, y+3); err != nil {
+			return fmt.Errorf("invoice payment code: %w", err)
+		}
+	}
 	gtext(pdf, marginL, y, 8.5, false, "Ergänzung zum unveränderten Rechnungsinhalt; Stand zum angegebenen Datum.")
 	y += 18
 	if hasPayment && hasIBAN {
@@ -499,6 +514,10 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 			gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+iv.PaymentReference)
 			y += 16
 		}
+	}
+	if status.PaymentCode != "" {
+		gtext(pdf, marginL, y, 9.5, false, "Oder den QR-Code mit der Banking-App scannen.")
+		y += 16
 	}
 	if hasSkonto {
 		// Terms stay visible as frozen, including after settlement or cancellation.
