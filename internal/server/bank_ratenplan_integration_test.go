@@ -295,7 +295,7 @@ func TestForeignCurrencyCSVRejectedAtPreviewAndCommitIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A token issued by a previous binary must pass the same parser at commit.
-	token, err := e.st.SaveImportUpload(e.ctx, store.ImportUploadPayment, uid, 0, raw)
+	token, err := e.st.SaveImportUpload(e.ctx, store.ImportUploadPayment, uid, 0, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

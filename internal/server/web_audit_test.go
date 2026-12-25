@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/d0linger/treckrr/internal/bankimport"
 	"github.com/d0linger/treckrr/internal/store"
 )
 
@@ -146,6 +147,10 @@ func TestLimitBodyImportUploadRequiresSession(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/payments/import", strings.NewReader(strings.Repeat("x", maxRequestBody+1))))
 	if read != maxRequestBody {
 		t.Errorf("an anonymous commit is read up to %d bytes, want %d", read, maxRequestBody)
+	}
+	credit := url.Values{assignField + strings.Repeat("f", 64): {linkChoice + "1234567890:1000000000.00:20261231"}, warnedField + strings.Repeat("f", 64): {"1"}}
+	if form := bankimport.MaxRows * len("&"+credit.Encode()); form > maxImportUpload {
+		t.Errorf("a commit with every credit takes up to %d bytes, more than %d", form, maxImportUpload)
 	}
 	if maxImportUpload <= maxImportPayloadLen || maxImportUpload >= maxPhotoUpload {
 		t.Errorf("maxImportUpload = %d, want just above the %d payload cap", maxImportUpload, maxImportPayloadLen)

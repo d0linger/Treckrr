@@ -135,11 +135,9 @@ func (r *paymentImportRow) link(p store.RecordedPayment) {
 
 // assignField and the hash of a credit name its field in the preview form, and
 // warnedField the one that says that the preview showed it as MaybeImported.
-// recordedField lists the recorded payments that the preview is based on.
 const (
-	assignField   = "assign_"
-	warnedField   = "warned_"
-	recordedField = "recorded"
+	assignField = "assign_"
+	warnedField = "warned_"
 )
 
 // previewListsOnly reports whether the file still yields every credit that the
@@ -533,7 +531,7 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadPayment, s.currentUserID(r), 0, raw)
+	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadPayment, s.currentUserID(r), 0, raw, recorded)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
@@ -567,7 +565,6 @@ func (s *Server) handlePaymentImportPreview(w http.ResponseWriter, r *http.Reque
 	data["Excluded"] = excluded
 	data["MaybeImported"] = maybeImported
 	data["MaybeRecorded"] = maybeRecorded
-	data["RecordedMarks"] = store.RecordedMarks(recorded)
 	data["UploadToken"] = token
 	s.render(w, r, "payment_import", data)
 }
@@ -655,7 +652,7 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 		redirect(w, r, "/payments/import")
 		return
 	}
-	raw, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
+	raw, known, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadPayment, s.currentUserID(r), 0)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, "/payments/import")
@@ -720,10 +717,6 @@ func (s *Server) handlePaymentImportCommit(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
-	}
-	known := make(map[string]bool)
-	for _, mark := range strings.Fields(r.PostForm.Get(recordedField)) {
-		known[mark] = true
 	}
 	s.commitPaymentImportBatch(w, r, run, batchID, batchRowIDs, rows, known)
 }

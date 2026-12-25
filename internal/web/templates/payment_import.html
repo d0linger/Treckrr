@@ -42,7 +42,6 @@
 		<p class="muted small">Die Zuordnung ist die bevorzugte Rechnung. Ein Überschuss wird auf weitere offene Rechnungen verteilt; der verbleibende Rest bleibt im Jahreskonto. Der Importbericht bleibt als ursprünglicher Nachweis unverändert.</p>
 	<form method="post" action="/payments/import" data-confirm="Ausgewählte Zahlungen wie zugeordnet verbuchen?">
 		<input type="hidden" name="upload_token" value="{{.UploadToken}}">
-		<input type="hidden" name="recorded" value="{{.RecordedMarks}}">
 		<div class="tablewrap" role="region" aria-label="Vorschau des Zahlungsimports" tabindex="0">
 			<table class="dtable">
 				<thead><tr><th>Datum</th><th class="num">Betrag</th><th>Verwendungszweck</th><th>Zuordnung</th></tr></thead>

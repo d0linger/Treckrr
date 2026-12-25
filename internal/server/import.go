@@ -350,7 +350,7 @@ func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 	s.markLockedRows(r.Context(), yearID, rows)
 	// One-shot: the token names this exact CSV, and a re-submitted commit with
 	// it becomes a no-op row by row.
-	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadBooking, s.currentUserID(r), yearID, raw)
+	token, err := s.store.SaveImportUpload(r.Context(), store.ImportUploadBooking, s.currentUserID(r), yearID, raw, nil)
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
@@ -452,7 +452,7 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 		redirect(w, r, dashboardURL(yearID))
 		return
 	}
-	raw, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadBooking, s.currentUserID(r), yearID)
+	raw, _, err := s.store.LoadImportUpload(r.Context(), token, store.ImportUploadBooking, s.currentUserID(r), yearID)
 	if errors.Is(err, store.ErrNotFound) {
 		s.setFlash(w, r, "error", msgImportExpired)
 		redirect(w, r, back)

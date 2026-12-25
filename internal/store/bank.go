@@ -203,9 +203,9 @@ func (p RecordedPayment) Mark() string {
 	return fmt.Sprintf("%d:%s:%s", p.ID, p.Amount, p.PaidOn.Format("20060102"))
 }
 
-// RecordedMarks lists the payments that a preview is based on. The commit refuses
+// recordedMarks lists the payments that a preview is based on. The commit refuses
 // a credit that may be any other one.
-func RecordedMarks(payments []RecordedPayment) string {
+func recordedMarks(payments []RecordedPayment) string {
 	marks := make([]string, len(payments))
 	for i, p := range payments {
 		marks[i] = p.Mark()

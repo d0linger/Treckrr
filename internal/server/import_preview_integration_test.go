@@ -112,7 +112,7 @@ var (
 // with nothing chosen for the credits left to the operator.
 func importForm(t *testing.T, page string) url.Values {
 	t.Helper()
-	form := url.Values{"upload_token": {extractValue(t, page, "upload_token")}, "recorded": {extractValue(t, page, "recorded")}}
+	form := url.Values{"upload_token": {extractValue(t, page, "upload_token")}}
 	for _, m := range slices.Concat(assignmentRe.FindAllStringSubmatch(page, -1), choiceRe.FindAllStringSubmatch(page, -1)) {
 		form.Set(m[1], m[2])
 	}

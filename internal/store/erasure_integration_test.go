@@ -87,7 +87,7 @@ func TestErasureReachesEveryTextIntegration(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{store.ImportUploadPayment, store.ImportUploadBooking} {
-		if _, err := st.SaveImportUpload(ctx, kind, user, 0, []byte("Auftraggeber;"+mark)); err != nil {
+		if _, err := st.SaveImportUpload(ctx, kind, user, 0, []byte("Auftraggeber;"+mark), nil); err != nil {
 			t.Fatal(err)
 		}
 	}

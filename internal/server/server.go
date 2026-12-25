@@ -297,8 +297,9 @@ func (s *Server) limitBody(next http.Handler) http.Handler {
 				}
 				limit = maxPhotoUpload
 			} else if r.URL.Path == "/payments/import" {
-				// The commit of a statement names every credit and every recorded
-				// payment. Without a session, auth leads to the login page.
+				// The commit of a statement has a field or two for each of up to
+				// bankimport.MaxRows credits. Without a session, auth leads to the
+				// login page.
 				if s.currentUser(r) != nil {
 					limit = maxImportUpload
 				}
