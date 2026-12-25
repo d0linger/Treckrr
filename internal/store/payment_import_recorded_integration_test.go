@@ -305,15 +305,6 @@ func TestPaymentImportWaitsForEveryYearIntegration(t *testing.T) {
 			return result.PaymentID, err
 		}
 	}
-	waitForBlocked := func(queries int) {
-		t.Helper()
-		for blocked := -1; blocked != queries; time.Sleep(10 * time.Millisecond) {
-			if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
-				WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
-				t.Fatalf("wait for %d blocked queries: %v", queries, err)
-			}
-		}
-	}
 	for _, tc := range []struct {
 		name      string
 		before    func(account int64) (int64, error)
@@ -381,29 +372,15 @@ func TestPaymentImportWaitsForEveryYearIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run, err := st.StartPaymentImport(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer run.End()
-			// Everything is written to the journal last, so this keeps what is
-			// recorded from being committed.
-			journal, err := pool.BeginTx(ctx, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = journal.Rollback() }()
-			if _, err := journal.ExecContext(ctx, `LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-				t.Fatal(err)
-			}
+			run, journal := startImport(t, st), lockJournal(t, ctx, pool)
 			recorded, booked := make(chan error, 1), make(chan error, 1)
 			go func() { recorded <- tc.meanwhile(account, id) }()
-			waitForBlocked(1)
+			waitForBlocked(t, ctx, pool, 1)
 			go func() {
 				_, err := run.ImportPayment(ctx, ids[0], tc.name, year, neighbor, 0, ten, day(2026, 1, 2), "", known)
 				booked <- err
 			}()
-			waitForBlocked(2)
+			waitForBlocked(t, ctx, pool, 2)
 			if err := journal.Rollback(); err != nil {
 				t.Fatal(err)
 			}
@@ -414,5 +391,84 @@ func TestPaymentImportWaitsForEveryYearIntegration(t *testing.T) {
 				t.Errorf("the credit next to the payment: %v, want %v", err, store.ErrPaymentRecordedSince)
 			}
 		})
+	}
+}
+
+// lockJournal lets nobody commit a payment until the transaction ends, because
+// each writes to the journal last.
+func lockJournal(t *testing.T, ctx context.Context, pool *sql.DB) *sql.Tx {
+	t.Helper()
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// waitForBlocked returns when so many queries wait for a lock.
+func waitForBlocked(t *testing.T, ctx context.Context, pool *sql.DB, queries int) {
+	t.Helper()
+	for blocked := -1; blocked != queries; time.Sleep(10 * time.Millisecond) {
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
+			t.Fatalf("wait for %d blocked queries: %v", queries, err)
+		}
+	}
+}
+
+// TestPaymentImportKeepsNewYearOutIntegration: the import has the locks of the
+// years that it found. While it books, nobody can create another one and record a
+// payment there that it does not see.
+func TestPaymentImportKeepsNewYearOutIntegration(t *testing.T) {
+	st, pool, year, neighbor := scratchBookingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var base int64
+	if err := pool.QueryRowContext(ctx, `SELECT base_id FROM billing_years WHERE id=$1`, year).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateNeighbor(ctx, "Somebody else", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ids, err := st.CreatePaymentImportBatch(ctx, 0, strings.Repeat("e", 64), []store.PaymentImportRowInput{
+		{RowNo: 1, TransactionHash: "credit", Amount: dec("10"), Status: store.PaymentImportPending, YearID: year, NeighborID: neighbor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, journal := startImport(t, st), lockJournal(t, ctx, pool)
+	booked, recorded := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := run.ImportPayment(ctx, ids[0], "credit", year, neighbor, 0, dec("10"), day(2026, 12, 30), "", nil)
+		booked <- err
+	}()
+	waitForBlocked(t, ctx, pool, 1)
+	go func() {
+		created, err := st.CreateBillingYear(ctx, 2027, base, "Next year")
+		if err == nil {
+			err = st.AddNeighborToYear(ctx, created, other)
+		}
+		if err == nil {
+			err = st.AddPayment(ctx, created, other, dec("10"), day(2026, 12, 31), "", "überweisung")
+		}
+		recorded <- err
+	}()
+	waitForBlocked(t, ctx, pool, 2)
+	var years int
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM billing_years WHERE year=2027`).Scan(&years); err != nil {
+		t.Fatal(err)
+	}
+	if years != 0 {
+		t.Error("a year was created while the import was booking a credit")
+	}
+	if err := journal.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(<-booked, <-recorded); err != nil {
+		t.Error(err)
 	}
 }

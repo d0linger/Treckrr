@@ -117,10 +117,21 @@ func lockAccountBoundary(
 	return lockAccount(ctx, tx, yearID, neighborID)
 }
 
+const newYearLockKey = int64(472019261226)
+
+// lockNewYears lets nobody else create a billing year until the transaction ends.
+func lockNewYears(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, newYearLockKey)
+	return err
+}
+
 // lockEveryYear keeps all account writers out until the transaction ends, because
-// each of them holds the lock of its year. It comes before any other lock, and in
-// ascending order like lockAccounts.
+// each of them holds the lock of its year, and there is no other year meanwhile.
+// It comes before any other lock, and in ascending order like lockAccounts.
 func lockEveryYear(ctx context.Context, tx *sql.Tx) error {
+	if err := lockNewYears(ctx, tx); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(id) FROM (SELECT id FROM billing_years ORDER BY id) years`)
 	return err
 }
