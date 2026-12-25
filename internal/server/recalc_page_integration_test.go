@@ -80,8 +80,9 @@ func TestRecalcPageNamesOtherBasisIntegration(t *testing.T) {
 	if !strings.Contains(page(), "Preise behalten</button>") {
 		t.Error("the page does not offer to keep the prices")
 	}
-	// A series brings the notice back without any change of the basis.
-	const until = "erst wieder, wenn sich die Grundlage ändert oder eine Serie erneut zum alten Preis bucht."
+	// A price agreement brings the notice back as well, and so does a booking with
+	// an old price: a series makes one, a canceled one can be restored.
+	const until = "erst wieder, wenn sich die Grundlage oder eine Preisvereinbarung ändert oder eine Buchung zum alten Preis dazukommt, etwa aus einer Serie."
 	if !strings.Contains(page(), until) {
 		t.Error("the page does not say when the notice appears again")
 	}
@@ -143,6 +144,13 @@ func TestRecalcLeavesErasedNeighborIntegration(t *testing.T) {
 		load_level_id=(SELECT id FROM load_levels WHERE base_id=$1) WHERE neighbor_id=$2 AND entry_date='2026-06-03'`, copied, erased); err != nil {
 		t.Fatal(err)
 	}
+	pay := func(neighborID int64) {
+		t.Helper()
+		if err := e.st.AddPayment(e.ctx, e.yearID64, neighborID, decimal.NewFromInt(5), time.Now(), "", "bar"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pay(erased)
 	e.post(fmt.Sprintf("/neighbors/%d/anonymize", erased), url.Values{"confirm": {"ANONYMISIEREN"}})
 	costs := func() (sum string) {
 		t.Helper()
@@ -165,6 +173,13 @@ func TestRecalcLeavesErasedNeighborIntegration(t *testing.T) {
 	preview := recalcPreviewRe.FindStringSubmatch(page)
 	if preview == nil || strings.Contains(page, "behalten ihren Preis") {
 		t.Fatal("the page lacks the booking to recalculate or lists one of the erased neighbor")
+	}
+	const warning = "sind bereits Nachbarn als <strong>bezahlt</strong> markiert"
+	if strings.Contains(page, warning) {
+		t.Error("the page warns of the payment of a neighbor whose bookings do not change")
+	}
+	if pay(e.neighborID); !strings.Contains(e.get(path), warning) {
+		t.Error("the page does not warn that the neighbor of the booking has paid")
 	}
 	if status, body := e.status(http.MethodPost, path, url.Values{"preview": {preview[1]}}); status != http.StatusOK || !strings.Contains(body, "1 Buchungen neu berechnet") {
 		t.Errorf("the recalculation of the year fails with status %d", status)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/shopspring/decimal"
 
@@ -73,24 +74,14 @@ func (s *Server) recalcPreview(w http.ResponseWriter, r *http.Request, yearID in
 			confirmed = append(confirmed, ro)
 		}
 	}
-	// Warn when the change touches already-settled neighbors. Surface a lookup
+	// Warn when the change touches neighbors who have paid. Surface a lookup
 	// failure rather than silently dropping the warning.
 	payments, err := s.store.YearPayments(r.Context(), yearID)
 	if err != nil {
 		s.serverError(w, "recalc preview: payments", err)
 		return
 	}
-	paid := false
-	if neighborID != nil {
-		paid = payments[*neighborID]
-	} else {
-		for _, p := range payments {
-			if p {
-				paid = true
-				break
-			}
-		}
-	}
+	paid := slices.ContainsFunc(rows, func(ro store.RecalcRow) bool { return ro.Changed && payments[ro.NeighborID] })
 	data := s.newPage(w, r, "Neu berechnen", "dashboard")
 	data["Scope"] = title
 	data["YearScope"] = neighborID == nil
@@ -156,7 +147,7 @@ func (s *Server) recalcApply(w http.ResponseWriter, r *http.Request, yearID int6
 	switch {
 	case result.Updated == 0:
 		detail = fmt.Sprintf("%d Buchung(en) behalten ihren Preis", result.Kept)
-		msg = detail + ". Der Hinweis erscheint erst wieder, wenn sich die Grundlage ändert oder eine Serie erneut zum alten Preis bucht."
+		msg = detail + ". Der Hinweis erscheint erst wieder, wenn sich die Grundlage oder eine Preisvereinbarung ändert oder eine Buchung zum alten Preis dazukommt, etwa aus einer Serie."
 	case result.Kept == 0:
 		detail = fmt.Sprintf("%d Buchungen · Δ %s €", result.Updated, diff)
 		msg = fmt.Sprintf("%d Buchungen neu berechnet (Δ %s €).", result.Updated, diff)

@@ -261,7 +261,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if staleCount+keptCount > 0 {
 		item := dashboardWorkItem{Tone: "warn", Icon: "↻", Title: strconv.Itoa(staleCount) + " Buchung(en) neu berechnen",
-			Detail: "Grundlage wurde geändert", Href: "/years/" + strconv.FormatInt(year.ID, 10) + "/recalc"}
+			Detail: "Grundlage oder Preisvereinbarung wurde geändert", Href: "/years/" + strconv.FormatInt(year.ID, 10) + "/recalc"}
 		switch {
 		case staleCount == 0:
 			item.Title = strconv.Itoa(keptCount) + " Buchung(en) behalten ihren Preis"
