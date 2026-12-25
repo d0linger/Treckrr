@@ -108,9 +108,8 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 				}
 				message.Meta.OpenAmount, message.Body, message.RetryFailed = &updated, "Fresh demand 60", true
 				fresh, created, err := st.CreateMailIntent(t.Context(), message)
-				if err != nil || !created || (scenario == "partial" && fresh.ID != intent.ID) ||
-					(scenario == "unbound legacy" && fresh.ID == intent.ID) {
-					t.Fatalf("fresh mail was not regenerated: %v", err)
+				if err != nil || !created || fresh.ID != intent.ID {
+					t.Fatalf("the held mail was not replaced: %v", err)
 				}
 				status, err = st.AttemptMail(t.Context(), fresh.ID, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
 					if body != "Fresh demand 60" {
@@ -121,11 +120,8 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 				if err != nil || status != store.MailStatusSent {
 					t.Fatalf("fresh delivery=%s %v", status, err)
 				}
-				if scenario == "unbound legacy" {
-					repeated, created, err := st.CreateMailIntent(t.Context(), message)
-					if err != nil || created || repeated.ID != fresh.ID {
-						t.Fatalf("legacy regeneration was not idempotent: %v", err)
-					}
+				if repeated, created, err := st.CreateMailIntent(t.Context(), message); err != nil || created || repeated.ID != fresh.ID {
+					t.Fatalf("a repeated request replaced the delivered mail: %v", err)
 				}
 			}
 		})
@@ -135,10 +131,12 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 // TestResendReplacesOutdatedWaitingMailIntegration pays part of an invoice while
 // its mail or reminder waits for the next attempt. Sending it again replaces the
 // waiting mail at once. A request for the same amount leaves it alone, and so do
-// a batch and a request that meets a sender at work.
+// a batch and a request that meets a sender at work. The new mail is checked like
+// any other, also if the old one was queued without a link to its invoice.
 func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
-	for _, kind := range []string{"beleg", "mahnung"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy"} {
+		t.Run(name, func(t *testing.T) {
+			kind, legacy, _ := strings.Cut(name, " ")
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
@@ -169,6 +167,11 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 			}
 			if got := request("100", true); got.err != nil || got.replaced || got.mail.Attempts != 1 {
 				t.Fatalf("the same amount restarted the waiting mail: %+v", got)
+			}
+			if legacy != "" {
+				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET invoice_id=NULL,meta=meta-'open_amount' WHERE id=$1`, waiting.mail.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := st.AddPayment(ctx, yearID, neighborID, dec("40"), day(2026, 9, 11), "synthetic", "bank"); err != nil {
 				t.Fatal(err)
@@ -206,12 +209,26 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				t.Fatalf("the waiting mail was not replaced: %+v", fresh)
 			}
 			var body string
-			status, err := st.AttemptMail(ctx, fresh.mail.ID, func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
+			send := func(_ context.Context, _, _, _, text, _, _ string, _ []byte) error {
 				body = text
 				return nil
-			})
-			if err != nil || status != store.MailStatusSent || body != "Demand 60" {
+			}
+			if err := st.AddPayment(ctx, yearID, neighborID, dec("20"), day(2026, 9, 12), "synthetic", "bank"); err != nil {
+				t.Fatal(err)
+			}
+			if status, err := st.AttemptMail(ctx, fresh.mail.ID, send); err != nil || status != store.MailStatusHeld || body != "" {
+				t.Fatalf("the new mail was not checked: status=%s body=%q err=%v", status, body, err)
+			}
+			if got := request("40", true); got.err != nil || !got.replaced || got.mail.ID != waiting.mail.ID {
+				t.Fatalf("the held mail was not replaced: %+v", got)
+			}
+			if status, err := st.AttemptMail(ctx, waiting.mail.ID, send); err != nil || status != store.MailStatusSent || body != "Demand 40" {
 				t.Fatalf("replaced mail: status=%s body=%q err=%v", status, body, err)
+			}
+			if kind == "beleg" {
+				if sent, err := st.LastInvoiceBelegSend(ctx, yearID, neighborID, invoice.ID); err != nil || sent == nil {
+					t.Fatalf("the invoice does not count as sent: %v, %v", sent, err)
+				}
 			}
 		})
 	}

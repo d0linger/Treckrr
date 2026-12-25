@@ -190,18 +190,6 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 		// their separate controls.
 		outdated := m.Meta.OpenAmount != nil && (m.Status == MailStatusPending && amountChanged ||
 			m.Status == MailStatusHeld && previousError == staleReason)
-		if m.RetryFailed && outdated && m.Kind == "mahnung" && storedInvoiceID == 0 && m.InvoiceID > 0 {
-			// Keep unbound historical bytes/history untouched. A verified new
-			// demand has a stable generation key, so repeated requests coalesce.
-			m.DeliveryKey += fmt.Sprintf(":verified:%d:%s", m.ID, m.Meta.OpenAmount.StringFixed(2))
-			m.ID, m.Status, m.Attempts, m.MessageID = 0, "", 0, requestedMessageID
-			if err := tx.Commit(); err != nil {
-				return OutboxMail{}, false, err
-			}
-			return s.CreateMailIntent(ctx, m)
-		}
-		// Never retroactively attribute an unbound historical delivery.
-		m.InvoiceID = storedInvoiceID
 		if m.RetryFailed && (outdated || m.Status == MailStatusFailed) ||
 			m.ForceResend && m.Status == MailStatusAmbiguous {
 			var queueRows, payloadBytes int64
@@ -217,6 +205,8 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 				return OutboxMail{}, false, fmt.Errorf("%w: rows=%d, attachment_bytes=%d",
 					ErrMailQueueCapacity, queueRows, payloadBytes)
 			}
+			// The new content belongs to the invoice of this request, also if the mail
+			// dates from before deliveries were linked to their invoice.
 			m.MessageID = requestedMessageID
 			err := tx.QueryRowContext(ctx, `
 				UPDATE mail_outbox
@@ -236,6 +226,8 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			}
 			return m, true, nil
 		}
+		// Never retroactively attribute an unbound historical delivery.
+		m.InvoiceID = storedInvoiceID
 		if err := tx.Commit(); err != nil {
 			return OutboxMail{}, false, err
 		}

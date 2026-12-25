@@ -32,7 +32,7 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	pending := seedOutbox(t, st, "pending@example.invalid", "pending")
 	sending := seedOutbox(t, st, "sending@example.invalid", "sending")
 	sent := seedOutbox(t, st, "sent@example.invalid", "sent")
-	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET attempts=6 WHERE id=$1`, pending); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET attempts=6, created_at=now() - interval '1 year' WHERE id=$1`, pending); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sending', claimed_at=now() WHERE id=$1`, sending); err != nil {
@@ -41,8 +41,8 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET status='sent', sent_at=now() WHERE id=$1`, sent); err != nil {
 		t.Fatal(err)
 	}
-	// Already held in the backup: a reminder that is not current. Without a restore,
-	// sending it again would replace it.
+	// Already held in the backup, for 89 days: a reminder that is not current.
+	// Without a restore, sending it again would replace it.
 	amount := dec("60")
 	reminder := store.OutboxMail{
 		Kind: "mahnung", Recipient: "outdated@example.invalid", Subject: "x", Body: "b",
@@ -55,6 +55,9 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	}
 	if status, err := st.AttemptMail(ctx, outdated.ID, nil); err != nil || status != store.MailStatusHeld {
 		t.Fatalf("outdated reminder: status=%q err=%v", status, err)
+	}
+	if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET held_at=now() - interval '89 days' WHERE id=$1`, outdated.ID); err != nil {
+		t.Fatal(err)
 	}
 	if err := st.ReconcileAfterRestore(ctx); err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -102,6 +105,10 @@ func TestRestoreHoldsRestoredOutboxMailIntegration(t *testing.T) {
 	held, err := st.ListHeldMail(ctx, 10)
 	if err != nil || len(held) != 3 || held[0].ID != pending {
 		t.Fatalf("held list = %+v, %v", held, err)
+	}
+	// The restore starts the 90 days of a mail or lets them run on.
+	if fresh, before := time.Since(held[0].HeldAt), time.Since(held[2].HeldAt); fresh > time.Hour || before < 88*24*time.Hour {
+		t.Fatalf("held for %v and %v, want a moment and 89 days", fresh, before)
 	}
 	released, err := st.ReleaseHeldMail(ctx, pending)
 	if err != nil {

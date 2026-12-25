@@ -26,12 +26,13 @@ type HeldMail struct {
 // after it was taken: sending it again could mean a second invoice or Mahnung
 // for a neighbor, so an operator must release or discard each one. That includes
 // mails that were already held: a current version may have replaced them since.
+// They keep their date, so a restore does not extend heldMailLimit.
 func holdOutboxAfterRestoreTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE mail_outbox
 		   SET last_error='Nach Wiederherstellung angehalten (Status vorher: ' || status || ')'
 		                  || CASE WHEN last_error='' THEN '' ELSE ' · ' || last_error END,
-		       status='held', held_at=now(), claimed_at=NULL, delivery_phase=NULL
+		       status='held', held_at=COALESCE(held_at, now()), claimed_at=NULL, delivery_phase=NULL
 		 WHERE status IN ('pending','sending','held')`)
 	if err != nil {
 		return 0, err
