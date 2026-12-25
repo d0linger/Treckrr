@@ -92,6 +92,61 @@ func TestScanAfterBaseCopyIntegration(t *testing.T) {
 	}
 }
 
+// TestScanAfterOldCopyIntegration: a copy from before the origin was recorded is
+// known by its name only. Its own copies carry that origin, so after a rename in
+// one of them the oldest labels led nowhere, or to a new item of the old name.
+func TestScanAfterOldCopyIntegration(t *testing.T) {
+	e := newItEnv(t)
+	old, err := e.st.CloneBase(e.ctx, e.baseID64, e.year+1, "Alte Kopie "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, old) })
+	for _, forget := range []string{
+		`UPDATE tractors SET lineage_id=NULL WHERE base_id=$1`,
+		`UPDATE machines SET lineage_id=NULL WHERE base_id=$1`,
+		`UPDATE gespanne SET lineage_id=NULL WHERE base_id=$1`,
+	} {
+		if _, err := e.pool.ExecContext(e.ctx, forget, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied, err := e.st.CloneBase(e.ctx, old, e.year+1, "Kopie "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yearID := e.copiedYear(copied)
+	for _, item := range []struct {
+		kind, path       string
+		label            int64
+		rename, namesake string
+	}{
+		{"machine", "machines", e.machineID, `UPDATE machines SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO machines (base_id, name, working_width, cost_per_ab) SELECT $1, name, working_width, cost_per_ab FROM machines WHERE id=$2`},
+		{"tractor", "tractors", e.tractorID, `UPDATE tractors SET ident='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO tractors (base_id, ident, name, ps) SELECT $1, ident, name, ps FROM tractors WHERE id=$2`},
+		{"gespann", "gespanne", e.gespannID, `UPDATE gespanne SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO gespanne (base_id, name, tractor_id, load_level_id) SELECT $1, g.name, c.tractor_id, c.load_level_id FROM gespanne g, gespanne c WHERE g.id=$2 AND c.base_id=$1`},
+	} {
+		t.Run(item.kind, func(t *testing.T) {
+			copyID := e.rowID(item.rename, copied)
+			opens := func() bool {
+				return strings.Contains(e.get(fmt.Sprintf("/%s/%d/book?year=%d", item.path, item.label, yearID)),
+					fmt.Sprintf(`/neighbors/%d?year=%d&amp;view=booking&amp;%s=%d"`, e.neighborID, yearID, item.kind, copyID))
+			}
+			if !opens() {
+				t.Error("the oldest label does not open a booking for the renamed copy")
+			}
+			if _, err := e.pool.ExecContext(e.ctx, item.namesake, copied, item.label); err != nil {
+				t.Fatal(err)
+			}
+			if !opens() {
+				t.Error("the oldest label opens a booking for another item that took over the name")
+			}
+		})
+	}
+}
+
 // TestScanNamesAnotherYearIntegration: a scan is for work that is being done now.
 // When it opens another year than this one, the page says which and why.
 func TestScanNamesAnotherYearIntegration(t *testing.T) {

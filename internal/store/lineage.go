@@ -10,18 +10,23 @@ import (
 const lineageOf = `COALESCE(src.lineage_id, src.id)`
 
 // The item of every price basis (o) that stands for one item (i): its copy or
-// original, else the item of the name that the printed label shows.
+// original, else the item of the name that the printed label shows. The name of
+// the item that o was first copied from (src) counts as well, and more than its
+// own: i may be older than the recorded origins, and o renamed since.
 const (
 	sameLineage         = `COALESCE(o.lineage_id, o.id) = COALESCE(i.lineage_id, i.id)`
 	tractorCounterparts = `SELECT DISTINCT ON (o.base_id) o.base_id, o.id
-		  FROM tractors i JOIN tractors o ON ` + sameLineage + ` OR o.ident = i.ident
-		 WHERE i.id = $1 ORDER BY o.base_id, ` + sameLineage + ` DESC`
+		  FROM tractors i CROSS JOIN tractors o LEFT JOIN tractors src ON src.id = o.lineage_id
+		 WHERE i.id = $1 AND (` + sameLineage + ` OR src.ident = i.ident OR o.ident = i.ident)
+		 ORDER BY o.base_id, ` + sameLineage + ` DESC, COALESCE(src.ident = i.ident, false) DESC, o.lineage_id`
 	machineCounterparts = `SELECT DISTINCT ON (o.base_id) o.base_id, o.id
-		  FROM machines i JOIN machines o ON ` + sameLineage + ` OR o.name = i.name
-		 WHERE i.id = $1 ORDER BY o.base_id, ` + sameLineage + ` DESC`
+		  FROM machines i CROSS JOIN machines o LEFT JOIN machines src ON src.id = o.lineage_id
+		 WHERE i.id = $1 AND (` + sameLineage + ` OR src.name = i.name OR o.name = i.name)
+		 ORDER BY o.base_id, ` + sameLineage + ` DESC, COALESCE(src.name = i.name, false) DESC, o.lineage_id`
 	rigCounterparts = `SELECT DISTINCT ON (o.base_id) o.base_id, o.id
-		  FROM gespanne i JOIN gespanne o ON ` + sameLineage + ` OR o.name = i.name
-		 WHERE i.id = $1 ORDER BY o.base_id, ` + sameLineage + ` DESC`
+		  FROM gespanne i CROSS JOIN gespanne o LEFT JOIN gespanne src ON src.id = o.lineage_id
+		 WHERE i.id = $1 AND (` + sameLineage + ` OR src.name = i.name OR o.name = i.name)
+		 ORDER BY o.base_id, ` + sameLineage + ` DESC, COALESCE(src.name = i.name, false) DESC, o.lineage_id`
 )
 
 // Counterparts returns, by price basis, the item that corresponds to a tractor,
