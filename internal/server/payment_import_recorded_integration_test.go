@@ -996,6 +996,7 @@ func TestPaymentImportSeesLaterChangeIntegration(t *testing.T) {
 		{"other day", "überweisung", nil, change(ten, 2), false},
 		{"no longer cash", "bar", nil, change(ten, 3), false},
 		{"recorded for another neighbor", "überweisung", nil, forOther(30, false), false},
+		{"known for another neighbor", "überweisung", forOther(30, false), nil, true},
 		{"another amount for another neighbor", "überweisung", nil, forOther(40, false), true},
 		{"recorded for a neighbor who is erased", "überweisung", forOther(30, true), nil, true},
 		{"unlinked", "überweisung", func(e *recordedImport, id int64) {
