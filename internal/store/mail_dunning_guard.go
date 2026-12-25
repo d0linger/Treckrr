@@ -52,7 +52,8 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 			return false, nil
 		}
 	case "beleg":
-		// Queued before invoice mails stored their amount: nothing to compare.
+		// Queued before invoice mails recorded their invoice and its open amount:
+		// nothing to compare.
 		if m.InvoiceID <= 0 || m.Meta.OpenAmount == nil {
 			return true, nil
 		}

@@ -61,17 +61,21 @@ func TestInvoicePaymentDeliveryIntegration(t *testing.T) {
 		Attachment      []byte
 	}
 	var mailID int64
+	var mailStatus string
 	readMail := func() mailSnapshot {
 		t.Helper()
 		var snapshot mailSnapshot
-		if err := e.pool.QueryRowContext(e.ctx, `SELECT id,body,message_id,att_data FROM mail_outbox
+		if err := e.pool.QueryRowContext(e.ctx, `SELECT id,status,body,message_id,att_data FROM mail_outbox
 			WHERE delivery_key=$1`, fmt.Sprintf("beleg:%d:synthetic@example.invalid", invoice.ID)).
-			Scan(&mailID, &snapshot.Body, &snapshot.MessageID, &snapshot.Attachment); err != nil {
+			Scan(&mailID, &mailStatus, &snapshot.Body, &snapshot.MessageID, &snapshot.Attachment); err != nil {
 			t.Fatal(err)
 		}
 		return snapshot
 	}
 	queued := readMail()
+	if mailStatus != store.MailStatusPending {
+		t.Fatalf("mail of a partly paid invoice: status %s; want it to wait for the mail server", mailStatus)
+	}
 	for _, want := range []string{
 		"Bereits bezahlt / verrechnet: 100,00 €", "Noch offen: 177,20 €", "Zahlungsstand dieser Rechnung (Stand ",
 	} {
