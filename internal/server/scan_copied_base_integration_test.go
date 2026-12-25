@@ -116,32 +116,78 @@ func TestScanAfterOldCopyIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	yearID := e.copiedYear(copied)
-	for _, item := range []struct {
-		kind, path       string
-		label            int64
-		rename, namesake string
-	}{
-		{"machine", "machines", e.machineID, `UPDATE machines SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
-			`INSERT INTO machines (base_id, name, working_width, cost_per_ab) SELECT $1, name, working_width, cost_per_ab FROM machines WHERE id=$2`},
-		{"tractor", "tractors", e.tractorID, `UPDATE tractors SET ident='Umbenannt' WHERE base_id=$1 RETURNING id`,
-			`INSERT INTO tractors (base_id, ident, name, ps) SELECT $1, ident, name, ps FROM tractors WHERE id=$2`},
-		{"gespann", "gespanne", e.gespannID, `UPDATE gespanne SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
-			`INSERT INTO gespanne (base_id, name, tractor_id, load_level_id) SELECT $1, g.name, c.tractor_id, c.load_level_id FROM gespanne g, gespanne c WHERE g.id=$2 AND c.base_id=$1`},
-	} {
+	for _, item := range e.scanItems() {
 		t.Run(item.kind, func(t *testing.T) {
 			copyID := e.rowID(item.rename, copied)
-			opens := func() bool {
-				return strings.Contains(e.get(fmt.Sprintf("/%s/%d/book?year=%d", item.path, item.label, yearID)),
-					fmt.Sprintf(`/neighbors/%d?year=%d&amp;view=booking&amp;%s=%d"`, e.neighborID, yearID, item.kind, copyID))
-			}
-			if !opens() {
+			if !e.labelOpens(item, item.id, yearID, copyID) {
 				t.Error("the oldest label does not open a booking for the renamed copy")
 			}
-			if _, err := e.pool.ExecContext(e.ctx, item.namesake, copied, item.label); err != nil {
-				t.Fatal(err)
-			}
-			if !opens() {
+			e.rowID(item.namesake, copied, item.id)
+			// Stored behind the other one, the copy no longer comes first by chance.
+			e.rowID(`UPDATE `+item.table+` SET base_id=base_id WHERE id=$1 RETURNING id`, copyID)
+			if !e.labelOpens(item, item.id, yearID, copyID) {
 				t.Error("the oldest label opens a booking for another item that took over the name")
+			}
+		})
+	}
+}
+
+// scanItem is an item of the test basis. rename gives another name to the only one
+// of its kind in basis $1, and namesake adds one there with the name of item $2.
+type scanItem struct {
+	kind, table      string
+	id               int64
+	rename, namesake string
+}
+
+func (e *itEnv) scanItems() []scanItem {
+	return []scanItem{
+		{"machine", "machines", e.machineID, `UPDATE machines SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO machines (base_id, name, working_width, cost_per_ab) SELECT $1, name, working_width, cost_per_ab FROM machines WHERE id=$2 RETURNING id`},
+		{"tractor", "tractors", e.tractorID, `UPDATE tractors SET ident='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO tractors (base_id, ident, name, ps) SELECT $1, ident, name, ps FROM tractors WHERE id=$2 RETURNING id`},
+		{"gespann", "gespanne", e.gespannID, `UPDATE gespanne SET name='Umbenannt' WHERE base_id=$1 RETURNING id`,
+			`INSERT INTO gespanne (base_id, name, tractor_id, load_level_id) SELECT $1, g.name, c.tractor_id, c.load_level_id FROM gespanne g, gespanne c WHERE g.id=$2 AND c.base_id=$1 RETURNING id`},
+	}
+}
+
+// labelOpens reports whether the label of an item leads to a booking of another
+// one in that year.
+func (e *itEnv) labelOpens(item scanItem, label, yearID, want int64) bool {
+	e.t.Helper()
+	return strings.Contains(e.get(fmt.Sprintf("/%s/%d/book?year=%d", item.table, label, yearID)),
+		fmt.Sprintf(`/neighbors/%d?year=%d&amp;view=booking&amp;%s=%d"`, e.neighborID, yearID, item.kind, want))
+}
+
+// TestScanOfReplacementIntegration: an item was replaced when the next year's
+// basis existed already, and in both the new one took over the name. Its label
+// opened the old one in the other year, because that is a copy of an item which
+// still has the name.
+func TestScanOfReplacementIntegration(t *testing.T) {
+	e := newItEnv(t)
+	first, err := e.st.CloneBase(e.ctx, e.baseID64, e.year+1, "Kopie "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.pool.ExecContext(e.ctx, `DELETE FROM price_bases WHERE id=$1`, first) })
+	second, err := e.st.CloneBase(e.ctx, first, e.year+1, "Folgekopie "+e.uname)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yearID := e.copiedYear(second)
+	for _, item := range e.scanItems() {
+		t.Run(item.kind, func(t *testing.T) {
+			e.rowID(item.rename, first)
+			replaced := e.rowID(item.rename, second)
+			label := e.rowID(item.namesake, first, item.id)
+			if e.labelOpens(item, label, yearID, replaced) {
+				t.Error("the label opens a booking for the item that was replaced")
+			}
+			if !e.labelOpens(item, label, yearID, e.rowID(item.namesake, second, item.id)) {
+				t.Error("the label does not open a booking for the new item")
+			}
+			if !e.labelOpens(item, item.id, yearID, replaced) {
+				t.Error("the label of the item that was replaced no longer opens it")
 			}
 		})
 	}
