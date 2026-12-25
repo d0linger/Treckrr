@@ -215,19 +215,20 @@ func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		before, after func(ctx context.Context, st *store.Store, payment, neighbor, row int64) error
+		refused       error // of the link
 	}{
 		{name: "made"},
 		{name: "payment deleted", before: func(ctx context.Context, st *store.Store, payment, _, _ int64) error {
 			_, err := st.DeletePayment(ctx, payment)
 			return err
-		}},
+		}, refused: store.ErrRecordedPaymentChanged},
 		{name: "payment was cash", before: func(ctx context.Context, st *store.Store, payment, _, _ int64) error {
 			_, err := st.UpdatePayment(ctx, payment, dec("10"), day(2026, 9, 1), "", "bar")
 			return err
-		}},
+		}, refused: store.ErrRecordedPaymentChanged},
 		{name: "neighbor erased", before: func(ctx context.Context, st *store.Store, _, neighbor, _ int64) error {
 			return st.AnonymizeNeighbor(ctx, neighbor)
-		}},
+		}, refused: store.ErrNeighborAnonymized},
 		{name: "undone", after: func(ctx context.Context, st *store.Store, _, _, row int64) error {
 			_, err := st.UnlinkImportedPayment(ctx, row)
 			return err
@@ -258,21 +259,20 @@ func TestPaymentImportNeedsItsLinksIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); ok != (tc.before == nil) {
-				t.Fatalf("link: %v, %v", ok, err)
+			if ok, err := run.LinkImportedPayment(ctx, ids[0], "linked", recorded[0].ID); ok != (tc.refused == nil) || !errors.Is(err, tc.refused) {
+				t.Fatalf("link: %v, %v, want %v", ok, err, tc.refused)
 			}
 			if tc.after != nil {
 				if err := tc.after(ctx, st, recorded[0].ID, other, ids[0]); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ok, err := run.ImportPayment(ctx, ids[1], "new", year, neighbor, 0, dec("12"), day(2026, 9, 2), "", known)
-			if tc.before == nil && tc.after == nil {
-				if err != nil || !ok {
-					t.Errorf("next to a link that was made: %v, %v", ok, err)
-				}
-			} else if !errors.Is(err, store.ErrPaymentRecordedSince) {
-				t.Errorf("next to a link that is missing: %v, %v", ok, err)
+			var want error
+			if tc.refused != nil || tc.after != nil {
+				want = store.ErrPaymentRecordedSince
+			}
+			if ok, err := run.ImportPayment(ctx, ids[1], "new", year, neighbor, 0, dec("12"), day(2026, 9, 2), "", known); ok != (want == nil) || !errors.Is(err, want) {
+				t.Errorf("the credit next to the link: %v, %v, want %v", ok, err, want)
 			}
 		})
 	}
