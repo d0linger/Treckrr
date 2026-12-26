@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -630,5 +631,88 @@ func smtpRevokeAtRecipient(t *testing.T, revoke func() error) store.MailSender {
 	cfg := &config.Config{SMTPHost: host, SMTPPort: port, SMTPFrom: "synthetic@example.invalid"}
 	return func(ctx context.Context, id, to, subject, body, _, _ string, _ []byte) error {
 		return mail.SendWithMessageID(ctx, cfg, to, subject, body, nil, id)
+	}
+}
+
+// TestMailDueDateGuardIntegration changes the payment term while a mail waits. The due
+// date of an invoice without a stored term moves with it: the mail with the old date is
+// not sent, a late request with that date changes nothing, and a new one replaces it. A
+// stored term does not move, and a mail that records no date is judged by its amount.
+func TestMailDueDateGuardIntegration(t *testing.T) {
+	for _, kind := range []string{"beleg", "mahnung"} {
+		for _, tc := range []struct {
+			name, change, moved string
+		}{
+			{"stored term", `UPDATE neighbors SET payment_term_days=30`, ""},
+			{"invalid company term", `UPDATE invoices SET payment_term_days=NULL; UPDATE company SET payment_term_days=-1`, ""},
+			{"neighbor", `UPDATE neighbors SET payment_term_days=30`, "2026-10-10"},
+			{"company", `UPDATE company SET payment_term_days=20`, "2026-09-30"},
+		} {
+			t.Run(kind+" "+tc.name, func(t *testing.T) {
+				st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
+				ctx := t.Context()
+				exec := func(query string) {
+					t.Helper()
+					if _, err := pool.ExecContext(ctx, query); err != nil {
+						t.Fatal(err)
+					}
+				}
+				exec(`UPDATE company SET payment_term_days=14`)
+				invoice := issueFixtureInvoice(t, st, yearID, neighborID)
+				if tc.moved != "" {
+					exec(`UPDATE invoices SET payment_term_days=NULL`)
+				}
+				open := invoice.Content.Gross
+				request := func(key, due string) (store.OutboxMail, bool) {
+					t.Helper()
+					mail, created, err := st.CreateMailIntent(ctx, store.OutboxMail{
+						Kind: kind, BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
+						Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "due " + due, DeliveryKey: key, RetryFailed: true,
+						Meta: store.OutboxMeta{InvoiceNumber: invoice.Number, OpenAmount: &open, DueOn: due},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return mail, created
+				}
+				deliver := func() (bodies []string) {
+					t.Helper()
+					exec(`UPDATE mail_outbox SET next_attempt_at=now()`)
+					if _, _, err := st.ProcessMailOutbox(ctx, func(_ context.Context, _, _, _, body, _, _ string, _ []byte) error {
+						bodies = append(bodies, body)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+					return bodies
+				}
+				const first = "2026-09-24"
+				waiting, _ := request("waiting", first)
+				replaced, _ := request("replaced", first)
+				request("undated", "")
+				exec(tc.change)
+				if tc.moved == "" {
+					if sent := deliver(); len(sent) != 3 {
+						t.Fatalf("sent %q, want all three", sent)
+					}
+					return
+				}
+				if mail, created := request("replaced", tc.moved); !created || mail.ID != replaced.ID {
+					t.Fatalf("the waiting mail with the old date was not replaced: %+v", mail)
+				}
+				if _, created := request("replaced", first); created {
+					t.Fatal("a late request with the old date replaced the waiting mail")
+				}
+				if sent := deliver(); len(sent) != 2 || !slices.Contains(sent, "due "+tc.moved) || !slices.Contains(sent, "due ") {
+					t.Fatalf("sent %q, want the replaced and the undated mail", sent)
+				}
+				if mail, created := request("waiting", tc.moved); !created || mail.ID != waiting.ID {
+					t.Fatalf("the held mail was not replaced: %+v", mail)
+				}
+				if sent := deliver(); len(sent) != 1 || sent[0] != "due "+tc.moved {
+					t.Fatalf("sent %q, want the mail with the new date", sent)
+				}
+			})
+		}
 	}
 }

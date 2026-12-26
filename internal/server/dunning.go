@@ -507,7 +507,7 @@ func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitRes
 		Recipient: v.Neighbor.Email, Subject: subject, Body: body,
 		AttName: att.Filename, AttType: att.ContentType, AttData: att.Data,
 		Meta: store.OutboxMeta{Stage: v.Stage, Fee: v.Fee, GraceUntil: v.GraceUntil,
-			InvoiceNumber: v.Invoice.Number, OpenAmount: &v.Open},
+			InvoiceNumber: v.Invoice.Number, OpenAmount: &v.Open, DueOn: mailDueOn(v.DueOn)},
 		DeliveryKey: fmt.Sprintf("mahnung:%d:%d:%s", v.Invoice.ID, v.Stage,
 			strings.ToLower(strings.TrimSpace(v.Neighbor.Email))),
 		MessageID: messageID, RetryFailed: explicitResend, ForceResend: explicitResend,

@@ -106,7 +106,7 @@ func (s documentService) invoiceMail(
 			Kind: "beleg", NeighborID: neighbor.ID, BillingYearID: yearID, InvoiceID: invoice.ID,
 			Recipient: neighbor.Email, Subject: subject, Body: body,
 			AttName: attachment.Filename, AttType: attachment.ContentType, AttData: attachment.Data,
-			Meta: store.OutboxMeta{OpenAmount: &view.Remaining},
+			Meta: store.OutboxMeta{OpenAmount: &view.Remaining, DueOn: mailDueOn(view.DueOn)},
 			DeliveryKey: fmt.Sprintf("beleg:%d:%s", invoice.ID,
 				strings.ToLower(strings.TrimSpace(neighbor.Email))),
 			MessageID: messageID, RetryFailed: true, ForceResend: true,

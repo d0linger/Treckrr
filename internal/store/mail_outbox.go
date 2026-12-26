@@ -56,7 +56,7 @@ type OutboxMail struct {
 	TerminalAt    time.Time
 	// RetryFailed is a request-only control: an explicit single-recipient resend
 	// may reopen a definitively failed intent, or replace an unsent one that asks
-	// for an outdated amount. Batch callers leave it false.
+	// for an outdated amount or date. Batch callers leave it false.
 	RetryFailed bool
 	// ForceResend is a request-only control for an operator-confirmed resend of an
 	// ambiguous intent. Batch callers must leave it false to avoid duplicates.
@@ -77,6 +77,9 @@ type OutboxMeta struct {
 	// OpenAmount is what the invoice or reminder asks for. The mail is held if the
 	// invoice has another open amount by the time it is sent.
 	OpenAmount *decimal.Decimal `json:"open_amount,omitempty"`
+	// DueOn is the due date it names, as YYYY-MM-DD, and is checked like OpenAmount:
+	// that of an invoice without a stored payment term follows the settings.
+	DueOn string `json:"due_on,omitempty"`
 }
 
 // outboxMaxAttempts is how often a parked mail is retried before it is marked
@@ -190,7 +193,7 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 	}
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), `+mailOutdated+mailOfKey+` FOR UPDATE`,
-		m.DeliveryKey, nullable(m.InvoiceID), m.Meta.OpenAmount, staleReason).
+		m.DeliveryKey, nullable(m.InvoiceID), m.Meta.OpenAmount, staleReason, m.Meta.DueOn).
 		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &outdated)
 	if err == nil {
 		if storedInvoiceID != 0 && storedInvoiceID != m.InvoiceID {

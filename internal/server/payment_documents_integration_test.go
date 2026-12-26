@@ -128,17 +128,14 @@ func TestPaymentDetailsAgreeIntegration(t *testing.T) {
 	check(t, "97.20", frozen)
 
 	// Old invoices have no term of their own: all documents use the neighbor's.
-	// The payment makes the waiting mails outdated, so they are replaced.
+	// The waiting mails name the old date, so sending again replaces them.
 	if _, err := e.pool.ExecContext(e.ctx, `UPDATE invoices SET payment_term_days=NULL WHERE id=$1`, invoice.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.AddPayment(e.ctx, e.yearID64, e.neighborID, decimal.NewFromInt(7), time.Now(), "synthetic", "bank"); err != nil {
-		t.Fatal(err)
-	}
-	check(t, "90.20", invoice.IssuedOn.AddDate(0, 0, 30).Format("02.01.2006"))
+	check(t, "97.20", invoice.IssuedOn.AddDate(0, 0, 30).Format("02.01.2006"))
 
 	// Nothing is due once the invoice is paid.
-	if err := e.st.AddPayment(e.ctx, e.yearID64, e.neighborID, decimal.RequireFromString("90.20"), time.Now(), "synthetic", "bank"); err != nil {
+	if err := e.st.AddPayment(e.ctx, e.yearID64, e.neighborID, decimal.RequireFromString("97.20"), time.Now(), "synthetic", "bank"); err != nil {
 		t.Fatal(err)
 	}
 	e.post(path("beleg/email"), url.Values{})

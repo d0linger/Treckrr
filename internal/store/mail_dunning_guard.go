@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/d0linger/treckrr/internal/models"
 )
 
 var errStaleMail = errors.New("delivery intent is no longer current")
@@ -26,8 +28,8 @@ func staleMail(kind string) (action, reason string) {
 	}
 }
 
-// mailIntentCurrent rechecks the digest recipient or the open amount that a
-// reminder or an invoice asks for, at claim time and just before SMTP DATA,
+// mailIntentCurrent rechecks the digest recipient or the open amount and due date
+// that a reminder or an invoice names, at claim time and just before SMTP DATA,
 // including for manual retries.
 func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, mailCheckBudget)
@@ -64,24 +66,53 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 	default:
 		return true, nil
 	}
-	open, err := s.InvoiceDocumentRemaining(ctx, m.InvoiceID)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("offener Betrag nicht lesbar: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	current, err := asksForCurrentTx(ctx, tx, m)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("offener Betrag nicht lesbar: %w", err)
 	}
-	return open.Equal(*m.Meta.OpenAmount), nil
+	return current, nil
 }
 
-// mailOutdated is true for a waiting mail that asks for another amount than a new
-// request ($3), and for one that is held for that reason ($4). About a mail held after a
-// restore only an operator decides.
-const mailOutdated = `(status='pending' AND (meta->>'open_amount')::numeric IS DISTINCT FROM $3
+// asksForCurrentTx reports whether the mail names the open amount and the due date
+// that its invoice has now. A mail without a date (invoice settled, or queued before
+// dates were recorded) is judged by its amount. The caller holds a snapshot or the
+// lock on the neighbor, see invoiceRemainingTx.
+func asksForCurrentTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, error) {
+	open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
+	if err != nil || !open.Equal(*m.Meta.OpenAmount) || m.Meta.DueOn == "" {
+		return err == nil && open.Equal(*m.Meta.OpenAmount), err
+	}
+	var issued time.Time
+	var term sql.NullInt64
+	var company models.Company
+	err = tx.QueryRowContext(ctx, `
+		SELECT iv.issued_on, COALESCE(iv.payment_term_days, n.payment_term_days), c.payment_term_days
+		  FROM invoices iv JOIN neighbors n ON n.id=iv.neighbor_id CROSS JOIN company c
+		 WHERE iv.id=$1`, m.InvoiceID).Scan(&issued, &term, &company.PaymentTermDays)
+	days := company.EffectiveTermDays()
+	if term.Valid {
+		days = int(term.Int64)
+	}
+	return err == nil && issued.AddDate(0, 0, days).Format(time.DateOnly) == m.Meta.DueOn, err
+}
+
+// mailOutdated is true for a waiting mail that names another amount or due date than a
+// new request ($3, $5), and for one that is held for that reason ($4). About a mail held
+// after a restore only an operator decides.
+const mailOutdated = `(status='pending' AND ((meta->>'open_amount')::numeric IS DISTINCT FROM $3
+		                                 OR COALESCE(meta->>'due_on','')<>$5)
 		       OR status='held' AND last_error=$4)`
 
 // replacesOutdatedTx reports whether a request may replace the mail of its delivery key
-// if that is outdated: it must be explicit and ask for what is open now, or a late one
+// if that is outdated: it must be explicit and name what applies now, or a late one
 // would replace a newer mail. The caller holds the lock on the neighbor, which keeps the
 // balance still. It is read only if there is something to replace.
 func replacesOutdatedTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, error) {
@@ -92,15 +123,14 @@ func replacesOutdatedTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, er
 	var outdated bool
 	err := tx.QueryRowContext(ctx, `
 		SELECT `+mailOutdated+mailOfKey,
-		m.DeliveryKey, m.InvoiceID, m.Meta.OpenAmount, staleReason).Scan(&outdated)
+		m.DeliveryKey, m.InvoiceID, m.Meta.OpenAmount, staleReason, m.Meta.DueOn).Scan(&outdated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil || !outdated {
 		return false, err
 	}
-	open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
-	return err == nil && open.Equal(*m.Meta.OpenAmount), err
+	return asksForCurrentTx(ctx, tx, m)
 }
 
 // holdStaleMail keeps the original payload and identity for inspection.

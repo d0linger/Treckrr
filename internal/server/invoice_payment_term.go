@@ -28,6 +28,14 @@ func invoiceDueOn(invoice models.Invoice, company models.Company, neighbor model
 	return invoice.IssuedOn.AddDate(0, 0, invoicePaymentTerm(invoice, company, neighbor))
 }
 
+// mailDueOn is the due date as the outbox records it, empty for none.
+func mailDueOn(due time.Time) string {
+	if due.IsZero() {
+		return ""
+	}
+	return due.Format(time.DateOnly)
+}
+
 // loadInvoiceDueOn is invoiceDueOn with the current settings of the company and
 // the neighbor.
 func (s *Server) loadInvoiceDueOn(ctx context.Context, invoice models.Invoice) (time.Time, error) {
