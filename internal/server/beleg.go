@@ -1341,6 +1341,8 @@ func (s *Server) handleInvoiceEpcQR(w http.ResponseWriter, r *http.Request) {
 	s.writeInvoiceEpcQR(w, r, invoice)
 }
 
+// writeInvoiceEpcQR writes the payment code of the invoice's open amount, the
+// same for the invoice and its reminders, or 404 for an invoice without one.
 func (s *Server) writeInvoiceEpcQR(w http.ResponseWriter, r *http.Request, invoice models.Invoice) {
 	remaining, err := s.store.InvoiceDocumentRemaining(r.Context(), invoice.ID)
 	if errors.Is(err, store.ErrNotFound) {

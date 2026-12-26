@@ -755,22 +755,23 @@ func TestMahnungPagePreservesDocumentAndPaymentActions(t *testing.T) {
 				time.UTC,
 			)
 			data := map[string]any{
-				"Title":      models.DunningStageTitle(tc.stage),
-				"Intro":      "Bitte begleichen Sie den offenen Betrag.",
-				"Stage":      tc.stage,
-				"Year":       models.BillingYear{ID: 7, Year: 2026},
-				"Neighbor":   models.Neighbor{ID: 12, Name: "Testnachbar", Address: "Feldweg 2"},
-				"Company":    models.Company{Name: "Hof <Bergmann>", Address: "Dorfweg 1", IBAN: "TEST-IBAN"},
-				"InvoiceNo":  "2026-012",
-				"InvoiceID":  int64(19),
-				"Today":      date,
-				"IssuedOn":   time.Time{},
-				"Open":       decimal.NewFromInt(100),
-				"Paid":       decimal.NewFromInt(tc.paid),
-				"Fee":        decimal.NewFromInt(tc.fee),
-				"TotalDue":   decimal.NewFromInt(100 + tc.fee),
-				"GraceUntil": time.Time{},
-				"HasEpcQR":   tc.qr, "MailEnabled": tc.mailEnabled, "NeighborEmail": tc.email,
+				"Title":            models.DunningStageTitle(tc.stage),
+				"Intro":            "Bitte begleichen Sie den offenen Betrag.",
+				"Stage":            tc.stage,
+				"Year":             models.BillingYear{ID: 7, Year: 2026},
+				"Neighbor":         models.Neighbor{ID: 12, Name: "Testnachbar", Address: "Feldweg 2"},
+				"Company":          models.Company{Name: "Hof <Bergmann>", Address: "Dorfweg 1", IBAN: "TEST-IBAN"},
+				"InvoiceNo":        "2026-012",
+				"InvoiceID":        int64(19),
+				"PaymentReference": "RF-SYNTHETIC-12",
+				"Today":            date,
+				"IssuedOn":         time.Time{},
+				"Open":             decimal.NewFromInt(100),
+				"Settled":          decimal.NewFromInt(tc.paid),
+				"Fee":              decimal.NewFromInt(tc.fee),
+				"TotalDue":         decimal.NewFromInt(100 + tc.fee),
+				"GraceUntil":       time.Time{},
+				"HasEpcQR":         tc.qr, "MailEnabled": tc.mailEnabled, "NeighborEmail": tc.email,
 			}
 			if tc.dates {
 				data["IssuedOn"] = date.AddDate(0, 0, -21)
@@ -784,6 +785,7 @@ func TestMahnungPagePreservesDocumentAndPaymentActions(t *testing.T) {
 				models.DunningStageTitle(tc.stage), "Rechnung Nr. 2026-012",
 				"Offener Betrag", "100,00 €", "<strong>" + tc.wantTotal + "</strong>",
 				"TEST-IBAN", `href="/mahnwesen?year=7"`,
+				"unter Angabe der Referenz <strong>RF-SYNTHETIC-12</strong>",
 			} {
 				if !strings.Contains(page, want) {
 					t.Errorf("reminder HTML missing %q", want)
@@ -794,7 +796,7 @@ func TestMahnungPagePreservesDocumentAndPaymentActions(t *testing.T) {
 				want bool
 			}{
 				{text: "Mahnspesen", want: tc.fee > 0},
-				{text: "bereits bezahlt 20,00 €", want: tc.paid > 0},
+				{text: "bereits bezahlt / verrechnet 20,00 €", want: tc.paid > 0},
 				{text: "Rechnung vom 11.08.2026", want: tc.dates},
 				{text: "fällig war 25.08.2026", want: tc.dates},
 				{text: "bis <strong>11.09.2026</strong>", want: tc.dates},
