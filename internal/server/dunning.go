@@ -13,6 +13,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/d0linger/treckrr/internal/calc"
 	"github.com/d0linger/treckrr/internal/mail"
 	"github.com/d0linger/treckrr/internal/metrics"
 	"github.com/d0linger/treckrr/internal/models"
@@ -682,7 +683,7 @@ func (s *Server) handleMahnwesenBatchEmail(w http.ResponseWriter, r *http.Reques
 	bctx, cancelBatch := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 	defer cancelBatch()
 
-	var sent, alreadySent, queued, ambiguous, held, settled, skipped, failed int
+	var sent, alreadySent, queued, ambiguous, held, notDue, skipped, failed int
 	ran := false
 	s.BackgroundTask(bctx, func(taskCtx context.Context) {
 		ran = true
@@ -708,10 +709,11 @@ func (s *Server) handleMahnwesenBatchEmail(w http.ResponseWriter, r *http.Reques
 			if !ok {
 				continue
 			}
-			// The row list was read before the loop; a payment booked meanwhile
-			// can settle the account, and a settled account gets no reminder.
-			if !v.Open.IsPositive() {
-				settled++
+			// The row list was read before the loop; meanwhile a payment can have
+			// settled the account or a longer payment term moved the due date, and
+			// neither account gets a reminder.
+			if !v.Open.IsPositive() || calc.DaysBetween(v.DueOn, time.Now()) <= 0 {
+				notDue++
 				continue
 			}
 			if strings.TrimSpace(v.Neighbor.Email) == "" {
@@ -757,8 +759,8 @@ func (s *Server) handleMahnwesenBatchEmail(w http.ResponseWriter, r *http.Reques
 	if held > 0 {
 		msg += fmt.Sprintf(", %d nach einer Wiederherstellung angehalten (unter Backup freigeben oder verwerfen)", held)
 	}
-	if settled > 0 {
-		msg += fmt.Sprintf(", %d inzwischen ausgeglichen", settled)
+	if notDue > 0 {
+		msg += fmt.Sprintf(", %d inzwischen ausgeglichen oder nicht mehr überfällig", notDue)
 	}
 	if failed > 0 {
 		msg += fmt.Sprintf(", %d fehlgeschlagen (bitte prüfen und nur betroffene Nachbarn erneut senden)", failed)
