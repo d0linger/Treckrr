@@ -23,6 +23,7 @@ type invoiceDocumentView struct {
 	Remaining         decimal.Decimal
 	AppliedSettlement decimal.Decimal
 	SettlementAsOf    time.Time
+	DueOn             time.Time // zero without an open amount
 	PaymentReference  string
 	Active            bool
 	HasEpcQR          bool
@@ -56,7 +57,20 @@ func (s *Server) loadInvoiceDocumentView(ctx context.Context, invoice models.Inv
 		return invoiceDocumentView{}, err
 	}
 	view.SettlementAsOf = asOf
+	if view, err = s.withDueOn(ctx, view); err != nil {
+		return invoiceDocumentView{}, err
+	}
 	return view.withSettlementLines(lines)
+}
+
+// withDueOn adds the due date while the invoice still asks for a payment.
+func (s *Server) withDueOn(ctx context.Context, view invoiceDocumentView) (invoiceDocumentView, error) {
+	if !view.Remaining.IsPositive() {
+		return view, nil
+	}
+	var err error
+	view.DueOn, err = s.loadInvoiceDueOn(ctx, view.Invoice)
+	return view, err
 }
 
 // paymentCode is the text of the invoice's GiroCode, the same on its page and in

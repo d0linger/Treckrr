@@ -107,7 +107,7 @@ func TestReadOnlyPagesPreserveReadsWithoutMutationControls(t *testing.T) {
 			"LastNotices": map[int64]any{},
 		}},
 		{"reminder document", "mahnung", "/neighbors/2/mahnung/email", "/neighbors/2/mahnung.pdf", map[string]any{
-			"Open": d(100), "Paid": d(0), "TotalDue": d(100), "Fee": d(0), "IssuedOn": day, "GraceUntil": day,
+			"Open": d(100), "Settled": d(0), "TotalDue": d(100), "Fee": d(0), "IssuedOn": day, "GraceUntil": day,
 		}},
 		{"booking import", "import", "/entries/import/preview", "/entries/import/sample.csv", nil},
 		{"payment import", "payment_import", "/payments/import/preview", "/payments/import/batches/7", map[string]any{

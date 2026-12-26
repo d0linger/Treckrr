@@ -185,6 +185,9 @@ func TestRenderInvoiceWithPaymentStatusValidation(t *testing.T) {
 		{name: "subcent remainder", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) { s.Remaining = decimal.RequireFromString("1.001") }},
 		{name: "canceled demand", mutate: func(iv **models.Invoice, _ *InvoicePaymentStatus) { (*iv).Status = "canceled" }},
 		{name: "negative historical demand", mutate: func(iv **models.Invoice, _ *InvoicePaymentStatus) { (*iv).Content.Gross = decimal.NewFromInt(-1) }},
+		{name: "due date without open amount", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) {
+			s.Remaining, s.DueOn = decimal.Zero, s.AsOf
+		}},
 		{name: "code without open amount", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) {
 			s.Remaining, s.PaymentCode = decimal.Zero, payCodeText
 		}},
@@ -221,9 +224,11 @@ func TestRenderInvoiceWithPaymentStatusPaginationAndSkonto(t *testing.T) {
 				if rows == 90 {
 					iv.Content.TaxNote = strings.Repeat("Langer Steuerhinweis zur Prüfung des Seitenumbruchs.\n", 50)
 				}
-				data, err := RenderInvoiceWithPaymentStatus(iv, InvoicePaymentStatus{
-					AsOf: iv.IssuedOn, Remaining: decimal.RequireFromString(remaining),
-				})
+				status := InvoicePaymentStatus{AsOf: iv.IssuedOn, Remaining: decimal.RequireFromString(remaining)}
+				if status.Remaining.IsPositive() {
+					status.DueOn = iv.IssuedOn.AddDate(0, 0, 14)
+				}
+				data, err := RenderInvoiceWithPaymentStatus(iv, status)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -24,13 +24,18 @@ type MahnungData struct {
 	IssuedOn      time.Time
 	DueOn         time.Time // zero = omit
 	Open          decimal.Decimal
-	Paid          decimal.Decimal
+	Settled       decimal.Decimal // payments, credits and offsets
 	// Fee is the Mahnspesen for this stage (0 = no fee line). GraceUntil is the
 	// Nachfrist ("zahlbar bis"); zero = omit.
 	Fee             decimal.Decimal
 	GraceUntil      time.Time
 	Today           time.Time
 	SettlementLines []models.SettlementLine
+	// PaymentReference is what the customer writes on the transfer; empty = omit.
+	PaymentReference string
+	// PaymentCode is the text of the QR code that pays Open to the issuer; empty
+	// prints no code.
+	PaymentCode string
 }
 
 // RenderMahnung builds an A4 reminder PDF.
@@ -38,8 +43,11 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	if !m.Open.IsPositive() || !m.Fee.IsZero() {
 		return nil, errors.New("reminder requires an open invoice and no unbooked fee")
 	}
+	if m.PaymentCode != "" && strings.TrimSpace(m.IssuerIBAN) == "" {
+		return nil, errors.New("reminder payment code requires an issuer account")
+	}
 	if m.SettlementLines != nil {
-		if _, err := models.SettlementLines(m.SettlementLines, m.Paid); err != nil {
+		if _, err := models.SettlementLines(m.SettlementLines, m.Settled); err != nil {
 			return nil, err
 		}
 	}
@@ -102,7 +110,7 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	total := m.Open.Add(m.Fee)
 	showPayment := strings.TrimSpace(m.IssuerIBAN) != "" && total.IsPositive()
 	blockHeight := 18.0 + 10
-	if m.Paid.IsPositive() {
+	if m.Settled.IsPositive() {
 		blockHeight += 16
 	}
 	if m.Fee.IsPositive() {
@@ -111,8 +119,11 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	if !m.GraceUntil.IsZero() {
 		blockHeight += 16
 	}
-	if showPayment {
-		blockHeight += 13 + 14 + 12
+	switch {
+	case m.PaymentCode != "":
+		blockHeight += payCodeSize // taller than the lines beside it
+	case showPayment:
+		blockHeight += 13 + 14 + 14 + 12
 	}
 	if y+blockHeight > 790 {
 		pdf.AddPage()
@@ -122,9 +133,9 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	gtext(pdf, marginL, y, 11, true, "Offener Betrag")
 	gtextR(pdf, right, y, 13, true, money(m.Open))
 	y += 18
-	if m.Paid.IsPositive() {
-		gtext(pdf, marginL, y, 9.5, false, "Bereits bezahlt")
-		gtextR(pdf, right, y, 9.5, false, money(m.Paid))
+	if m.Settled.IsPositive() {
+		gtext(pdf, marginL, y, 9.5, false, "Bereits bezahlt / verrechnet")
+		gtextR(pdf, right, y, 9.5, false, money(m.Settled))
 		y += 16
 	}
 	if m.Fee.IsPositive() {
@@ -143,16 +154,25 @@ func RenderMahnung(m MahnungData) ([]byte, error) {
 	}
 	y += 10
 
+	if m.PaymentCode != "" {
+		if err := drawPayCode(pdf, m.PaymentCode, right-payCodeSize, y); err != nil {
+			return nil, err
+		}
+	}
 	if showPayment {
 		gtext(pdf, marginL, y, 9.5, true, "Zahlung")
 		y += 13
-		line := "IBAN " + m.IssuerIBAN
-		if strings.TrimSpace(m.InvoiceNo) != "" {
-			line += " · Verwendungszweck: " + m.InvoiceNo
-		}
-		gtext(pdf, marginL, y, 9.5, false, line)
+		gtext(pdf, marginL, y, 9.5, false, "IBAN "+m.IssuerIBAN)
 		y += 14
+		if strings.TrimSpace(m.PaymentReference) != "" {
+			gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+m.PaymentReference)
+			y += 14
+		}
 		gtext(pdf, marginL, y, 9.5, false, "Betrag: "+money(total))
+		y += 14
+	}
+	if m.PaymentCode != "" {
+		gtext(pdf, marginL, y, 9.5, false, "Oder den QR-Code mit der Banking-App scannen.")
 	}
 
 	var buf bytes.Buffer

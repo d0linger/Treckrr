@@ -44,7 +44,7 @@ func TestRenderMahnung(t *testing.T) {
 		RecipientName: "Josef Öllinger", RecipientAddr: "Dorfstraße 5\n4780 Schärding",
 		Title: "1. Mahnung", Intro: "Trotz unserer Zahlungserinnerung ist der folgende Betrag noch offen. Wir bitten um Überweisung binnen 14 Tagen.",
 		InvoiceNo: "2026-003", IssuedOn: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), DueOn: time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),
-		Open: decimal.RequireFromString("575.00"), Paid: decimal.RequireFromString("0"), Today: time.Now(),
+		Open: decimal.RequireFromString("575.00"), Settled: decimal.RequireFromString("0"), Today: time.Now(),
 	})
 	if err != nil || !bytes.HasPrefix(b, []byte("%PDF-")) || len(b) < 2000 {
 		t.Fatalf("mahnung PDF invalid: err=%v size=%d", err, len(b))
@@ -93,7 +93,7 @@ func TestMahnungPagination(t *testing.T) {
 	}
 	// Payment status and a deadline must not overrun the footer.
 	base.Intro = strings.Repeat("Mahntext.\n", 30)
-	base.Paid = decimal.NewFromInt(100)
+	base.Settled = decimal.NewFromInt(100)
 	base.GraceUntil = time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
 	withDeadline, err := RenderMahnung(base)
 	if err != nil {

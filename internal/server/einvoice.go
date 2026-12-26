@@ -30,12 +30,8 @@ func (s *Server) handleEInvoiceXML(w http.ResponseWriter, r *http.Request) {
 		s.invoiceRequestError(w, r, err)
 		return
 	}
-	company, err := s.store.GetCompany(r.Context())
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	neighbor, err := s.store.GetNeighbor(r.Context(), iv.NeighborID)
+	// The XML names the date of a settled invoice too, unlike the view.
+	dueOn, err := s.loadInvoiceDueOn(r.Context(), iv)
 	if err != nil {
 		s.invoiceRequestError(w, r, err)
 		return
@@ -43,7 +39,7 @@ func (s *Server) handleEInvoiceXML(w http.ResponseWriter, r *http.Request) {
 	b, err := einvoice.RenderWithPaymentStatus(iv, einvoice.PaymentStatus{
 		Remaining: view.Remaining, AsOf: view.SettlementAsOf,
 		Lines: view.SettlementLines,
-		DueOn: iv.IssuedOn.AddDate(0, 0, invoicePaymentTerm(iv, company, *neighbor)),
+		DueOn: dueOn,
 	})
 	if err != nil {
 		s.serverError(w, r.URL.Path, err)

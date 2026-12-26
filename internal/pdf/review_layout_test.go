@@ -112,12 +112,12 @@ func TestPriceSheetTaxNoteAtPageBoundaries(t *testing.T) {
 }
 
 func TestReminderRejectsInconsistentSettlementExplanation(t *testing.T) {
-	m := MahnungData{Open: decimal.NewFromInt(80), Paid: decimal.NewFromInt(20),
+	m := MahnungData{Open: decimal.NewFromInt(80), Settled: decimal.NewFromInt(20),
 		SettlementLines: []models.SettlementLine{{Kind: "payment", Label: "Synthetic payment", Amount: decimal.NewFromInt(30)}}}
 	if _, err := RenderMahnung(m); err == nil {
 		t.Fatal("contradictory settlement explanation rendered")
 	}
-	m.SettlementLines[0].Amount = m.Paid
+	m.SettlementLines[0].Amount = m.Settled
 	if _, err := RenderMahnung(m); err != nil {
 		t.Fatal(err)
 	}

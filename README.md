@@ -110,7 +110,7 @@ without a tractor, for work the customer's own tractor pulls.
 - A billing year per neighbour with ledger positions, reversible payment cancellations, carry-forward, members carried over from last year, a closing checklist and archiving.
 - Several immutable invoices per neighbour and year, plus storno, credit notes and payment requests. **Batch issuing** issues a whole year at once and shows what would be issued, blocked or skipped.
 - Austrian VAT modes: small-business exemption (with its turnover ceiling), flat-rate § 22, or standard taxation.
-- PDF, GiroCode (EPC QR) for the open amount on the invoice page and in the PDF, e-mail through a retrying outbox, and validated ebInterface XML.
+- PDF, due date and GiroCode (EPC QR) for the open amount on the invoice page and in the PDF, the same code on reminders, e-mail through a retrying outbox, and validated ebInterface XML.
 - Payments with bank-statement import (camt.052/054, MT940) and IBAN matching, installment plans, Skonto and credit handling. A credit that may already be recorded by hand, or imported from another file format, waits for a decision instead of being booked twice: link it to the recorded payment, which can be undone, or book it as well.
 - Dunning with a recorded ladder, per-neighbour terms, fees, grace periods and batch runs.
 
