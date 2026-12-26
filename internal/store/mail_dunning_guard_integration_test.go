@@ -134,11 +134,12 @@ func TestMailSettlementGuardIntegration(t *testing.T) {
 // waiting mail at once, also if that was queued without a link to its invoice. The
 // new mail is checked like any other, and the older request leaves it alone. A mail
 // stays as it is if it is up to date, being sent or held for another reason, and if the
-// request is part of a batch or comes late, with an older amount.
+// request comes late, with an older amount. A batch replaces it like a single request.
 func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
-	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy"} {
+	for _, name := range []string{"beleg", "mahnung", "beleg unbound legacy", "mahnung unbound legacy", "mahnung batch"} {
 		t.Run(name, func(t *testing.T) {
-			kind, legacy, _ := strings.Cut(name, " ")
+			kind, variant, _ := strings.Cut(name, " ")
+			explicit := variant != "batch"
 			st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 			invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -148,7 +149,7 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				replaced bool
 				err      error
 			}
-			request := func(amount string, explicit bool) result {
+			request := func(amount string) result {
 				open := dec(amount)
 				intent, created, err := st.CreateMailIntent(ctx, store.OutboxMail{
 					Kind: kind, BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
@@ -158,9 +159,9 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				})
 				return result{intent, created, err}
 			}
-			refused := func(why, amount string, explicit bool) {
+			refused := func(why, amount string) {
 				t.Helper()
-				if got := request(amount, explicit); got.err != nil || got.replaced {
+				if got := request(amount); got.err != nil || got.replaced {
 					t.Fatalf("%s replaced the mail: %+v", why, got)
 				}
 			}
@@ -182,20 +183,19 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				}
 			}
 
-			older := request("100", true)
+			older := request("100")
 			if older.err != nil {
 				t.Fatal(older.err)
 			}
 			attempt(older.mail, errors.New("synthetic SMTP unavailable"), store.MailStatusPending, true, "Demand 100")
-			refused("a request for the same amount", "100", true)
-			if legacy != "" {
+			refused("a request for the same amount", "100")
+			if variant == "unbound legacy" {
 				if _, err := pool.ExecContext(ctx, `UPDATE mail_outbox SET invoice_id=NULL,meta=meta-'open_amount' WHERE id=$1`, older.mail.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
 			pay("40")
-			refused("a batch", "60", false)
-			refused("a late request", "100", true)
+			refused("a late request", "100")
 
 			// The request decides by what it finds when it gets hold of the mail.
 			for _, status := range []string{store.MailStatusSending, store.MailStatusHeld} {
@@ -210,7 +210,7 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 				done := make(chan result, 1)
-				go func() { done <- request("60", true) }()
+				go func() { done <- request("60") }()
 				waitForDatabaseBlock(t, ctx, pool, otherPID)
 				if err := other.Commit(); err != nil {
 					t.Fatal(err)
@@ -223,19 +223,18 @@ func TestResendReplacesOutdatedWaitingMailIntegration(t *testing.T) {
 				}
 			}
 
-			newer := request("60", true)
+			newer := request("60")
 			if newer.err != nil || !newer.replaced || newer.mail.ID != older.mail.ID ||
 				newer.mail.Status != store.MailStatusPending || newer.mail.Attempts != 0 {
 				t.Fatalf("the waiting mail was not replaced: %+v", newer)
 			}
 			attempt(older.mail, nil, store.MailStatusPending, false, "")
-			refused("a late request", "100", true)
+			refused("a late request", "100")
 
 			pay("20")
 			attempt(newer.mail, nil, store.MailStatusHeld, true, "")
-			refused("a batch", "40", false)
-			refused("a late request", "60", true)
-			latest := request("40", true)
+			refused("a late request", "60")
+			latest := request("40")
 			if latest.err != nil || !latest.replaced || latest.mail.ID != older.mail.ID {
 				t.Fatalf("the held mail was not replaced: %+v", latest)
 			}
@@ -349,24 +348,24 @@ func TestReminderQueuedAgainByEarlierVersionIntegration(t *testing.T) {
 }
 
 // TestSlowBalanceKeepsOutboxOpenIntegration queues invoice mails while the account
-// cannot be read. Only a request that may replace an outdated mail needs the balance.
+// cannot be read. Only a request that finds an outdated mail needs the balance.
 // It waits, and other mails can be queued in the meantime.
 func TestSlowBalanceKeepsOutboxOpenIntegration(t *testing.T) {
 	st, pool, yearID, neighborID, _ := invoiceFixture(t, false)
 	invoice := issueFixtureInvoice(t, st, yearID, neighborID)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	queue := func(key, amount string, explicit bool) (string, error) {
+	queue := func(key, amount string) (string, error) {
 		open := dec(amount)
 		mail, _, err := st.CreateMailIntent(ctx, store.OutboxMail{
 			Kind: "beleg", BillingYearID: yearID, NeighborID: neighborID, InvoiceID: invoice.ID,
 			Recipient: "synthetic@example.invalid", Subject: "Synthetic", Body: "b", DeliveryKey: key,
-			RetryFailed: explicit, Meta: store.OutboxMeta{OpenAmount: &open},
+			Meta: store.OutboxMeta{OpenAmount: &open},
 		})
 		return mail.Status, err
 	}
 	for _, key := range []string{"waiting", "delivered", "restored"} {
-		if _, err := queue(key, "60", false); err != nil {
+		if _, err := queue(key, "60"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -387,23 +386,20 @@ func TestSlowBalanceKeepsOutboxOpenIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, key, amount string
-		explicit          bool
-		want              string
+		name, key, amount, want string
 	}{
-		{"a batch", "waiting", "100", false, store.MailStatusPending},
-		{"a request for the amount that waits", "waiting", "60", true, store.MailStatusPending},
-		{"the first mail", "first", "100", true, store.MailStatusPending},
-		{"sending a delivered invoice again", "delivered", "100", true, store.MailStatusSent},
-		{"a mail held after a restore", "restored", "100", true, store.MailStatusHeld},
+		{"a request for the amount that waits", "waiting", "60", store.MailStatusPending},
+		{"the first mail", "first", "100", store.MailStatusPending},
+		{"sending a delivered invoice again", "delivered", "100", store.MailStatusSent},
+		{"a mail held after a restore", "restored", "100", store.MailStatusHeld},
 	} {
-		if status, err := queue(tc.key, tc.amount, tc.explicit); err != nil || status != tc.want {
+		if status, err := queue(tc.key, tc.amount); err != nil || status != tc.want {
 			t.Fatalf("%s needs the balance: status=%q err=%v, want %s", tc.name, status, err, tc.want)
 		}
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := queue("waiting", "100", true)
+		_, err := queue("waiting", "100")
 		done <- err
 	}()
 	waitForDatabaseBlock(t, ctx, pool, blockerPID)
@@ -702,6 +698,9 @@ func TestMailDueDateGuardIntegration(t *testing.T) {
 				}
 				if _, created := request("replaced", first); created {
 					t.Fatal("a late request with the old date replaced the waiting mail")
+				}
+				if _, created := request("undated", tc.moved); created {
+					t.Fatal("a mail without a recorded date was replaced although its amount is right")
 				}
 				if sent := deliver(); len(sent) != 2 || !slices.Contains(sent, "due "+tc.moved) || !slices.Contains(sent, "due ") {
 					t.Fatalf("sent %q, want the replaced and the undated mail", sent)

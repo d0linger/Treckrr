@@ -55,8 +55,8 @@ type OutboxMail struct {
 	ClaimedAt     time.Time
 	TerminalAt    time.Time
 	// RetryFailed is a request-only control: an explicit single-recipient resend
-	// may reopen a definitively failed intent, or replace an unsent one that asks
-	// for an outdated amount or date. Batch callers leave it false.
+	// may reopen a definitively failed intent. Batch callers leave it false. Any
+	// request replaces an unsent mail that is outdated, see replacesOutdatedTx.
 	RetryFailed bool
 	// ForceResend is a request-only control for an operator-confirmed resend of an
 	// ambiguous intent. Batch callers must leave it false to avoid duplicates.

@@ -490,7 +490,8 @@ func (s *Server) handleMahnungEmail(w http.ResponseWriter, r *http.Request) {
 // attempts only a newly-created row. The store settles delivery history and
 // outbox state in one transaction; ambiguous SMTP outcomes are never retried.
 // explicitResend is reserved for a single-recipient POST; a batch can never
-// reopen a terminal failed or ambiguous outcome by being submitted twice. It
+// reopen a terminal failed or ambiguous outcome by being submitted twice, but like
+// any request it replaces an unsent reminder that is outdated. It
 // also marks the single-send request path, whose CC copy is sent
 // asynchronously; the batch sends its copies in line with its own deadline.
 func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitResend bool) (string, error) {

@@ -105,18 +105,19 @@ func asksForCurrentTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, erro
 }
 
 // mailOutdated is true for a waiting mail that names another amount or due date than a
-// new request ($3, $5), and for one that is held for that reason ($4). About a mail held
-// after a restore only an operator decides.
+// new request ($3, $5), and for one that is held for that reason ($4). One that records
+// no date is judged by its amount. About a mail held after a restore only an operator
+// decides.
 const mailOutdated = `(status='pending' AND ((meta->>'open_amount')::numeric IS DISTINCT FROM $3
-		                                 OR COALESCE(meta->>'due_on','')<>$5)
+		                                 OR COALESCE(meta->>'due_on'<>$5, false))
 		       OR status='held' AND last_error=$4)`
 
 // replacesOutdatedTx reports whether a request may replace the mail of its delivery key
-// if that is outdated: it must be explicit and name what applies now, or a late one
-// would replace a newer mail. The caller holds the lock on the neighbor, which keeps the
+// if that is outdated: it must name what applies now, or a late one would replace a
+// newer mail. A batch may do so too, as the outdated mail was never sent. The caller holds the lock on the neighbor, which keeps the
 // balance still. It is read only if there is something to replace.
 func replacesOutdatedTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, error) {
-	if !m.RetryFailed || m.InvoiceID == 0 || m.Meta.OpenAmount == nil {
+	if m.InvoiceID == 0 || m.Meta.OpenAmount == nil {
 		return false, nil
 	}
 	_, staleReason := staleMail(m.Kind)
