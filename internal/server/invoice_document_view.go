@@ -59,6 +59,16 @@ func (s *Server) loadInvoiceDocumentView(ctx context.Context, invoice models.Inv
 	return view.withSettlementLines(lines)
 }
 
+// paymentCode is the text of the invoice's GiroCode, the same on its page and in
+// its PDF, or "" for an invoice without one.
+func (v invoiceDocumentView) paymentCode() string {
+	if !v.HasEpcQR {
+		return ""
+	}
+	issuer := v.Invoice.Content.Issuer
+	return epcPayload(issuer.Name, issuer.IBAN, v.Remaining, v.PaymentReference)
+}
+
 // withSettlementLines attaches the invoice's settlement explanation after
 // checking it accounts exactly for AppliedSettlement.
 func (v invoiceDocumentView) withSettlementLines(lines []models.SettlementLine) (invoiceDocumentView, error) {
@@ -94,13 +104,9 @@ func newInvoiceDocumentView(invoice models.Invoice, remaining decimal.Decimal) (
 		id := *invoice.ReferencesInvoiceID
 		invoice.ReferencesInvoiceID = &id
 	}
-	reference := invoice.PaymentReference
-	if reference == "" {
-		reference = invoice.Number
-	}
 	view := invoiceDocumentView{
 		Invoice: invoice, Remaining: remaining, Active: active,
-		PaymentReference: reference,
+		PaymentReference: invoice.TransferReference(),
 		HasEpcQR:         active && remaining.IsPositive() && strings.TrimSpace(content.Issuer.IBAN) != "",
 	}
 	if active {

@@ -117,8 +117,22 @@ func (s *Store) InvoiceDocumentRemaining(ctx context.Context, invoiceID int64) (
 		return decimal.Zero, fmt.Errorf("invoice remaining: begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // read-only; no-op after Commit
+	remaining, err := invoiceRemainingTx(ctx, tx, invoiceID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if err := tx.Commit(); err != nil {
+		return decimal.Zero, fmt.Errorf("invoice remaining: finish: %w", err)
+	}
+	return remaining, nil
+}
+
+// invoiceRemainingTx is InvoiceDocumentRemaining for callers that hold a
+// repeatable-read snapshot or the lock on the neighbor, which every change to an
+// account takes.
+func invoiceRemainingTx(ctx context.Context, tx *sql.Tx, invoiceID int64) (decimal.Decimal, error) {
 	var key accountKey
-	err = tx.QueryRowContext(ctx, `SELECT billing_year_id,neighbor_id FROM invoices
+	err := tx.QueryRowContext(ctx, `SELECT billing_year_id,neighbor_id FROM invoices
 		WHERE id=$1 AND kind='invoice' AND status='issued'`, invoiceID).Scan(&key.yearID, &key.neighborID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return decimal.Zero, ErrNotFound
@@ -132,9 +146,6 @@ func (s *Store) InvoiceDocumentRemaining(ctx context.Context, invoiceID int64) (
 	}
 	for _, invoice := range accounts[key].Invoices {
 		if invoice.InvoiceID == invoiceID {
-			if err := tx.Commit(); err != nil {
-				return decimal.Zero, fmt.Errorf("invoice remaining: finish: %w", err)
-			}
 			return invoice.Remaining, nil
 		}
 	}
@@ -142,7 +153,7 @@ func (s *Store) InvoiceDocumentRemaining(ctx context.Context, invoiceID int64) (
 }
 
 // invoiceAllocationsTx batches all inputs, with zero scope IDs meaning all.
-// Callers hold a repeatable-read snapshot or the canonical account locks.
+// Callers hold a repeatable-read snapshot or the lock on the neighbor.
 func invoiceAllocationsTx(ctx context.Context, tx *sql.Tx, yearID, neighborID int64) (map[accountKey]InvoiceAllocationSummary, error) {
 	inputs, err := allocationInvoiceInputs(ctx, tx, yearID, neighborID)
 	if err != nil {

@@ -112,6 +112,13 @@ func TestInvoiceDocumentViewStates(t *testing.T) {
 			if !tc.invalid && view.HasEpcQR != tc.qr {
 				t.Errorf("QR visible=%v, want %v", view.HasEpcQR, tc.qr)
 			}
+			code := ""
+			if tc.qr {
+				code = "BCD\n002\n1\nSCT\n\nFrozen issuer\nAT611904300234573201\nEUR113.01\n\n\nRF18539007547034"
+			}
+			if got := view.paymentCode(); got != code {
+				t.Errorf("payment code %q, want %q", got, code)
+			}
 		})
 	}
 }

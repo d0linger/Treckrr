@@ -139,7 +139,7 @@ func TestBelegPageRenders(t *testing.T) {
 			{"PaidOn": time.Now(), "Amount": d(300), "Note": "Überweisung"},
 		},
 		"HasInvoice": true, "Rechnung": true,
-		"Invoice": map[string]any{"Number": "2026-014", "IssuedOn": time.Now()},
+		"Invoice": models.Invoice{Number: "2026-014", IssuedOn: time.Now()},
 		"Company": map[string]any{"Name": "Hof Bergmann", "Address": "Feldweg 3\n4780", "TaxID": "ATU123",
 			"TaxNote": "§ 22 UStG", "TaxMode": "regel", "VATRate": d(13)},
 		// Frozen §11 legal fields — deliberately DISTINCT from the live Company/Neighbor
@@ -198,6 +198,7 @@ func TestBelegPageRenders(t *testing.T) {
 		"UID/Steuernummer des Empfängers erforderlich", // soft § 11 reminder
 		"Freie Sonderleistung",                         // note used instead of "Sonstige"
 		"Aktuelle Katalog-Referenzwerte; gebuchte Verrechnungssätze stehen in den Positionen.",
+		"unter Angabe der Referenz <strong>2026-014</strong>",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("beleg HTML missing %q", want)

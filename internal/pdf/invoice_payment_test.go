@@ -185,6 +185,13 @@ func TestRenderInvoiceWithPaymentStatusValidation(t *testing.T) {
 		{name: "subcent remainder", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) { s.Remaining = decimal.RequireFromString("1.001") }},
 		{name: "canceled demand", mutate: func(iv **models.Invoice, _ *InvoicePaymentStatus) { (*iv).Status = "canceled" }},
 		{name: "negative historical demand", mutate: func(iv **models.Invoice, _ *InvoicePaymentStatus) { (*iv).Content.Gross = decimal.NewFromInt(-1) }},
+		{name: "code without open amount", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) {
+			s.Remaining, s.PaymentCode = decimal.Zero, payCodeText
+		}},
+		{name: "code without account", mutate: func(iv **models.Invoice, s *InvoicePaymentStatus) {
+			(*iv).Content.Issuer.IBAN, s.PaymentCode = " ", payCodeText
+		}},
+		{name: "code too long to print", mutate: func(_ **models.Invoice, s *InvoicePaymentStatus) { s.PaymentCode = strings.Repeat("ä", 3000) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

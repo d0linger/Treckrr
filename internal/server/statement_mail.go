@@ -101,7 +101,7 @@ func (s *Server) handleNeighborOverviewEmail(w http.ResponseWriter, r *http.Requ
 	}
 	status := intent.Status
 	if created {
-		status, err = s.store.AttemptMail(r.Context(), intent.ID,
+		status, created, err = s.store.AttemptMail(r.Context(), intent,
 			func(ctx context.Context, messageID, to, subject, body, attName, attType string, attData []byte) error {
 				return mail.SendWithMessageID(ctx, s.cfg, to, subject, body, []mail.Attachment{{
 					Filename: attName, ContentType: attType, Data: attData,

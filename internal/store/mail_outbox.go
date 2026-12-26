@@ -21,8 +21,9 @@ const (
 	MailStatusSent      = "sent"
 	MailStatusFailed    = "failed"
 	MailStatusAmbiguous = "ambiguous"
-	// MailStatusHeld parks an intent that a backup restore brought back as
-	// pending or sending. It is never delivered until an operator releases it.
+	// MailStatusHeld parks an intent that a backup restore brought back
+	// unfinished, or whose content is out of date. It is never delivered until an
+	// operator releases it or, if only outdated, sends the document again.
 	MailStatusHeld    = "held"
 	mailQueueMaxRows  = 1_000
 	mailQueueMaxBytes = 256 << 20
@@ -54,7 +55,8 @@ type OutboxMail struct {
 	ClaimedAt     time.Time
 	TerminalAt    time.Time
 	// RetryFailed is a request-only control: an explicit single-recipient resend
-	// may reopen a definitively failed intent. Batch callers leave it false.
+	// may reopen a definitively failed intent, or replace an unsent one that asks
+	// for an outdated amount. Batch callers leave it false.
 	RetryFailed bool
 	// ForceResend is a request-only control for an operator-confirmed resend of an
 	// ambiguous intent. Batch callers must leave it false to avoid duplicates.
@@ -68,11 +70,13 @@ type OutboxMail struct {
 
 // OutboxMeta is the per-kind bookkeeping payload (see OutboxMail.Meta).
 type OutboxMeta struct {
-	Stage         int              `json:"stage,omitempty"`
-	Fee           decimal.Decimal  `json:"fee,omitempty"`
-	GraceUntil    time.Time        `json:"grace_until,omitempty"`
-	InvoiceNumber string           `json:"invoice_number,omitempty"`
-	OpenAmount    *decimal.Decimal `json:"open_amount,omitempty"`
+	Stage         int             `json:"stage,omitempty"`
+	Fee           decimal.Decimal `json:"fee,omitempty"`
+	GraceUntil    time.Time       `json:"grace_until,omitempty"`
+	InvoiceNumber string          `json:"invoice_number,omitempty"`
+	// OpenAmount is what the invoice or reminder asks for. The mail is held if the
+	// invoice has another open amount by the time it is sent.
+	OpenAmount *decimal.Decimal `json:"open_amount,omitempty"`
 }
 
 // outboxMaxAttempts is how often a parked mail is retried before it is marked
@@ -120,6 +124,14 @@ func defaultMessageID(m OutboxMail) string {
 	return mail.StableMessageID("", m.Recipient, m.Subject, m.Body, atts)
 }
 
+// mailOfKey finds the mail that counts for a delivery key ($1) and its invoice ($2).
+// Earlier versions left a reminder without a link to its invoice as it was and queued
+// the next one under a longer key. The later one counts, whatever became of the first.
+const mailOfKey = `
+		  FROM mail_outbox
+		 WHERE delivery_key=$1 OR invoice_id=$2 AND starts_with(delivery_key, $1 || ':verified:')
+		 ORDER BY id DESC LIMIT 1`
+
 // CreateMailIntent persists a message before SMTP is attempted. DeliveryKey is
 // unique: a repeated request returns the existing intent and never creates a
 // second independently deliverable row. Explicit single-recipient actions may
@@ -139,8 +151,9 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 		m.DeliveryKey = defaultDeliveryKey(m, meta)
 	}
 	requestedMessageID := m.MessageID
+	_, staleReason := staleMail(m.Kind)
 	var storedInvoiceID int64
-	var previousError string
+	var outdated bool
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return OutboxMail{}, false, err
@@ -163,46 +176,36 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			return OutboxMail{}, false, ErrNotFound
 		}
 	}
+	// Before the lock on the queue, so that a slow balance holds up no other mail.
+	mayReplace, err := replacesOutdatedTx(ctx, tx, m)
+	if err != nil {
+		return OutboxMail{}, false, err
+	}
 	// Serialize admission across replicas so two concurrent inserts cannot both
 	// observe the last free slot/byte budget. Return an existing idempotent intent
-	// before applying capacity limits: repeated requests add no storage.
+	// before applying capacity limits: repeated requests add no storage. Its row
+	// stays locked, so no sender claims a mail while it is being replaced.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, mailQueueLockKey); err != nil {
 		return OutboxMail{}, false, err
 	}
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), last_error
-		  FROM mail_outbox WHERE delivery_key=$1`, m.DeliveryKey).
-		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &previousError)
+		SELECT id, status, attempts, message_id, COALESCE(invoice_id,0), `+mailOutdated+mailOfKey+` FOR UPDATE`,
+		m.DeliveryKey, nullable(m.InvoiceID), m.Meta.OpenAmount, staleReason).
+		Scan(&m.ID, &m.Status, &m.Attempts, &m.MessageID, &storedInvoiceID, &outdated)
 	if err == nil {
 		if storedInvoiceID != 0 && storedInvoiceID != m.InvoiceID {
 			return OutboxMail{}, false, ErrIdempotencyConflict
 		}
-		if storedInvoiceID == 0 && m.InvoiceID > 0 && m.Kind == "mahnung" &&
-			m.RetryFailed && m.Status == MailStatusHeld && previousError == staleDunningMailReason && m.Meta.OpenAmount != nil {
-			// Keep unbound historical bytes/history untouched. A verified new
-			// demand has a stable generation key, so repeated requests coalesce.
-			m.DeliveryKey += fmt.Sprintf(":verified:%d:%s", m.ID, m.Meta.OpenAmount.StringFixed(2))
-			m.ID, m.Status, m.Attempts, m.MessageID = 0, "", 0, requestedMessageID
-			if err := tx.Commit(); err != nil {
-				return OutboxMail{}, false, err
-			}
-			return s.CreateMailIntent(ctx, m)
+		replace := false
+		switch m.Status {
+		case MailStatusPending, MailStatusHeld:
+			replace = mayReplace && outdated
+		case MailStatusFailed:
+			replace = m.RetryFailed
+		case MailStatusAmbiguous:
+			replace = m.ForceResend
 		}
-		// Never retroactively attribute an unbound historical delivery.
-		m.InvoiceID = storedInvoiceID
-		reopenStatus := ""
-		switch {
-		case m.RetryFailed && m.Status == MailStatusFailed:
-			reopenStatus = MailStatusFailed
-		case m.ForceResend && m.Status == MailStatusAmbiguous:
-			reopenStatus = MailStatusAmbiguous
-		case m.RetryFailed && m.Status == MailStatusHeld && m.Kind == "mahnung" &&
-			previousError == staleDunningMailReason && m.Meta.OpenAmount != nil:
-			// An explicit new reminder replaces a stale unsent demand. Restore
-			// quarantine and ambiguous deliveries keep their separate controls.
-			reopenStatus = MailStatusHeld
-		}
-		if reopenStatus != "" {
+		if replace {
 			var queueRows, payloadBytes int64
 			if err := tx.QueryRowContext(ctx, `
 				SELECT count(*), COALESCE(sum(octet_length(att_data)),0)
@@ -216,16 +219,18 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 				return OutboxMail{}, false, fmt.Errorf("%w: rows=%d, attachment_bytes=%d",
 					ErrMailQueueCapacity, queueRows, payloadBytes)
 			}
+			// The new content belongs to the invoice of this request, also if the mail
+			// dates from before deliveries were linked to their invoice.
 			m.MessageID = requestedMessageID
 			err := tx.QueryRowContext(ctx, `
 				UPDATE mail_outbox
 				   SET recipient=$2, subject=$3, body=$4, att_name=$5, att_type=$6,
 				       att_data=$7, meta=$8, message_id=$9, status='pending', attempts=0,
 				       next_attempt_at=now(), claimed_at=NULL, terminal_at=NULL,
-				       sent_at=NULL, redacted_at=NULL, held_at=NULL, last_error='', invoice_id=$11
-				 WHERE id=$1 AND status=$10
+				       sent_at=NULL, redacted_at=NULL, held_at=NULL, last_error='', invoice_id=$10
+				 WHERE id=$1
 				 RETURNING status, attempts`, m.ID, m.Recipient, m.Subject, m.Body,
-				m.AttName, m.AttType, m.AttData, meta, m.MessageID, reopenStatus, nullable(m.InvoiceID)).
+				m.AttName, m.AttType, m.AttData, meta, m.MessageID, nullable(m.InvoiceID)).
 				Scan(&m.Status, &m.Attempts)
 			if err != nil {
 				return OutboxMail{}, false, err
@@ -235,6 +240,8 @@ func (s *Store) CreateMailIntent(ctx context.Context, m OutboxMail) (OutboxMail,
 			}
 			return m, true, nil
 		}
+		// Never retroactively attribute an unbound historical delivery.
+		m.InvoiceID = storedInvoiceID
 		if err := tx.Commit(); err != nil {
 			return OutboxMail{}, false, err
 		}
@@ -300,11 +307,16 @@ func (s *Store) PendingMailCount(ctx context.Context) (int64, error) {
 }
 
 // perMailBudget bounds ONE outbox delivery: the SMTP dial+dialog budget
-// (10s+18s in mail.Send) plus the bookkeeping writes. Detached from the tick's
-// context on purpose — the old shared 1-minute tick budget could expire
-// between a successful SMTP dialog and the status='sent' UPDATE, leaving the
-// row pending and the neighbor with a duplicate invoice on every later tick.
+// (10s+18s in mail.Send) plus the check before it and the bookkeeping writes.
+// Detached from the tick's context on purpose — the old shared 1-minute tick
+// budget could expire between a successful SMTP dialog and the status='sent'
+// UPDATE, leaving the row pending and the neighbor with a duplicate invoice on
+// every later tick.
 const perMailBudget = 45 * time.Second
+
+// mailCheckBudget bounds one check of mailIntentCurrent. A check that hangs thus
+// leaves time to record the attempt as failed.
+const mailCheckBudget = 10 * time.Second
 
 // MailDeliveryBudget is the bound on one synchronous delivery attempt
 // (AttemptMail), exported so request handlers can size their write deadline.

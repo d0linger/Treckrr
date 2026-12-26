@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -10,11 +12,26 @@ import (
 
 var errStaleMail = errors.New("delivery intent is no longer current")
 
-const staleDunningMailReason = "Zahlungsstand der Mahnung veraltet; bitte eine neue Mahnung erstellen."
+// staleMail returns the audit action and the reason for holding a mail of this
+// kind. The reason also marks the mail as one that a new invoice or reminder may
+// replace, see mailOutdated.
+func staleMail(kind string) (action, reason string) {
+	switch kind {
+	case "digest":
+		return "mail_held_stale_digest", "Empfang der Wochenübersicht für diese Adresse nicht mehr freigegeben."
+	case "beleg":
+		return "mail_held_stale_invoice", "Zahlungsstand der Rechnung veraltet oder Rechnung storniert; eine gültige Rechnung bitte erneut senden."
+	default:
+		return "mail_held_stale_reminder", "Zahlungsstand der Mahnung veraltet; bitte eine neue Mahnung erstellen."
+	}
+}
 
-// mailIntentCurrent rechecks the digest recipient or reminder balance at claim
-// time and just before SMTP DATA, including for manual retries.
+// mailIntentCurrent rechecks the digest recipient or the open amount that a
+// reminder or an invoice asks for, at claim time and just before SMTP DATA,
+// including for manual retries.
 func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, mailCheckBudget)
+	defer cancel()
 	if m.Kind == "digest" {
 		// Weekly digest keys, including historical ones, bind an intent to
 		// the original user and week. Never infer ownership from an address.
@@ -32,36 +49,65 @@ func (s *Store) mailIntentCurrent(ctx context.Context, m OutboxMail) (bool, erro
 			userID, m.Recipient).Scan(&current)
 		return current, err
 	}
-	if m.Kind != "mahnung" {
+	switch m.Kind {
+	case "mahnung":
+		if m.InvoiceID <= 0 || m.NeighborID <= 0 || m.BillingYearID <= 0 ||
+			m.Meta.OpenAmount == nil || !m.Meta.OpenAmount.IsPositive() || !m.Meta.Fee.IsZero() {
+			return false, nil
+		}
+	case "beleg":
+		// Queued before invoice mails recorded their invoice and its open amount:
+		// nothing to compare.
+		if m.InvoiceID <= 0 || m.Meta.OpenAmount == nil {
+			return true, nil
+		}
+	default:
 		return true, nil
 	}
-	if m.InvoiceID <= 0 || m.NeighborID <= 0 || m.BillingYearID <= 0 ||
-		m.Meta.OpenAmount == nil || !m.Meta.OpenAmount.IsPositive() || !m.Meta.Fee.IsZero() {
-		return false, nil
-	}
-	account, err := s.AccountInvoiceAllocations(ctx, m.BillingYearID, m.NeighborID)
+	open, err := s.InvoiceDocumentRemaining(ctx, m.InvoiceID)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
+		return false, fmt.Errorf("offener Betrag nicht lesbar: %w", err)
+	}
+	return open.Equal(*m.Meta.OpenAmount), nil
+}
+
+// mailOutdated is true for a waiting mail that asks for another amount than a new
+// request ($3), and for one that is held for that reason ($4). About a mail held after a
+// restore only an operator decides.
+const mailOutdated = `(status='pending' AND (meta->>'open_amount')::numeric IS DISTINCT FROM $3
+		       OR status='held' AND last_error=$4)`
+
+// replacesOutdatedTx reports whether a request may replace the mail of its delivery key
+// if that is outdated: it must be explicit and ask for what is open now, or a late one
+// would replace a newer mail. The caller holds the lock on the neighbor, which keeps the
+// balance still. It is read only if there is something to replace.
+func replacesOutdatedTx(ctx context.Context, tx *sql.Tx, m OutboxMail) (bool, error) {
+	if !m.RetryFailed || m.InvoiceID == 0 || m.Meta.OpenAmount == nil {
+		return false, nil
+	}
+	_, staleReason := staleMail(m.Kind)
+	var outdated bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT `+mailOutdated+mailOfKey,
+		m.DeliveryKey, m.InvoiceID, m.Meta.OpenAmount, staleReason).Scan(&outdated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !outdated {
 		return false, err
 	}
-	for _, invoice := range account.Invoices {
-		if invoice.InvoiceID == m.InvoiceID {
-			return invoice.Remaining.IsPositive() && invoice.Remaining.Equal(*m.Meta.OpenAmount), nil
-		}
-	}
-	return false, nil
+	open, err := invoiceRemainingTx(ctx, tx, m.InvoiceID)
+	return err == nil && open.Equal(*m.Meta.OpenAmount), err
 }
 
 // holdStaleMail keeps the original payload and identity for inspection.
 // Only the current owner may hold a sending attempt; a concurrent sender is
 // never changed by a pre-claim check.
 func (s *Store) holdStaleMail(ctx context.Context, m OutboxMail, expected string, attemptSeq int) (string, error) {
-	action, reason := "mail_held_stale_reminder", staleDunningMailReason
-	if m.Kind == "digest" {
-		action, reason = "mail_held_stale_digest", "Empfang der Wochenübersicht für diese Adresse nicht mehr freigegeben."
-	}
+	action, reason := staleMail(m.Kind)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err

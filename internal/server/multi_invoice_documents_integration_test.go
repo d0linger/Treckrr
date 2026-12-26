@@ -239,7 +239,8 @@ func TestMultipleInvoiceDocumentIsolationIntegration(t *testing.T) {
 	if reference == "" {
 		reference = first.Number
 	}
-	expectedQR, err := qrPNG(epcPayload(first.Content.Issuer.Name, first.Content.Issuer.IBAN, remaining, reference))
+	payCode := epcPayload(first.Content.Issuer.Name, first.Content.Issuer.IBAN, remaining, reference)
+	expectedQR, err := qrPNG(payCode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +293,14 @@ func TestMultipleInvoiceDocumentIsolationIntegration(t *testing.T) {
 	if !bytes.Equal(get(public, portalPath+"/epc-qr.png", 200), expectedQR) {
 		t.Fatal("public QR differs from selected document QR")
 	}
+	for name, data := range map[string][]byte{
+		"operator": get(e.client, fmt.Sprintf("/neighbors/%d/beleg.pdf", nid)+selectedQuery, 200),
+		"public":   get(public, portalPath+"/invoice.pdf", 200),
+	} {
+		if code, err := pdftext.FindCode(data); err != nil || code == nil || !code.Says(payCode) {
+			t.Fatalf("%s PDF: %v, error %v; want the code of the page", name, code, err)
+		}
+	}
 	e.post(portalPath+"/feedback", url.Values{"status": {"confirmed"}, "invoice_id": {itoa64(second.ID)}})
 	feedback, err := e.st.ListBelegFeedback(e.ctx, nid, yid)
 	if err != nil || len(feedback) != 1 || feedback[0].InvoiceID != first.ID {
@@ -322,7 +331,7 @@ func TestMultipleInvoiceDocumentIsolationIntegration(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create isolated delivery: %v", err)
 	}
-	status, err := e.st.AttemptMail(e.ctx, intent.ID,
+	status, _, err := e.st.AttemptMail(e.ctx, intent,
 		func(context.Context, string, string, string, string, string, string, []byte) error { return nil })
 	if err != nil || status != store.MailStatusSent {
 		t.Fatalf("complete isolated delivery: status=%s err=%v", status, err)
@@ -346,6 +355,9 @@ func TestMultipleInvoiceDocumentIsolationIntegration(t *testing.T) {
 	canceledText, err := pdftext.Text(canceledPDF)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if code, err := pdftext.FindCode(canceledPDF); err != nil || code != nil {
+		t.Fatalf("canceled PDF: %v, error %v; want no code", code, err)
 	}
 	if !strings.Contains(canceledText, "Storniert - keine Zahlung erforderlich.") ||
 		!strings.Contains(canceledText, "ONLY DOCUMENT A") {

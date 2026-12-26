@@ -59,22 +59,38 @@ func scanOutboxMail(row rowScanner) (OutboxMail, error) {
 
 // AttemptMail immediately attempts a newly created durable intent. Callers must
 // use CreateMailIntent's created result as the gate so duplicate requests cannot
-// bypass retry backoff.
-func (s *Store) AttemptMail(ctx context.Context, id int64,
+// bypass retry backoff. The Message-ID tells whether the mail still has the content
+// of this request. If a later one has replaced it, the attempt is left to that
+// request: own is false, and status is that of the newer mail.
+func (s *Store) AttemptMail(ctx context.Context, intent OutboxMail,
 	send MailSender,
-) (string, error) {
+) (status string, own bool, err error) {
+	m, err := s.outboxMail(ctx, intent.ID)
+	if err != nil {
+		return "", false, err
+	}
+	if m.MessageID == intent.MessageID {
+		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), perMailBudget)
+		defer cancel()
+		status, attempted, err := s.processOneOutboxMail(mctx, m, false, send)
+		if err != nil || attempted {
+			return status, attempted, err
+		}
+		// It is held, or another sender or request was faster.
+		if m, err = s.outboxMail(mctx, intent.ID); err != nil {
+			return "", false, err
+		}
+	}
+	return m.Status, m.MessageID == intent.MessageID, nil
+}
+
+func (s *Store) outboxMail(ctx context.Context, id int64) (OutboxMail, error) {
 	m, err := scanOutboxMail(s.db.QueryRowContext(ctx,
 		`SELECT `+outboxSelectColumns+` FROM mail_outbox WHERE id=$1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return OutboxMail{}, ErrNotFound
 	}
-	if err != nil {
-		return "", err
-	}
-	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), perMailBudget)
-	defer cancel()
-	status, _, err := s.processOneOutboxMail(mctx, m, false, send)
-	return status, err
+	return m, err
 }
 
 // ProcessMailOutbox delivers due pending intents. Ambiguous deliveries are
@@ -235,11 +251,8 @@ func (s *Store) ProcessMailOutbox(ctx context.Context,
 func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly bool,
 	send MailSender,
 ) (status string, attempted bool, err error) {
-	current, err := s.mailIntentCurrent(ctx, m)
-	if err != nil {
-		return "", false, err
-	}
-	if !current {
+	current, checkErr := s.mailIntentCurrent(ctx, m)
+	if checkErr == nil && !current {
 		status, err := s.holdStaleMail(ctx, m, MailStatusPending, 0)
 		return status, false, err
 	}
@@ -280,6 +293,11 @@ func (s *Store) processOneOutboxMail(ctx context.Context, m OutboxMail, dueOnly 
 	}
 	if err := tx.Commit(); err != nil {
 		return "", false, err
+	}
+	if checkErr != nil {
+		// A mail that cannot be checked is not sent. As a failed attempt it waits for
+		// its next turn, instead of stopping the mails behind it on every run.
+		return s.settleRejected(ctx, m, attempts, attemptSeq, checkErr)
 	}
 
 	// Mark the claim as "DATA started" right before the SMTP DATA command. If

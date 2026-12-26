@@ -358,14 +358,15 @@ func TestMailIntentIdempotencyAndAmbiguityIntegration(t *testing.T) {
 		t.Fatalf("durable intents = %d, want 1", count)
 	}
 
-	status, err := st.AttemptMail(ctx, id,
+	intent := store.OutboxMail{ID: id, MessageID: "<it-idempotent@example.invalid>"}
+	status, _, err := st.AttemptMail(ctx, intent,
 		func(context.Context, string, string, string, string, string, string, []byte) error {
 			return mail.Ambiguous(errors.New("final SMTP reply lost"))
 		})
 	if err != nil || status != store.MailStatusAmbiguous {
 		t.Fatalf("ambiguous attempt: status=%q err=%v", status, err)
 	}
-	status, err = st.AttemptMail(ctx, id,
+	status, _, err = st.AttemptMail(ctx, intent,
 		func(context.Context, string, string, string, string, string, string, []byte) error {
 			t.Fatal("ambiguous delivery must never be retried")
 			return nil
@@ -411,7 +412,7 @@ func TestAttemptMailSettlesAfterCallerCancellationIntegration(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create intent: created=%v err=%v", created, err)
 	}
-	status, err := st.AttemptMail(ctx, intent.ID,
+	status, _, err := st.AttemptMail(ctx, intent,
 		func(sendCtx context.Context, _, _, _, _, _, _ string, _ []byte) error {
 			cancel()
 			if err := sendCtx.Err(); err != nil {

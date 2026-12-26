@@ -29,12 +29,12 @@ func (s *Server) documents() documentService {
 	return documentService{smtpFrom: s.cfg.SMTPFrom}
 }
 
-// invoicePDF renders the frozen invoice with the view's dated payment status
-// and per-invoice settlement lines appended.
+// invoicePDF renders the frozen invoice with the view's dated payment status,
+// per-invoice settlement lines and payment QR code appended.
 func (documentService) invoicePDF(view invoiceDocumentView) ([]byte, error) {
 	blob, err := pdf.RenderInvoiceWithPaymentStatus(&view.Invoice, pdf.InvoicePaymentStatus{
 		AsOf: view.SettlementAsOf, Remaining: view.Remaining,
-		Lines: view.SettlementLines,
+		Lines: view.SettlementLines, PaymentCode: view.paymentCode(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("render invoice pdf: %w", err)
@@ -103,6 +103,7 @@ func (s documentService) invoiceMail(
 			Kind: "beleg", NeighborID: neighbor.ID, BillingYearID: yearID, InvoiceID: invoice.ID,
 			Recipient: neighbor.Email, Subject: subject, Body: body,
 			AttName: attachment.Filename, AttType: attachment.ContentType, AttData: attachment.Data,
+			Meta: store.OutboxMeta{OpenAmount: &view.Remaining},
 			DeliveryKey: fmt.Sprintf("beleg:%d:%s", invoice.ID,
 				strings.ToLower(strings.TrimSpace(neighbor.Email))),
 			MessageID: messageID, RetryFailed: true, ForceResend: true,

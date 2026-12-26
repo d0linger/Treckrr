@@ -9,7 +9,7 @@ import (
 )
 
 // heldMailFlash explains why a send request found its intent parked.
-const heldMailFlash = "Diese E-Mail wurde angehalten und wird nicht automatisch gesendet. Bitte den Grund im Mailausgang prüfen. Bei veraltetem Zahlungsstand eine neue Mahnung erstellen."
+const heldMailFlash = "Diese E-Mail wurde angehalten und wird nicht automatisch gesendet. Bitte den Grund im Mailausgang prüfen. Bei veraltetem Zahlungsstand die Rechnung erneut senden oder eine neue Mahnung erstellen."
 
 // heldMailListLimit bounds the held-mail table on the backup page.
 const heldMailListLimit = 100

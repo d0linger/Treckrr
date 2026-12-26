@@ -41,7 +41,7 @@ func (s *Store) HoldMailOnRecovery(ctx context.Context) error {
 //  2. Migrate — re-apply whatever the backup lacked (forward-only; a backup NEWER
 //     than this binary is left as-is, there is no matching migration to apply).
 //  3. Invalidate restored sessions and pending WebAuthn ceremonies, and hold
-//     every restored pending/sending outbox mail for operator release: it may
+//     every restored unfinished outbox mail for operator release: it may
 //     already have been delivered after the backup was taken (HeldMailCount).
 //  4. Backfill invoice snapshots — the same idempotent step run at boot, so a
 //     restored pre-Festschreibung backup gets its frozen snapshots without a

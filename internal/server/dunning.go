@@ -512,7 +512,7 @@ func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitRes
 	}
 	status := intent.Status
 	if created {
-		status, err = s.store.AttemptMail(ctx, intent.ID,
+		status, created, err = s.store.AttemptMail(ctx, intent,
 			func(sendCtx context.Context, messageID, to, subject, body, attName, attType string, attData []byte) error {
 				return mail.SendWithMessageID(sendCtx, s.cfg, to, subject, body, []mail.Attachment{{
 					Filename: attName, ContentType: attType, Data: attData,

@@ -27,6 +27,9 @@ type InvoicePaymentStatus struct {
 	AsOf      time.Time
 	Remaining decimal.Decimal
 	Lines     []models.SettlementLine
+	// PaymentCode is the text of the QR code that pays Remaining to the issuer;
+	// empty prints no code.
+	PaymentCode string
 }
 
 // money formats a decimal in German notation with a trailing € (e.g. 1.234,56 €).
@@ -100,6 +103,9 @@ func RenderInvoiceWithPaymentStatus(iv *models.Invoice, status InvoicePaymentSta
 	}
 	if iv.Status == "canceled" && !status.Remaining.IsZero() {
 		return nil, fmt.Errorf("canceled invoice must not request a payment")
+	}
+	if status.PaymentCode != "" && (!status.Remaining.IsPositive() || strings.TrimSpace(iv.Content.Issuer.IBAN) == "") {
+		return nil, fmt.Errorf("invoice payment code requires an open amount and an issuer account")
 	}
 	applied := decimal.Zero
 	if iv.Status == "issued" {
@@ -453,10 +459,9 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 	}
 	height := 132.0
 	if hasPayment && hasIBAN {
-		height += 32
-		if strings.TrimSpace(iv.PaymentReference) != "" {
-			height += 16
-		}
+		// Also enough for the payment code beside these lines, which ends 175
+		// points into the block. So the code never costs another page.
+		height += 48
 	}
 	if hasSkonto {
 		height += 16
@@ -490,15 +495,22 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 			y += 16
 		}
 	}
+	if status.PaymentCode != "" {
+		if err := drawPayCode(pdf, status.PaymentCode, pageW-marginR-payCodeSize, y+3); err != nil {
+			return fmt.Errorf("invoice payment code: %w", err)
+		}
+	}
 	gtext(pdf, marginL, y, 8.5, false, "Ergänzung zum unveränderten Rechnungsinhalt; Stand zum angegebenen Datum.")
 	y += 18
 	if hasPayment && hasIBAN {
 		gtext(pdf, marginL, y, 9.5, false, "IBAN "+c.Issuer.IBAN)
 		y += 16
-		if strings.TrimSpace(iv.PaymentReference) != "" {
-			gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+iv.PaymentReference)
-			y += 16
-		}
+		gtext(pdf, marginL, y, 9.5, false, "Verwendungszweck: "+iv.TransferReference())
+		y += 16
+	}
+	if status.PaymentCode != "" {
+		gtext(pdf, marginL, y, 9.5, false, "Oder den QR-Code mit der Banking-App scannen.")
+		y += 16
 	}
 	if hasSkonto {
 		// Terms stay visible as frozen, including after settlement or cancellation.

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// HeldMail is the admin-panel view of one outbox intent parked after a restore.
+// HeldMail is the admin-panel view of one held outbox intent.
 // It deliberately omits the body and attachment bytes.
 type HeldMail struct {
 	ID        int64
@@ -24,14 +24,16 @@ type HeldMail struct {
 // holdOutboxAfterRestoreTx parks every non-terminal intent that came back with
 // a restored backup. The backup cannot know whether such a mail was delivered
 // after it was taken: sending it again could mean a second invoice or Mahnung
-// for a neighbor, so an operator must release or discard each one.
+// for a neighbor, so an operator must release or discard each one. That includes
+// mails that were already held: a current version may have replaced them since.
+// heldMailLimit starts anew for them, or they could expire before the decision.
 func holdOutboxAfterRestoreTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE mail_outbox
 		   SET last_error='Nach Wiederherstellung angehalten (Status vorher: ' || status || ')'
 		                  || CASE WHEN last_error='' THEN '' ELSE ' · ' || last_error END,
 		       status='held', held_at=now(), claimed_at=NULL, delivery_phase=NULL
-		 WHERE status IN ('pending','sending')`)
+		 WHERE status IN ('pending','sending','held')`)
 	if err != nil {
 		return 0, err
 	}
@@ -109,7 +111,7 @@ func (s *Store) DiscardHeldMail(ctx context.Context, id int64) (HeldMail, error)
 	return s.settleHeldMail(ctx, id, `
 		UPDATE mail_outbox
 		   SET status='failed', held_at=NULL, terminal_at=now(),
-		       last_error='Nach Wiederherstellung verworfen (nicht gesendet)'
+		       last_error='Manuell verworfen (nicht gesendet)'
 		 WHERE id=$1 AND status='held'
 		 RETURNING id, kind, recipient, subject, attempts, created_at, now(), last_error`,
 		"mail_held_discarded", "verworfen, nicht gesendet")

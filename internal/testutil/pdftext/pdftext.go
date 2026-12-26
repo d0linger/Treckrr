@@ -49,13 +49,9 @@ func Text(data []byte) (string, error) {
 // Extract decodes the actual page streams through the embedded font CMaps.
 // Unsupported or incomplete documents fail instead of silently losing text.
 func Extract(data []byte) ([]Run, error) {
-	if !bytes.HasPrefix(data, []byte("%PDF-")) {
-		return nil, fmt.Errorf("pdftext: missing PDF header")
-	}
-	matches := objectsRE.FindAllSubmatch(data, -1)
-	objects := make(map[string][]byte, len(matches))
-	for _, match := range matches {
-		objects[string(match[1])] = match[2]
+	objects, pages, err := parse(data)
+	if err != nil {
+		return nil, err
 	}
 	fonts := make(map[string]map[string]string)
 	for _, match := range fontRE.FindAllSubmatch(data, -1) {
@@ -79,38 +75,55 @@ func Extract(data []byte) ([]Run, error) {
 		fonts[string(match[1])] = glyphs
 	}
 	runs := []Run{}
-	page := 0
-	for _, object := range matches {
-		if !pageRE.Match(object[2]) {
-			continue
+	for i, stream := range pages {
+		texts := textRE.FindAllSubmatch(stream, -1)
+		if len(texts) != bytes.Count(stream, []byte("BT\n")) {
+			return nil, fmt.Errorf("pdftext: unsupported text operation on page %d", i+1)
 		}
-		page++
-		contents := contentRE.FindSubmatch(object[2])
-		if contents == nil {
-			return nil, fmt.Errorf("pdftext: page %d has no content", page)
-		}
-		for _, ref := range refRE.FindAllSubmatch(contents[1], -1) {
-			stream, err := decodedStream(objects[string(ref[1])])
+		for _, text := range texts {
+			run, err := decodeRun(text, fonts[string(text[3])], i+1)
 			if err != nil {
 				return nil, err
 			}
-			texts := textRE.FindAllSubmatch(stream, -1)
-			if len(texts) != bytes.Count(stream, []byte("BT\n")) {
-				return nil, fmt.Errorf("pdftext: unsupported text operation on page %d", page)
-			}
-			for _, text := range texts {
-				run, err := decodeRun(text, fonts[string(text[3])], page)
-				if err != nil {
-					return nil, err
-				}
-				runs = append(runs, run)
-			}
+			runs = append(runs, run)
 		}
 	}
 	if len(runs) == 0 {
 		return nil, fmt.Errorf("pdftext: no text found")
 	}
 	return runs, nil
+}
+
+// parse returns the objects of a document by number, and the decoded drawing
+// operations of every page.
+func parse(data []byte) (objects map[string][]byte, pages [][]byte, err error) {
+	if !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return nil, nil, fmt.Errorf("pdftext: missing PDF header")
+	}
+	matches := objectsRE.FindAllSubmatch(data, -1)
+	objects = make(map[string][]byte, len(matches))
+	for _, match := range matches {
+		objects[string(match[1])] = match[2]
+	}
+	for _, object := range matches {
+		if !pageRE.Match(object[2]) {
+			continue
+		}
+		contents := contentRE.FindSubmatch(object[2])
+		if contents == nil {
+			return nil, nil, fmt.Errorf("pdftext: page %d has no content", len(pages)+1)
+		}
+		var page []byte
+		for _, ref := range refRE.FindAllSubmatch(contents[1], -1) {
+			stream, err := decodedStream(objects[string(ref[1])])
+			if err != nil {
+				return nil, nil, err
+			}
+			page = append(page, stream...)
+		}
+		pages = append(pages, page)
+	}
+	return objects, pages, nil
 }
 
 func decodedStream(object []byte) ([]byte, error) {
