@@ -220,19 +220,11 @@ func (s *Server) buildMahnungData(r *http.Request, neighborID, yearID int64, sta
 	if err != nil {
 		return nil, false, err
 	}
-	return s.buildMahnungDataWith(r, neighborID, stage, company, year)
-}
-
-// buildMahnungDataWith is buildMahnungData with the loop-invariant company and
-// year already in hand — the batch run resolves 30 neighbors and refetched the
-// same two rows 30 times each before this split.
-func (s *Server) buildMahnungDataWith(r *http.Request, neighborID int64, stage int, company models.Company, year *models.BillingYear) (*mahnungView, bool, error) {
 	// Backstop for the handlers' own dunningStageParam check: a stage the
 	// dunning history cannot store must never reach a letter or a send.
 	if !validDunningStage(stage) {
 		return nil, false, fmt.Errorf("invalid dunning stage %d", stage)
 	}
-	yearID := year.ID
 	neighbor, err := s.store.GetNeighbor(r.Context(), neighborID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, false, nil
@@ -670,8 +662,7 @@ func (s *Server) handleMahnwesenBatchEmail(w http.ResponseWriter, r *http.Reques
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
-	year, err := s.store.GetBillingYear(r.Context(), yearID)
-	if err != nil {
+	if _, err := s.store.GetBillingYear(r.Context(), yearID); err != nil {
 		s.serverError(w, r.URL.Path, err)
 		return
 	}
@@ -692,15 +683,13 @@ func (s *Server) handleMahnwesenBatchEmail(w http.ResponseWriter, r *http.Reques
 				failed += len(rows) - i
 				break
 			}
-			// Company and year are loop-invariant (see buildMahnungDataWith); only
-			// the per-neighbor rows are fetched inside the loop.
 			request := r.Clone(taskCtx)
 			request.Form = make(url.Values, len(r.Form)+1)
 			for key, values := range r.Form {
 				request.Form[key] = append([]string(nil), values...)
 			}
 			request.Form.Set("invoice_id", itoa64(row.InvoiceID))
-			v, ok, err := s.buildMahnungDataWith(request, row.NeighborID, stage, company, year)
+			v, ok, err := s.buildMahnungData(request, row.NeighborID, yearID, stage)
 			if err != nil {
 				slog.Error("mahnwesen batch data failed", "neighbor", row.NeighborID, "err", sanitizeLog(err.Error()))
 				failed++
