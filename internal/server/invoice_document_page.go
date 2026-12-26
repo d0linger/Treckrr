@@ -59,6 +59,9 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 		if err == nil {
 			view, err = view.withSettlementLines(account.Lines[invoice.ID])
 		}
+		if err == nil {
+			view, err = s.withDueOn(r.Context(), view)
+		}
 		view.SettlementAsOf = time.Now()
 		data["AccountReconciliation"] = account.InvoiceAccountReconciliation
 	} else {
@@ -70,26 +73,8 @@ func (s *Server) renderInvoiceDocument(w http.ResponseWriter, r *http.Request,
 	}
 	data["Doc"], data["Invoice"], data["Neighbor"], data["Year"] = view, invoice, neighbor, year
 	data["Shared"], data["Completed"] = public.shared(), year.Completed()
-	if view.Active && view.Remaining.IsPositive() {
-		company, err := s.store.GetCompany(r.Context())
-		if err != nil {
-			s.serverError(w, "invoice payment term", err)
-			return
-		}
-		termNeighbor := neighbor
-		if public.shared() {
-			// Public document parties stay frozen; use only the current payment
-			// term, matching the existing reminder policy for historical invoices.
-			liveNeighbor, err := s.store.GetNeighbor(r.Context(), neighbor.ID)
-			if err != nil {
-				s.serverError(w, "invoice payment term", err)
-				return
-			}
-			termNeighbor = liveNeighbor
-		}
-		term := invoicePaymentTerm(invoice, company, *termNeighbor)
-		due := invoice.IssuedOn.AddDate(0, 0, term)
-		data["DueOn"], data["DueDays"] = due, calc.DaysBetween(time.Now(), due)
+	if !view.DueOn.IsZero() {
+		data["DueOn"], data["DueDays"] = view.DueOn, calc.DaysBetween(time.Now(), view.DueOn)
 	}
 	data["EInvoiceMissing"] = einvoice.MissingFields(invoice)
 	data["PortalBase"], data["PortalHome"], data["PortalFeedbackEnabled"] = public.Base, public.Home, public.Feedback

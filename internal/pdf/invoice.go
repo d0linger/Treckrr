@@ -27,6 +27,8 @@ type InvoicePaymentStatus struct {
 	AsOf      time.Time
 	Remaining decimal.Decimal
 	Lines     []models.SettlementLine
+	// DueOn is the day Remaining is due; zero prints no date.
+	DueOn time.Time
 	// PaymentCode is the text of the QR code that pays Remaining to the issuer;
 	// empty prints no code.
 	PaymentCode string
@@ -106,6 +108,9 @@ func RenderInvoiceWithPaymentStatus(iv *models.Invoice, status InvoicePaymentSta
 	}
 	if status.PaymentCode != "" && (!status.Remaining.IsPositive() || strings.TrimSpace(iv.Content.Issuer.IBAN) == "") {
 		return nil, fmt.Errorf("invoice payment code requires an open amount and an issuer account")
+	}
+	if !status.DueOn.IsZero() && !status.Remaining.IsPositive() {
+		return nil, fmt.Errorf("invoice due date requires an open amount")
 	}
 	applied := decimal.Zero
 	if iv.Status == "issued" {
@@ -457,7 +462,7 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 			return err
 		}
 	}
-	height := 132.0
+	height := 132.0 // with the due date
 	if hasPayment && hasIBAN {
 		// Also enough for the payment code beside these lines, which ends 175
 		// points into the block. So the code never costs another page.
@@ -502,6 +507,10 @@ func invoicePaymentBlock(pdf *gopdf.GoPdf, iv *models.Invoice, status InvoicePay
 	}
 	gtext(pdf, marginL, y, 8.5, false, "Ergänzung zum unveränderten Rechnungsinhalt; Stand zum angegebenen Datum.")
 	y += 18
+	if !status.DueOn.IsZero() {
+		gtext(pdf, marginL, y, 9.5, true, "Fällig am "+status.DueOn.Format("02.01.2006"))
+		y += 16
+	}
 	if hasPayment && hasIBAN {
 		gtext(pdf, marginL, y, 9.5, false, "IBAN "+c.Issuer.IBAN)
 		y += 16

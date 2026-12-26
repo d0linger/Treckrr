@@ -184,21 +184,24 @@ func dunningScope(r *http.Request, yearID int64) (int64, bool) {
 // mahnungView is the fully-resolved reminder, shared by the HTML page, the PDF and
 // the e-mail send so all three show the same figures.
 type mahnungView struct {
-	Neighbor        *models.Neighbor
-	Year            *models.BillingYear
-	Company         models.Company
-	Invoice         models.Invoice
-	Title, Intro    string
-	Stage           int
-	Open, Paid      decimal.Decimal
+	Neighbor     *models.Neighbor
+	Year         *models.BillingYear
+	Company      models.Company
+	Invoice      models.Invoice
+	Title, Intro string
+	Stage        int
+	// Settled is what payments, credits and offsets have reduced the invoice by.
+	Open, Settled   decimal.Decimal
 	SettlementLines []models.SettlementLine
 	// Unbooked fee settings never become payment demands. Fee remains zero;
 	// TotalDue is the document's open amount. GraceUntil is the new deadline.
-	Fee, TotalDue         decimal.Decimal
-	GraceUntil            time.Time
-	DueOn                 time.Time
-	HasEpcQR              bool
-	UnbookedFeeConfigured bool
+	Fee, TotalDue decimal.Decimal
+	GraceUntil    time.Time
+	DueOn         time.Time
+	// PaymentReference and PaymentCode are those of the invoice itself; an
+	// invoice without an account has no code.
+	PaymentReference, PaymentCode string
+	UnbookedFeeConfigured         bool
 }
 
 // buildMahnungData resolves a reminder for a neighbor+year+stage. ok=false when
@@ -247,11 +250,11 @@ func (s *Server) buildMahnungDataWith(r *http.Request, neighborID int64, stage i
 	if err != nil {
 		return nil, false, err
 	}
-	var open, paid decimal.Decimal
+	var open decimal.Decimal
 	found := false
 	for _, allocation := range settlement.Allocations.Invoices {
 		if allocation.InvoiceID == iv.ID {
-			open, paid, found = allocation.Remaining, allocation.Paid, true
+			open, found = allocation.Remaining, true
 			break
 		}
 	}
@@ -264,7 +267,11 @@ func (s *Server) buildMahnungDataWith(r *http.Request, neighborID int64, stage i
 	}
 	// Historical snapshots did not persist payment terms; retain the existing
 	// due-date policy rather than interpreting a missing value as immediate.
-	term := invoicePaymentTerm(iv, company, *neighbor)
+	dueOn := invoiceDueOn(iv, company, *neighbor)
+	document, err := newInvoiceDocumentView(iv, open)
+	if err != nil {
+		return nil, false, err
+	}
 	// Correspondence keeps current delivery address but displays frozen parties.
 	neighborCopy := *neighbor
 	neighborCopy.Name, neighborCopy.Address, neighborCopy.TaxID = iv.Content.Recipient.Name, iv.Content.Recipient.Address, iv.Content.Recipient.TaxID
@@ -273,9 +280,9 @@ func (s *Server) buildMahnungDataWith(r *http.Request, neighborID int64, stage i
 		iv.Content.Issuer.Address, iv.Content.Issuer.TaxID, iv.Content.Issuer.IBAN
 	v := &mahnungView{
 		Neighbor: neighbor, Year: year, Company: company, Invoice: iv,
-		Title: title, Intro: intro, Stage: stage, Open: open, Paid: paid,
-		SettlementLines: settlement.Lines[iv.ID],
-		HasEpcQR:        strings.TrimSpace(company.IBAN) != "" && open.IsPositive(),
+		Title: title, Intro: intro, Stage: stage, Open: open, Settled: document.AppliedSettlement,
+		SettlementLines: settlement.Lines[iv.ID], DueOn: dueOn,
+		PaymentReference: document.PaymentReference, PaymentCode: document.paymentCode(),
 	}
 	// Explain retained fee settings without charging an unbooked receivable.
 	switch stage {
@@ -293,9 +300,6 @@ func (s *Server) buildMahnungDataWith(r *http.Request, neighborID int64, stage i
 	// grace<=0→14 silently overrode an explicit 0 the settings form accepts.
 	if company.DunningGraceDays > 0 {
 		v.GraceUntil = time.Now().AddDate(0, 0, company.DunningGraceDays)
-	}
-	if !iv.IssuedOn.IsZero() {
-		v.DueOn = iv.IssuedOn.AddDate(0, 0, term)
 	}
 	return v, true, nil
 }
@@ -339,7 +343,7 @@ func (s *Server) handleNeighborMahnung(w http.ResponseWriter, r *http.Request) {
 	data["Intro"] = v.Intro
 	data["Stage"] = v.Stage
 	data["Open"] = v.Open
-	data["Paid"] = v.Paid
+	data["Settled"] = v.Settled
 	data["SettlementLines"] = v.SettlementLines
 	data["Fee"] = v.Fee
 	data["TotalDue"] = v.TotalDue
@@ -350,7 +354,8 @@ func (s *Server) handleNeighborMahnung(w http.ResponseWriter, r *http.Request) {
 	if !v.DueOn.IsZero() {
 		data["DueOn"] = v.DueOn
 	}
-	data["HasEpcQR"] = v.HasEpcQR
+	data["PaymentReference"] = v.PaymentReference
+	data["HasEpcQR"] = v.PaymentCode != ""
 	data["UnbookedFeeConfigured"] = v.UnbookedFeeConfigured
 	data["MailEnabled"] = s.cfg.MailEnabled()
 	data["NeighborEmail"] = v.Neighbor.Email
@@ -363,9 +368,9 @@ func (v *mahnungView) toPDF() ([]byte, error) {
 		IssuerName: v.Company.Name, IssuerAddress: v.Company.Address, IssuerIBAN: v.Company.IBAN,
 		RecipientName: v.Neighbor.Name, RecipientAddr: v.Neighbor.Address,
 		Title: v.Title, Intro: v.Intro, InvoiceNo: v.Invoice.Number,
-		IssuedOn: v.Invoice.IssuedOn, DueOn: v.DueOn, Open: v.Open, Paid: v.Paid,
+		IssuedOn: v.Invoice.IssuedOn, DueOn: v.DueOn, Open: v.Open, Settled: v.Settled,
 		Fee: v.Fee, GraceUntil: v.GraceUntil, Today: time.Now(),
-		SettlementLines: v.SettlementLines,
+		SettlementLines: v.SettlementLines, PaymentReference: v.PaymentReference, PaymentCode: v.PaymentCode,
 	})
 }
 
@@ -547,8 +552,8 @@ func (s *Server) deliverMahnung(ctx context.Context, v *mahnungView, explicitRes
 	}
 }
 
-// handleMahnungEpcQR serves the EPC/GiroCode QR for a reminder, encoding the
-// remaining payable on the issued invoice, matching the letter and PDF.
+// handleMahnungEpcQR serves the EPC/GiroCode QR for a reminder: the code of the
+// invoice, as in the letter and its PDF.
 func (s *Server) handleMahnungEpcQR(w http.ResponseWriter, r *http.Request) {
 	neighborID, err := pathID(r)
 	if err != nil {
@@ -565,34 +570,14 @@ func (s *Server) handleMahnungEpcQR(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msgInvalidDunningStage, http.StatusBadRequest)
 		return
 	}
-	// Require a formally issued invoice: the QR carries its number as the payment
-	// reference, and there is nothing to dun without one. Mirrors handleNeighborMahnung.
+	// Require a formally issued invoice: there is nothing to dun without one.
+	// Mirrors handleNeighborMahnung.
 	iv, err := s.requestInvoice(r, yearID, neighborID, true)
 	if err != nil {
 		s.notFound(w, r)
 		return
 	}
-	open, err := s.store.InvoiceDocumentRemaining(r.Context(), iv.ID)
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	if !open.IsPositive() {
-		s.notFound(w, r)
-		return
-	}
-	if iv.Content == nil || strings.TrimSpace(iv.Content.Issuer.IBAN) == "" {
-		s.notFound(w, r)
-		return
-	}
-	png, err := qrPNG(epcPayload(iv.Content.Issuer.Name, iv.Content.Issuer.IBAN, open, iv.Number))
-	if err != nil {
-		s.serverError(w, r.URL.Path, err)
-		return
-	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(png)
+	s.writeInvoiceEpcQR(w, r, iv)
 }
 
 // handleMahnungMarkSent records a reminder that left the house OUTSIDE the app

@@ -37,6 +37,7 @@ func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.SettlementAsOf = time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
+	view.DueOn = time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
 	document, err := (documentService{smtpFrom: "rechnung@example.at"}).invoiceMail(
 		models.Company{Name: "Betrieb"},
 		neighbor,
@@ -61,7 +62,7 @@ func TestDocumentServiceBuildsInvoiceMailFromFrozenSnapshot(t *testing.T) {
 		t.Fatalf("attachment = %q (%d bytes), want shared rendered invoice PDF",
 			document.Attachment.Filename, len(document.Attachment.Data))
 	}
-	for _, want := range []string{"Rechnungsbetrag: 107,87 €", "Bereits bezahlt / verrechnet: 100,00 €", "Noch offen: 7,87 €", "13.10.2026 12:00 UTC"} {
+	for _, want := range []string{"Rechnungsbetrag: 107,87 €", "Bereits bezahlt / verrechnet: 100,00 €", "Noch offen: 7,87 €\nFällig am: 14.10.2026\n", "13.10.2026 12:00 UTC"} {
 		if !strings.Contains(document.Body, want) {
 			t.Errorf("mail missing %q: %s", want, document.Body)
 		}
@@ -102,7 +103,7 @@ func TestInvoiceDeliverySettlementDoesNotChangeArchive(t *testing.T) {
 			if !strings.Contains(message.Body, tc.want) {
 				t.Fatalf("body missing %q: %s", tc.want, message.Body)
 			}
-			if tc.remaining == "0" && strings.Contains(message.Body, "überweisen") {
+			if tc.remaining == "0" && (strings.Contains(message.Body, "überweisen") || strings.Contains(message.Body, "Fällig")) {
 				t.Fatal("fully settled invoice must not request payment")
 			}
 			code, err := pdftext.FindCode(message.Attachment.Data)
