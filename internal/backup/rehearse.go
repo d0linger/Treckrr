@@ -143,7 +143,7 @@ func (s *Service) RehearseRestore(ctx context.Context, enc []byte) (Rehearsal, e
 	// is not a recovery point.
 	for _, t := range []string{"entries", "payments", "invoices"} {
 		var n int64
-		if err := probe.QueryRowContext(ctx, `SELECT count(*) FROM `+t).Scan(&n); err != nil {
+		if err := probe.QueryRowContext(ctx, `SELECT count(*) FROM `+t).Scan(&n); err != nil { // #nosec G202 -- fixed table list
 			return rep, fmt.Errorf("rehearsal: %s unreadable after restore: %w", t, err)
 		}
 		rep.Rows += n

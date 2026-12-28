@@ -289,7 +289,7 @@ func (s *Store) RemoveNeighborFromYear(ctx context.Context, yearID, neighborID i
 		var exists bool
 		// table comes from the constant list above, never from input.
 		if err := tx.QueryRowContext(ctx,
-			`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE billing_year_id=$1 AND neighbor_id=$2)`, //nolint:gosec // G202: fixed table list
+			`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE billing_year_id=$1 AND neighbor_id=$2)`, // #nosec G202 -- fixed table list
 			yearID, neighborID).Scan(&exists); err != nil {
 			return err
 		}
