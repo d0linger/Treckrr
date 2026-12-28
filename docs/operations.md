@@ -388,3 +388,10 @@ Existing volumes and credentials stay unchanged. They need a backup and a
 rehearsed ownership conversion before switching `DATABASE_URL`; follow the
 [database role and recovery guide](../deploy/database-role.md). The optional
 `BACKUP_REHEARSE_URL` needs a separate role allowed to create scratch databases.
+
+The shipped Compose files reach the database on the internal network with
+`sslmode=disable`. If your own `DATABASE_URL` or `BACKUP_REHEARSE_URL` uses
+`sslmode=verify-ca` without a root certificate (`sslrootcert`), the host name in
+it must match the server certificate. Earlier versions did not check the name;
+now the connection fails on a mismatch, and the app does not start. Set
+`sslrootcert` to the CA of the server, or use the host name in the certificate.
