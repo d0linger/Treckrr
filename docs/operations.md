@@ -390,9 +390,12 @@ rehearsed ownership conversion before switching `DATABASE_URL`; follow the
 `BACKUP_REHEARSE_URL` needs a separate role allowed to create scratch databases.
 
 The shipped Compose files reach the database on the internal network with
-`sslmode=disable`. If your own `DATABASE_URL` or `BACKUP_REHEARSE_URL` uses
-`sslmode=verify-ca`, set `sslrootcert` to the CA certificate of the server. The
-PostgreSQL tools for backup and restore refuse `verify-ca` without it. The app
-itself accepts the system certificates instead, but then also checks the host
-name, which earlier versions did not: on a mismatch in `DATABASE_URL` the app
-does not start, and on one in `BACKUP_REHEARSE_URL` the rehearsal fails.
+`sslmode=disable`. For a database elsewhere, set `sslmode=verify-full` and
+`sslrootcert` (the CA certificate of the server) in `DATABASE_URL` and
+`BACKUP_REHEARSE_URL`. The app and the PostgreSQL tools then check the
+certificate and the host name.
+
+`sslmode=verify-ca` with `sslrootcert` does not check the host name. Without
+`sslrootcert`, the PostgreSQL tools refuse it, and the app now checks the host
+name, which earlier versions did not. It does not start if the name in
+`DATABASE_URL` is not in the certificate.
