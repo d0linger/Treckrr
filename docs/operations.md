@@ -391,7 +391,8 @@ rehearsed ownership conversion before switching `DATABASE_URL`; follow the
 
 The shipped Compose files reach the database on the internal network with
 `sslmode=disable`. If your own `DATABASE_URL` or `BACKUP_REHEARSE_URL` uses
-`sslmode=verify-ca` without a root certificate (`sslrootcert`), the host name in
-it must match the server certificate. Earlier versions did not check the name;
-now the connection fails on a mismatch, and the app does not start. Set
-`sslrootcert` to the CA of the server, or use the host name in the certificate.
+`sslmode=verify-ca`, set `sslrootcert` to the CA certificate of the server. The
+PostgreSQL tools for backup and restore refuse `verify-ca` without it. The app
+itself accepts the system certificates instead, but then also checks the host
+name, which earlier versions did not: on a mismatch in `DATABASE_URL` the app
+does not start, and on one in `BACKUP_REHEARSE_URL` the rehearsal fails.
