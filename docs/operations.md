@@ -393,9 +393,10 @@ The shipped Compose files reach the database on the internal network with
 `sslmode=disable`. For a database elsewhere, set `sslmode=verify-full` and
 `sslrootcert` (the CA certificate of the server) in `DATABASE_URL` and
 `BACKUP_REHEARSE_URL`. The app and the PostgreSQL tools then check the
-certificate and the host name.
+certificate and the host name. Mount the certificate file read-only into the app
+container, readable for UID 10001, and give its path inside the container.
 
-`sslmode=verify-ca` with `sslrootcert` does not check the host name. Without
-`sslrootcert`, the PostgreSQL tools refuse it, and the app now checks the host
-name, which earlier versions did not. It does not start if the name in
-`DATABASE_URL` is not in the certificate.
+Avoid `sslmode=verify-ca`: with a root certificate it does not check the host
+name. In this mode, if no root certificate is configured at all, the app now
+checks the name, which earlier versions did not, and does not start on a
+mismatch.
